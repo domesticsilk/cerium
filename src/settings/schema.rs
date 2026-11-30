@@ -57,11 +57,58 @@ pub struct VideoSettings {
     pub hwdec: Hwdec,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum VolumeLimit {
+    #[default]
+    Standard,
+    Extended,
+}
+
+impl VolumeLimit {
+    pub const fn max(self) -> f64 {
+        match self {
+            Self::Standard => 100.0,
+            Self::Extended => 130.0,
+        }
+    }
+
+    pub fn clamp(self, volume: f64) -> f64 {
+        if volume.is_finite() {
+            volume.clamp(0.0, self.max())
+        } else {
+            100.0
+        }
+    }
+}
+
+impl TryFrom<u32> for VolumeLimit {
+    type Error = String;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            100 => Ok(Self::Standard),
+            130 => Ok(Self::Extended),
+            _ => Err(format!("volume_limit must be 100 or 130, got {value}")),
+        }
+    }
+}
+
+impl From<VolumeLimit> for u32 {
+    fn from(limit: VolumeLimit) -> Self {
+        match limit {
+            VolumeLimit::Standard => 100,
+            VolumeLimit::Extended => 130,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
     pub volume: f64,
     pub mute: bool,
+    pub volume_limit: VolumeLimit,
 }
 
 impl Default for AudioSettings {
@@ -69,6 +116,7 @@ impl Default for AudioSettings {
         Self {
             volume: 100.0,
             mute: false,
+            volume_limit: VolumeLimit::Standard,
         }
     }
 }
@@ -180,7 +228,7 @@ impl Settings {
     /// Clamp every range-typed field, returning one message per changed value.
     pub fn clamp(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
-        let volume = clamp_float(self.audio.volume, 0.0, 100.0, 100.0);
+        let volume = clamp_float(self.audio.volume, 0.0, self.audio.volume_limit.max(), 100.0);
         if volume != self.audio.volume {
             warnings.push(format!(
                 "audio.volume {} clamped to {volume}",
@@ -247,7 +295,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "schema_version" => continue,
             "playback" => &["resume", "resume_min_seconds", "autoplay_next", "keep_open"],
             "video" => &["hwdec"],
-            "audio" => &["volume", "mute"],
+            "audio" => &["volume", "mute", "volume_limit"],
             "subtitles" => &["auto", "scale", "position"],
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
@@ -292,6 +340,44 @@ mod tests {
     fn hwdec_off_speaks_mpv() {
         // mpv rejects "off"; "no" is its disabled value.
         assert_eq!(Hwdec::Off.as_str(), "no");
+    }
+
+    #[test]
+    fn volume_limit_clamps_to_100_or_130() {
+        let standard = VolumeLimit::default();
+        assert_eq!(standard, VolumeLimit::Standard);
+        assert_eq!(standard.clamp(120.0), 100.0);
+        assert_eq!(standard.clamp(-4.0), 0.0);
+        assert_eq!(VolumeLimit::Extended.clamp(120.0), 120.0);
+        assert_eq!(VolumeLimit::Extended.clamp(140.0), 130.0);
+    }
+
+    #[test]
+    fn volume_limit_round_trips_as_a_number() {
+        let mut settings = Settings::default();
+        settings.audio.volume_limit = VolumeLimit::Extended;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("volume_limit = 130"), "{text}");
+        let loaded: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(loaded.audio.volume_limit, VolumeLimit::Extended);
+        assert!(
+            toml::from_str::<Settings>("schema_version = 1\n\n[audio]\nvolume_limit = 120\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn volume_clamps_to_the_selected_limit() {
+        let mut settings = Settings::default();
+        settings.audio.volume = 120.0;
+        let warnings = settings.clamp();
+        assert_eq!(settings.audio.volume, 100.0);
+        assert_eq!(warnings.len(), 1);
+
+        settings.audio.volume_limit = VolumeLimit::Extended;
+        settings.audio.volume = 120.0;
+        assert!(settings.clamp().is_empty());
+        assert_eq!(settings.audio.volume, 120.0);
     }
 
     #[test]

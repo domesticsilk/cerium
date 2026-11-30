@@ -308,6 +308,7 @@ fn volume(
     opacity: f32,
     callbacks: &mut UiCallbacks,
 ) {
+    let volume_max = state.volume_max.max(1.0);
     // Group width: 30 for the mute slot, 4 gap, 70 for the level.
     let bar = Rect::from_min_size(
         egui::pos2(right - 70.0, row_y - 10.0),
@@ -335,20 +336,20 @@ fn volume(
     if response.hovered() {
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
-            (callbacks.on_volume)((state.volume + scroll as f64 / 10.0).clamp(0.0, 100.0));
+            (callbacks.on_volume)((state.volume + scroll as f64 / 10.0).clamp(0.0, volume_max));
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if response.clicked() || response.dragged() {
         if let Some(p) = ui.input(|input| input.pointer.interact_pos()) {
-            let value = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * 100.0;
+            let value = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * volume_max;
             (callbacks.on_volume)(value);
         }
     }
 
     let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), 3.0));
     painter.rect_filled(line, 1.5, fade(Color32::from_white_alpha(60), opacity));
-    let fraction = (state.volume / 100.0).clamp(0.0, 1.0) as f32;
+    let fraction = (state.volume / volume_max).clamp(0.0, 1.0) as f32;
     if fraction > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, line.height())),

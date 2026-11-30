@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use libmpv2::events::PropertyData;
 
+use crate::settings::VolumeLimit;
 use crate::state::{CeriumError, Phase, PlaybackState};
 
 pub type PlayerError = libmpv2::Error;
@@ -193,8 +194,8 @@ impl Player {
         let _ = self.mpv.command("seek", &[&value, "absolute"]);
     }
 
-    pub fn set_volume(&mut self, volume: f64) {
-        let volume = volume.clamp(0.0, 100.0);
+    pub fn set_volume(&mut self, volume: f64, limit: VolumeLimit) {
+        let volume = limit.clamp(volume);
         let _ = self.mpv.set_property("volume", volume);
         // Turning the level up is an implicit unmute, like every desktop player.
         if volume > 0.0 {
@@ -483,6 +484,23 @@ mod tests {
         assert_eq!(state.phase, Phase::Loading);
         assert_eq!(state.pending_path.as_deref(), Some(wav.as_path()));
         let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn set_volume_respects_the_limit() {
+        let mut player = Player::new().unwrap();
+        player.set_volume(120.0, VolumeLimit::Standard);
+        assert_eq!(
+            player.handle().get_property::<f64>("volume").unwrap(),
+            100.0
+        );
+        player.set_volume(120.0, VolumeLimit::Extended);
+        assert_eq!(
+            player.handle().get_property::<f64>("volume").unwrap(),
+            120.0
+        );
+        player.set_volume(-4.0, VolumeLimit::Extended);
+        assert_eq!(player.handle().get_property::<f64>("volume").unwrap(), 0.0);
     }
 
     #[test]

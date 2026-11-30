@@ -99,6 +99,7 @@ impl PakhshApp {
         }
         let settings_warnings = loaded.warnings;
         let settings = loaded.settings;
+        state.volume_max = settings.audio.volume_limit.max();
         let session_store = Session::load(&store::session_path());
         if playlist.is_empty() && settings.playlist.restore {
             let stored = session_store.playlist_paths();
@@ -156,7 +157,9 @@ impl PakhshApp {
         let session = match proc {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
-                    player.set_volume(settings.audio.volume);
+                    let limit = settings.audio.volume_limit;
+                    let _ = player.handle_mut().set_property("volume-max", limit.max());
+                    player.set_volume(settings.audio.volume, limit);
                     let _ = player
                         .handle_mut()
                         .set_property("mute", settings.audio.mute);
@@ -590,7 +593,19 @@ impl PakhshApp {
                     session.with_player(|player| player.seek_to(seconds));
                 }
                 Command::Volume(volume) => {
-                    session.with_player(|player| player.set_volume(volume));
+                    let limit = self.settings.audio.volume_limit;
+                    let volume = limit.clamp(volume);
+                    let was_muted = self.settings.audio.mute;
+                    let was_volume = self.settings.audio.volume;
+                    self.settings.audio.volume = volume;
+                    if volume > 0.0 {
+                        // Raising the level is an explicit unmute; persist it.
+                        self.settings.audio.mute = false;
+                    }
+                    if volume != was_volume || self.settings.audio.mute != was_muted {
+                        self.settings_debounce.mark(Instant::now());
+                    }
+                    session.with_player(|player| player.set_volume(volume, limit));
                 }
                 Command::Remove(index) => {
                     if index == self.playlist.index() {
@@ -622,6 +637,8 @@ impl PakhshApp {
                     self.sync_playlist();
                 }
                 Command::Mute => {
+                    self.settings.audio.mute = !self.settings.audio.mute;
+                    self.settings_debounce.mark(Instant::now());
                     session.with_player(|player| player.toggle_mute());
                 }
                 Command::Fullscreen => {

@@ -92,7 +92,7 @@ impl CeriumError {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
     pub pending_path: Option<PathBuf>,
@@ -101,6 +101,7 @@ pub struct PlaybackState {
     pub position: f64,
     pub duration: f64,
     pub volume: f64,
+    pub volume_max: f64,
     pub muted: bool,
     pub error: Option<CeriumError>,
     pub notice: Option<String>,
@@ -111,6 +112,31 @@ pub struct PlaybackState {
     pub subtitle_id: Option<i64>,
     pub hwdec: Option<String>,
     pub hwdec_interop: Option<String>,
+}
+
+impl Default for PlaybackState {
+    fn default() -> Self {
+        Self {
+            path: None,
+            pending_path: None,
+            phase: Phase::Empty,
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            volume: 0.0,
+            volume_max: 100.0,
+            muted: false,
+            error: None,
+            notice: None,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+            has_video: false,
+            audio_id: None,
+            subtitle_id: None,
+            hwdec: None,
+            hwdec_interop: None,
+        }
+    }
 }
 
 impl PlaybackState {
