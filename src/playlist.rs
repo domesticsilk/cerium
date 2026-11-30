@@ -1,0 +1,79 @@
+use std::path::{Path, PathBuf};
+
+pub struct Playlist {
+    files: Vec<PathBuf>,
+    current: Option<usize>,
+}
+
+impl Playlist {
+    pub fn new() -> Self {
+        Self { files: Vec::new(), current: None }
+    }
+
+    pub fn push(&mut self, path: PathBuf) {
+        self.files.push(path);
+        if self.current.is_none() {
+            self.current = Some(0);
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) -> Option<PathBuf> {
+        if index >= self.files.len() {
+            return None;
+        }
+        let removed = self.files.remove(index);
+        self.current = match self.current {
+            Some(c) if c > index => Some(c - 1),
+            Some(c) if c == index && index < self.files.len() => Some(index),
+            Some(_) if self.files.is_empty() => None,
+            Some(_) => self.current.and_then(|c| c.checked_sub(1)),
+            None => None,
+        };
+        Some(removed)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.files.len() {
+            self.current = Some(index);
+        }
+    }
+
+    pub fn current(&self) -> Option<&Path> {
+        self.current.and_then(|i| self.files.get(i)).map(PathBuf::as_path)
+    }
+
+    pub fn next(&mut self) -> Option<PathBuf> {
+        let next = self.current.and_then(|c| c.checked_add(1))?;
+        let path = self.files.get(next)?.clone();
+        self.current = Some(next);
+        Some(path)
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn playlist_advances_without_wrapping() {
+        let mut p = Playlist::new();
+        p.push(PathBuf::from("a.mkv"));
+        p.push(PathBuf::from("b.mkv"));
+        assert_eq!(p.next(), Some(PathBuf::from("b.mkv")));
+        assert_eq!(p.next(), None);
+    }
+
+    #[test]
+    fn playlist_remove_updates_current() {
+        let mut p = Playlist::new();
+        p.push(PathBuf::from("a.mkv"));
+        p.push(PathBuf::from("b.mkv"));
+        assert_eq!(p.remove(0), Some(PathBuf::from("a.mkv")));
+        assert_eq!(p.current(), Some(Path::new("b.mkv")));
+    }
+}
