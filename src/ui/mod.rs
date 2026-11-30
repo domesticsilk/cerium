@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Id, Ui};
 
-use crate::player::Player;
 use crate::playlist::Playlist;
-use crate::render::mpv_paint_callback;
+use crate::render::{paint as paint_mpv, MpvRenderContext};
 use crate::state::{view_for_state, PlaybackState, View};
 
 pub struct UiCallbacks {
@@ -46,7 +45,7 @@ pub fn root_ui(
     state: &PlaybackState,
     playlist: &Playlist,
     callbacks: &mut UiCallbacks,
-    player: &Player,
+    render: Option<&MpvRenderContext>,
 ) {
     let ctx = ui.ctx().clone();
     theme::apply(&ctx);
@@ -68,7 +67,7 @@ pub fn root_ui(
     ui.separator();
 
     match view_for_state(state) {
-        View::Video => video_region(ui, player),
+        View::Video => video_region(ui, render),
         View::AudioOnly => centred(ui, &format!("Audio: {}", filename(state))),
         View::Empty => centred(ui, "Drop a file here"),
         View::Error => centred(
@@ -95,10 +94,12 @@ fn filename(state: &PlaybackState) -> String {
         .to_string()
 }
 
-fn video_region(ui: &mut Ui, player: &Player) {
+fn video_region(ui: &mut Ui, render: Option<&MpvRenderContext>) {
     let size = ui.available_size();
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
-    ui.painter().add(mpv_paint_callback(player, rect));
+    if let Some(context) = render {
+        ui.painter().add(paint_mpv(context, rect));
+    }
 }
 
 fn centred(ui: &mut Ui, text: &str) {

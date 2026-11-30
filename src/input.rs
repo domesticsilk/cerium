@@ -1,3 +1,26 @@
+use crate::player::Player;
+use crate::playlist::Playlist;
+use std::path::PathBuf;
+
+pub fn parse_args(args: impl Iterator<Item = String>) -> Vec<PathBuf> {
+    args.skip(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn handle_dropped_files(
+    paths: Vec<PathBuf>,
+    player: &mut Player,
+    playlist: &mut Playlist,
+) -> Result<(), String> {
+    let first = paths.first().cloned().ok_or_else(|| "no files dropped".to_string())?;
+    for path in paths {
+        playlist.push(path);
+    }
+    player.load(&first)
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
     TogglePlay,
@@ -46,5 +69,23 @@ mod tests {
     #[test]
     fn action_for_key_ignores_modifiers() {
         assert_eq!(action_for_key(egui::Key::Q, &egui::Modifiers::CTRL), None);
+    }
+
+    #[test]
+    fn parse_args_returns_existing_paths() {
+        let paths = parse_args(["pakhsh".into(), "a.mkv".into()].into_iter());
+        assert_eq!(paths, vec![std::path::PathBuf::from("a.mkv")]);
+    }
+
+    #[test]
+    fn action_for_key_maps_fullscreen_and_play() {
+        assert_eq!(
+            action_for_key(egui::Key::Space, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::F, &egui::Modifiers::NONE),
+            Some(Action::ToggleFullscreen)
+        );
     }
 }

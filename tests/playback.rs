@@ -40,6 +40,15 @@ fn audio_only_file_has_duration_and_view() {
 }
 
 #[test]
+fn sync_state_keeps_path_when_mpv_has_none() {
+    let mut player = Player::new().unwrap();
+    let mut state = PlaybackState::default();
+    state.path = Some(PathBuf::from("keep-me.mkv"));
+    player.sync_state(&mut state);
+    assert_eq!(state.path, Some(PathBuf::from("keep-me.mkv")));
+}
+
+#[test]
 fn load_reports_error_without_panic() {
     let mut player = Player::new().unwrap();
     assert!(player.load(Path::new("/does/not/exist.mkv")).is_err());

@@ -78,11 +78,9 @@ impl Player {
     }
 
     pub fn sync_state(&mut self, state: &mut PlaybackState) {
-        state.path = self
-            .mpv
-            .get_property::<String>("path")
-            .ok()
-            .map(std::path::PathBuf::from);
+        if let Ok(path) = self.mpv.get_property::<String>("path") {
+            state.path = Some(std::path::PathBuf::from(path));
+        }
         state.position = self.mpv.get_property("time-pos").unwrap_or(0.0);
         state.duration = self.mpv.get_property("duration").unwrap_or(0.0);
         state.playing = !self.mpv.get_property::<bool>("pause").unwrap_or(true);

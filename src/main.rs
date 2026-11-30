@@ -1,1 +1,237 @@
-fn main() {}
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
+use pakhsh::player::Player;
+use pakhsh::playlist::Playlist;
+use pakhsh::render::{
+    create as create_render, register_update_callback, set_update_callback, ProcAddress,
+};
+use pakhsh::state::PlaybackState;
+use pakhsh::ui::{root_ui, UiCallbacks};
+
+enum Command {
+    TogglePlay,
+    Seek(f64),
+    Volume(f64),
+    Fullscreen,
+    Select(usize),
+}
+
+#[derive(Clone, Default)]
+struct CommandQueue(Rc<RefCell<Vec<Command>>>);
+
+impl CommandQueue {
+    fn push(&self, command: Command) {
+        self.0.borrow_mut().push(command);
+    }
+
+    fn drain(&self) -> Vec<Command> {
+        self.0.borrow_mut().drain(..).collect()
+    }
+}
+
+struct PakhshApp {
+    player: Player,
+    render: Option<pakhsh::render::MpvRenderContext>,
+    gl: Option<std::sync::Arc<egui_glow::glow::Context>>,
+    proc: Option<ProcAddress>,
+    state: PlaybackState,
+    playlist: Playlist,
+    callbacks: UiCallbacks,
+    queue: CommandQueue,
+    fullscreen: bool,
+    sent_fullscreen: bool,
+    advanced: bool,
+    pending: Option<PathBuf>,
+    primed: bool,
+}
+
+impl PakhshApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut player = Player::new().expect("libmpv must initialize");
+        register_update_callback(&cc.egui_ctx, &mut player);
+
+        let mut playlist = Playlist::new();
+        let paths = parse_args(std::env::args());
+        if let Some(first) = paths.first() {
+            playlist.push(first.clone());
+        }
+
+        let mut state = PlaybackState::default();
+        player.sync_state(&mut state);
+
+        let queue = CommandQueue::default();
+        let callbacks = UiCallbacks {
+            on_toggle_play: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::TogglePlay)
+            }),
+            on_seek: Box::new({
+                let q = queue.clone();
+                move |seconds| q.push(Command::Seek(seconds))
+            }),
+            on_volume: Box::new({
+                let q = queue.clone();
+                move |volume| q.push(Command::Volume(volume))
+            }),
+            on_fullscreen: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Fullscreen)
+            }),
+            on_playlist_select: Box::new({
+                let q = queue.clone();
+                move |index| q.push(Command::Select(index))
+            }),
+        };
+
+        Self {
+            player,
+            render: None,
+            gl: cc.gl.clone(),
+            proc: cc.get_proc_address.clone(),
+            state,
+            playlist,
+            callbacks,
+            queue,
+            fullscreen: false,
+            sent_fullscreen: false,
+            advanced: false,
+            pending: paths.into_iter().next(),
+            primed: false,
+        }
+    }
+
+    fn apply_commands(&mut self) {
+        for command in self.queue.drain() {
+            match command {
+                Command::TogglePlay => self.player.toggle_pause(),
+                Command::Seek(seconds) => self.player.seek_to(seconds),
+                Command::Volume(volume) => self.player.set_volume(volume),
+                Command::Fullscreen => {
+                    self.fullscreen = !self.fullscreen;
+                }
+                Command::Select(index) => {
+                    self.playlist.select(index);
+                    if let Some(path) = self.playlist.current().map(PathBuf::from) {
+                        let _ = self.player.load(&path);
+                        self.advanced = false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn auto_advance(&mut self) {
+        if self.advanced || self.state.duration <= 0.0 {
+            return;
+        }
+        if self.state.position < self.state.duration - 0.2 {
+            return;
+        }
+        self.advanced = true;
+        if let Some(next) = self.playlist.next() {
+            let _ = self.player.load(&next);
+        }
+    }
+}
+
+impl eframe::App for PakhshApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.render.is_none() {
+            let gl = self.gl.clone().or_else(|| frame.gl().cloned());
+            if let (Some(gl), Some(proc)) = (gl, self.proc.clone()) {
+                if let Some(mut context) = create_render(&self.player, gl, proc) {
+                    set_update_callback(&mut context, ctx.clone());
+                    self.render = Some(context);
+                    self.primed = true;
+                    if let Some(path) = self.pending.take() {
+                        if let Err(error) = self.player.load(&path) {
+                            self.state.error = Some(error);
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.fullscreen != self.sent_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            self.sent_fullscreen = self.fullscreen;
+        }
+
+        ui.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    match action_for_key(*key, modifiers) {
+                        Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
+                        Some(Action::SeekBack) => {
+                            self.queue.push(Command::Seek(self.state.position - 5.0))
+                        }
+                        Some(Action::SeekForward) => {
+                            self.queue.push(Command::Seek(self.state.position + 5.0))
+                        }
+                        Some(Action::VolumeUp) => {
+                            self.queue.push(Command::Volume(self.state.volume + 5.0))
+                        }
+                        Some(Action::VolumeDown) => {
+                            self.queue.push(Command::Volume(self.state.volume - 5.0))
+                        }
+                        Some(Action::ToggleMute) => self.player.toggle_mute(),
+                        Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
+                        Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        None => {}
+                    }
+                }
+            }
+        });
+
+        let dropped: Vec<PathBuf> = ui.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            if let Err(error) = handle_dropped_files(dropped, &mut self.player, &mut self.playlist) {
+                self.state.error = Some(error);
+            }
+        }
+
+        self.player.sync_state(&mut self.state);
+        self.auto_advance();
+        self.apply_commands();
+
+        root_ui(
+            ui,
+            &self.state,
+            &self.playlist,
+            &mut self.callbacks,
+            self.render.as_ref(),
+        );
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("pakhsh")
+            .with_inner_size([1280.0, 720.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "pakhsh",
+        options,
+        Box::new(|cc| Ok(Box::new(PakhshApp::new(cc)) as Box<dyn eframe::App>)),
+    )
+}
