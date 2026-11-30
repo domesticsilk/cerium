@@ -18,6 +18,9 @@ pub fn handle_dropped_files(
     for path in paths {
         playlist.push(path);
     }
+    if let Some(index) = playlist.entries().iter().position(|p| p == &first) {
+        playlist.select(index);
+    }
     player.load(&first)
 }
 

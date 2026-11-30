@@ -15,6 +15,7 @@ pub struct UiCallbacks {
     pub on_volume: Box<dyn FnMut(f64)>,
     pub on_fullscreen: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
+    pub on_track: Box<dyn FnMut(&str, i64)>,
 }
 
 const FADE_AFTER: Duration = Duration::from_secs(2);

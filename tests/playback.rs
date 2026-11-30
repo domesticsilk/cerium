@@ -49,6 +49,30 @@ fn sync_state_keeps_path_when_mpv_has_none() {
 }
 
 #[test]
+fn dropped_file_becomes_playlist_current() {
+    use pakhsh::input::handle_dropped_files;
+    use pakhsh::playlist::Playlist;
+
+    let wav = make_silent_wav(0.1);
+    let mut player = Player::new().unwrap();
+    let mut playlist = Playlist::new();
+    playlist.push(PathBuf::from("old.mkv"));
+    handle_dropped_files(vec![wav.clone()], &mut player, &mut playlist).unwrap();
+    assert_eq!(playlist.current(), Some(wav.as_path()));
+}
+
+#[test]
+fn set_track_selects_audio_track() {
+    let mut player = Player::new().unwrap();
+    player.set_track("audio", 2);
+    let selected: i64 = player
+        .handle()
+        .get_property("aid")
+        .expect("aid must be set");
+    assert_eq!(selected, 2);
+}
+
+#[test]
 fn load_reports_error_without_panic() {
     let mut player = Player::new().unwrap();
     assert!(player.load(Path::new("/does/not/exist.mkv")).is_err());

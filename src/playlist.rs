@@ -25,6 +25,7 @@ impl Playlist {
         self.current = match self.current {
             Some(c) if c > index => Some(c - 1),
             Some(c) if c == index && index < self.files.len() => Some(index),
+            Some(c) if c < index => Some(c),
             Some(_) if self.files.is_empty() => None,
             Some(_) => self.current.and_then(|c| c.checked_sub(1)),
             None => None,

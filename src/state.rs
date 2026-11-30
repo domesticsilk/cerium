@@ -9,6 +9,8 @@ pub struct PlaybackState {
     pub volume: f64,
     pub muted: bool,
     pub error: Option<String>,
+    pub audio_tracks: Vec<String>,
+    pub subtitle_tracks: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -17,6 +17,7 @@ enum Command {
     Volume(f64),
     Fullscreen,
     Select(usize),
+    Track(String, i64),
 }
 
 #[derive(Clone, Default)]
@@ -33,8 +34,8 @@ impl CommandQueue {
 }
 
 struct PakhshApp {
-    player: Player,
     render: Option<pakhsh::render::MpvRenderContext>,
+    player: Player,
     gl: Option<std::sync::Arc<egui_glow::glow::Context>>,
     proc: Option<ProcAddress>,
     state: PlaybackState,
@@ -84,11 +85,15 @@ impl PakhshApp {
                 let q = queue.clone();
                 move |index| q.push(Command::Select(index))
             }),
+            on_track: Box::new({
+                let q = queue.clone();
+                move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
+            }),
         };
 
         Self {
-            player,
             render: None,
+            player,
             gl: cc.gl.clone(),
             proc: cc.get_proc_address.clone(),
             state,
@@ -112,10 +117,13 @@ impl PakhshApp {
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }
+                Command::Track(kind, id) => self.player.set_track(&kind, id),
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
-                        let _ = self.player.load(&path);
+                        if self.player.load(&path).is_ok() {
+                            self.state.error = None;
+                        }
                         self.advanced = false;
                     }
                 }
@@ -132,7 +140,9 @@ impl PakhshApp {
         }
         self.advanced = true;
         if let Some(next) = self.playlist.next() {
-            let _ = self.player.load(&next);
+            if self.player.load(&next).is_ok() {
+                self.state.error = None;
+            }
         }
     }
 }
@@ -148,8 +158,9 @@ impl eframe::App for PakhshApp {
                     self.render = Some(context);
                     self.primed = true;
                     if let Some(path) = self.pending.take() {
-                        if let Err(error) = self.player.load(&path) {
-                            self.state.error = Some(error);
+                        match self.player.load(&path) {
+                            Ok(()) => self.state.error = None,
+                            Err(error) => self.state.error = Some(error),
                         }
                     }
                 }
@@ -202,11 +213,13 @@ impl eframe::App for PakhshApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            if let Err(error) = handle_dropped_files(dropped, &mut self.player, &mut self.playlist) {
-                self.state.error = Some(error);
+            match handle_dropped_files(dropped, &mut self.player, &mut self.playlist) {
+                Ok(()) => self.state.error = None,
+                Err(error) => self.state.error = Some(error),
             }
         }
 
+        self.player.drain_events(&mut self.state);
         self.player.sync_state(&mut self.state);
         self.auto_advance();
         self.apply_commands();

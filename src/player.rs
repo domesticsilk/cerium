@@ -77,6 +77,21 @@ impl Player {
         let _ = self.mpv.set_property("mute", !muted);
     }
 
+    pub fn drain_events(&mut self, state: &mut PlaybackState) {
+        while let Some(event) = self.mpv.wait_event(0.0) {
+            match event {
+                Err(error) => state.error = Some(error.to_string()),
+                Ok(libmpv2::events::Event::EndFile(reason)) => {
+                    // mpv 0.42: MPV_END_FILE_REASON_ERROR == 4, 0/2/3 are normal endings.
+                    if reason as i32 == 4 {
+                        state.error = Some("playback ended with an error".to_string());
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
     pub fn sync_state(&mut self, state: &mut PlaybackState) {
         if let Ok(path) = self.mpv.get_property::<String>("path") {
             state.path = Some(std::path::PathBuf::from(path));
@@ -86,10 +101,45 @@ impl Player {
         state.playing = !self.mpv.get_property::<bool>("pause").unwrap_or(true);
         state.volume = self.mpv.get_property("volume").unwrap_or(100.0);
         state.muted = self.mpv.get_property("mute").unwrap_or(false);
+        let (audio, subtitles) = self.track_lists();
+        state.audio_tracks = audio;
+        state.subtitle_tracks = subtitles;
     }
 
     pub fn track_lists(&self) -> (Vec<String>, Vec<String>) {
-        // shortcut: track menus are not built yet, wire MPV_FORMAT_NODE when they are
-        (Vec::new(), Vec::new())
+        let count: i64 = self.mpv.get_property("track-list/count").unwrap_or(0);
+        let mut audio = Vec::new();
+        let mut subtitles = Vec::new();
+        for index in 0..count {
+            let prefix = format!("track-list/{index}");
+            let kind: String = self
+                .mpv
+                .get_property(&format!("{prefix}/type"))
+                .unwrap_or_default();
+            let id: i64 = self
+                .mpv
+                .get_property(&format!("{prefix}/id"))
+                .unwrap_or_default();
+            let title: String = self
+                .mpv
+                .get_property(&format!("{prefix}/title"))
+                .unwrap_or_default();
+            let label = if title.is_empty() {
+                id.to_string()
+            } else {
+                format!("{id}: {title}")
+            };
+            match kind.as_str() {
+                "audio" => audio.push(label),
+                "sub" => subtitles.push(label),
+                _ => {}
+            }
+        }
+        (audio, subtitles)
+    }
+
+    pub fn set_track(&mut self, kind: &str, id: i64) {
+        let property = if kind == "sub" { "sid" } else { "aid" };
+        let _ = self.mpv.set_property(property, id);
     }
 }
