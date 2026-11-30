@@ -12,7 +12,7 @@ use pakhsh::input::{
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
-use pakhsh::session::{SaveDebounce, Session};
+use pakhsh::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use pakhsh::settings::{store, Settings};
 use pakhsh::state::{CeriumError, Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
@@ -70,6 +70,8 @@ struct PakhshApp {
     last_resume_save: Instant,
     last_recent: Option<(PathBuf, Option<f64>)>,
     last_playing: bool,
+    geometry: Option<WindowGeometry>,
+    geometry_applied: bool,
     started: Instant,
     frames: u64,
     last_stats: Instant,
@@ -258,6 +260,7 @@ impl PakhshApp {
                 move || q.push(Command::ClearHistory)
             }),
         };
+        let geometry = session_store.window.clone();
 
         Self {
             session,
@@ -281,6 +284,8 @@ impl PakhshApp {
             last_resume_save: now,
             last_recent: None,
             last_playing: false,
+            geometry,
+            geometry_applied: false,
             started,
             frames: 0,
             last_stats: started,
@@ -628,6 +633,33 @@ impl eframe::App for PakhshApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        if !self.geometry_applied {
+            self.geometry_applied = true;
+            if !self.fullscreen && self.settings.window.remember_geometry {
+                if let Some(geometry) = self.geometry.clone() {
+                    apply_window_geometry(
+                        &ctx,
+                        geometry.sanitized(),
+                        matches!(self.display, DisplayKind::X11(_)),
+                    );
+                }
+            }
+        }
+        if !self.fullscreen {
+            let info = ctx.input(|input| {
+                let viewport = input.viewport();
+                (
+                    viewport.outer_rect.map(|rect| (rect.min.x, rect.min.y)),
+                    viewport.maximized.unwrap_or(false),
+                    viewport.minimized.unwrap_or(false),
+                )
+            });
+            if !info.2 {
+                let size = ui.max_rect().size();
+                self.geometry = Some(geometry_from((size.x, size.y), info.0, info.1));
+            }
+        }
+
         self.frames += 1;
         // The second frame means the first one reached the screen.
         if self.frames == 2 {
@@ -766,6 +798,11 @@ impl eframe::App for PakhshApp {
     }
 
     fn on_exit(&mut self, gl: Option<&egui_glow::glow::Context>) {
+        if self.settings.window.remember_geometry && !self.fullscreen {
+            if let Some(geometry) = self.geometry.clone() {
+                self.session_store.window = Some(geometry.sanitized());
+            }
+        }
         if let Err(error) = self.session_store.save(&store::session_path()) {
             log::warn!("could not save session: {error}");
         }
@@ -818,6 +855,25 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
     "wav", "m4a", "aac",
 ];
+
+fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: bool) {
+    use egui::ViewportCommand;
+    if geometry.maximized {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        return;
+    }
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(
+        geometry.width,
+        geometry.height,
+    )));
+    // Wayland ignores client placement; only the size travels.
+    if x11 {
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+            geometry.x as f32,
+            geometry.y as f32,
+        )));
+    }
+}
 
 fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {
     let mut dialog = rfd::FileDialog::new().add_filter("Media", MEDIA_EXTENSIONS);

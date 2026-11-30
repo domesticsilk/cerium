@@ -87,6 +87,47 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
+impl WindowGeometry {
+    const MIN_WIDTH: f32 = 640.0;
+    const MIN_HEIGHT: f32 = 400.0;
+    const MAX_SIZE: f32 = 16_384.0;
+    const MAX_POSITION: i32 = 32_767;
+
+    /// Keep a corrupt or absurd session from restoring an unusable window.
+    pub fn sanitized(mut self) -> Self {
+        self.width = sane_size(self.width, 1280.0, Self::MIN_WIDTH);
+        self.height = sane_size(self.height, 720.0, Self::MIN_HEIGHT);
+        self.x = self.x.clamp(-Self::MAX_POSITION, Self::MAX_POSITION);
+        self.y = self.y.clamp(-Self::MAX_POSITION, Self::MAX_POSITION);
+        self
+    }
+}
+
+fn sane_size(value: f32, fallback: f32, min: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, WindowGeometry::MAX_SIZE)
+    } else {
+        fallback
+    }
+}
+
+/// The inner size and outer position are what the window manager sees;
+/// `outer_min` is `None` on Wayland, where placement is not readable.
+pub fn geometry_from(
+    inner: (f32, f32),
+    outer_min: Option<(f32, f32)>,
+    maximized: bool,
+) -> WindowGeometry {
+    let (x, y) = outer_min.unwrap_or((0.0, 0.0));
+    WindowGeometry {
+        x: x.round() as i32,
+        y: y.round() as i32,
+        width: inner.0,
+        height: inner.1,
+        maximized,
+    }
+}
+
 impl Session {
     /// Missing or corrupt session state starts empty; it is not an error.
     pub fn load(path: &Path) -> Self {
@@ -399,6 +440,64 @@ mod tests {
         assert_eq!(session.recent[0].path, "/media/old.mkv");
         assert_eq!(session.recent[0].duration, None);
         assert_eq!(session.last_dir, None);
+    }
+
+    #[test]
+    fn geometry_sanitized_clamps_size_and_position() {
+        let geometry = WindowGeometry {
+            x: -99_999,
+            y: 40_000,
+            width: 100.0,
+            height: 50.0,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!(geometry.width, 640.0);
+        assert_eq!(geometry.height, 400.0);
+        assert_eq!(geometry.x, -32_767);
+        assert_eq!(geometry.y, 32_767);
+    }
+
+    #[test]
+    fn geometry_sanitized_replaces_non_finite_and_huge_values() {
+        let geometry = WindowGeometry {
+            x: 10,
+            y: 20,
+            width: f32::NAN,
+            height: f32::INFINITY,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!((geometry.width, geometry.height), (1280.0, 720.0));
+
+        let huge = WindowGeometry {
+            x: 0,
+            y: 0,
+            width: 1e9,
+            height: 1e9,
+            maximized: true,
+        }
+        .sanitized();
+        assert_eq!((huge.width, huge.height), (16_384.0, 16_384.0));
+        assert!(huge.maximized);
+    }
+
+    #[test]
+    fn geometry_from_uses_inner_size_outer_position_and_maximized() {
+        let geometry = geometry_from((1000.0, 700.0), Some((30.4, 59.6)), true);
+        assert_eq!(
+            geometry,
+            WindowGeometry {
+                x: 30,
+                y: 60,
+                width: 1000.0,
+                height: 700.0,
+                maximized: true,
+            }
+        );
+        let geometry = geometry_from((1000.0, 700.0), None, false);
+        assert_eq!((geometry.x, geometry.y), (0, 0));
+        assert!(!geometry.maximized);
     }
 
     #[test]
