@@ -107,6 +107,7 @@ pub enum Action {
     FrameBack,
     ChapterPrev,
     ChapterNext,
+    SubtitlesToggle,
     Back,
     Quit,
     OpenFile,
@@ -143,6 +144,7 @@ pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Act
         egui::Key::ArrowUp => Some(Action::VolumeUp),
         egui::Key::ArrowDown => Some(Action::VolumeDown),
         egui::Key::M => Some(Action::ToggleMute),
+        egui::Key::V => Some(Action::SubtitlesToggle),
         egui::Key::F => Some(Action::ToggleFullscreen),
         egui::Key::L => Some(Action::Loop),
         egui::Key::CloseBracket => Some(Action::SpeedUp),
@@ -169,6 +171,10 @@ mod tests {
         assert_eq!(
             action_for_key(egui::Key::F, &egui::Modifiers::NONE),
             Some(Action::ToggleFullscreen)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::V, &egui::Modifiers::NONE),
+            Some(Action::SubtitlesToggle)
         );
         assert_eq!(action_for_key(egui::Key::Q, &egui::Modifiers::CTRL), None);
     }

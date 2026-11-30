@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::state::SubtitleStyle;
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_MAX_BYTES: usize = 1024 * 1024;
 
@@ -139,6 +141,7 @@ pub struct SubtitleSettings {
     pub auto: SubtitleAuto,
     pub scale: f64,
     pub position: i32,
+    pub background_opacity: i32,
 }
 
 impl Default for SubtitleSettings {
@@ -147,6 +150,17 @@ impl Default for SubtitleSettings {
             auto: SubtitleAuto::default(),
             scale: 1.0,
             position: 95,
+            background_opacity: 70,
+        }
+    }
+}
+
+impl SubtitleSettings {
+    pub fn style(&self) -> SubtitleStyle {
+        SubtitleStyle {
+            scale: self.scale,
+            position: self.position,
+            background_opacity: self.background_opacity,
         }
     }
 }
@@ -267,6 +281,15 @@ impl Settings {
         }
         self.subtitles.position = position;
 
+        let opacity = self.subtitles.background_opacity.clamp(0, 100);
+        if opacity != self.subtitles.background_opacity {
+            warnings.push(format!(
+                "subtitles.background_opacity {} clamped to {opacity}",
+                self.subtitles.background_opacity
+            ));
+        }
+        self.subtitles.background_opacity = opacity;
+
         let resume_min_seconds = self.playback.resume_min_seconds.min(3_600);
         if resume_min_seconds != self.playback.resume_min_seconds {
             warnings.push(format!(
@@ -368,7 +391,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             ],
             "video" => &["hwdec"],
             "audio" => &["volume", "mute", "volume_limit"],
-            "subtitles" => &["auto", "scale", "position"],
+            "subtitles" => &["auto", "scale", "position", "background_opacity"],
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
@@ -406,6 +429,34 @@ mod tests {
         assert_eq!(settings.subtitles.position, 100);
         assert_eq!(settings.history.recent_limit, 50);
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn subtitle_background_opacity_defaults_and_clamps() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.subtitles.background_opacity, 70);
+        settings.subtitles.background_opacity = 140;
+        let warnings = settings.clamp();
+        assert_eq!(settings.subtitles.background_opacity, 100);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn subtitle_style_from_settings_keeps_the_documented_defaults() {
+        let settings = Settings::default();
+        assert_eq!(settings.subtitles.style(), SubtitleStyle::default());
+        let mut settings = Settings::default();
+        settings.subtitles.scale = 1.5;
+        settings.subtitles.position = 80;
+        settings.subtitles.background_opacity = 0;
+        assert_eq!(
+            settings.subtitles.style(),
+            SubtitleStyle {
+                scale: 1.5,
+                position: 80,
+                background_opacity: 0,
+            }
+        );
     }
 
     #[test]

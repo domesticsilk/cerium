@@ -160,6 +160,23 @@ fn channel_layout(channels: i64) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubtitleStyle {
+    pub scale: f64,
+    pub position: i32,
+    pub background_opacity: i32,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            position: 95,
+            background_opacity: 70,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
@@ -182,6 +199,8 @@ pub struct PlaybackState {
     pub has_video: bool,
     pub audio_id: Option<i64>,
     pub subtitle_id: Option<i64>,
+    pub subtitles_visible: bool,
+    pub subtitle_style: SubtitleStyle,
     pub hwdec: Option<String>,
     pub hwdec_interop: Option<String>,
 }
@@ -209,6 +228,8 @@ impl Default for PlaybackState {
             has_video: false,
             audio_id: None,
             subtitle_id: None,
+            subtitles_visible: true,
+            subtitle_style: SubtitleStyle::default(),
             hwdec: None,
             hwdec_interop: None,
         }
@@ -228,6 +249,11 @@ impl PlaybackState {
     pub fn current_chapter(&self) -> Option<&Chapter> {
         let index = self.chapter?;
         self.chapters.iter().find(|chapter| chapter.index == index)
+    }
+
+    /// The CC indicator is lit only for a selected track that is actually visible.
+    pub fn subtitles_shown(&self) -> bool {
+        self.subtitle_id.is_some() && self.subtitles_visible
     }
 
     pub fn fail(&mut self, error: CeriumError) {
@@ -307,6 +333,16 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitles_are_shown_only_when_selected_and_visible() {
+        let mut state = PlaybackState::default();
+        assert!(!state.subtitles_shown());
+        state.subtitle_id = Some(1);
+        assert!(state.subtitles_shown());
+        state.subtitles_visible = false;
+        assert!(!state.subtitles_shown());
+    }
 
     #[test]
     fn track_labels_use_metadata_without_guessing() {

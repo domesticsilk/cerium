@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pakhsh::player::Player;
-use pakhsh::state::{view_for_state, PlaybackState, View};
+use pakhsh::state::{view_for_state, PlaybackState, SubtitleStyle, View};
 
 fn make_silent_wav(seconds: f64) -> PathBuf {
     let rate = 8000u32;
@@ -88,6 +88,46 @@ fn set_track_selects_audio_track() {
         .get_property("aid")
         .expect("aid must be set");
     assert_eq!(selected, 2);
+}
+
+#[test]
+fn subtitle_settings_apply_and_reset() {
+    fn read(player: &Player, name: &str) -> f64 {
+        player.handle().get_property::<f64>(name).unwrap()
+    }
+    let mut player = Player::new().unwrap();
+    player.apply_subtitle_settings(SubtitleStyle {
+        scale: 1.5,
+        position: 80,
+        background_opacity: 0,
+    });
+    assert_eq!(read(&player, "sub-scale"), 1.5);
+    assert_eq!(read(&player, "sub-pos"), 80.0);
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("sub-border-style")
+            .unwrap(),
+        "background-box"
+    );
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("sub-back-color")
+            .unwrap(),
+        "#00000000"
+    );
+
+    player.apply_subtitle_settings(SubtitleStyle::default());
+    assert_eq!(read(&player, "sub-scale"), 1.0);
+    assert_eq!(read(&player, "sub-pos"), 95.0);
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("sub-back-color")
+            .unwrap(),
+        "#B3000000"
+    );
 }
 
 #[test]

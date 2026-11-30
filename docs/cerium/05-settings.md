@@ -176,14 +176,11 @@ product avoids.
 | --- | --- | --- | --- | --- |
 | `subtitles.position` | int 0–100 | `95` | live | `sub-pos` |
 | `subtitles.background_opacity` | int 0–100 | `70` | live | alpha of `sub-back-color` |
-| `subtitles.outline_size` | float 0–5 | `1.65` | live | `sub-outline-size` |
-| `subtitles.font_size` | float 10–90 | `38` | live | `sub-font-size` (mpv points; Expert users see the engine unit) |
-| `subtitles.bold` | bool | `false` | live | `sub-bold` |
-| `subtitles.italic` | bool | `false` | live | `sub-italic` |
-| `subtitles.external_paths` | list of paths (max 8) | `[]` | next-file | `sub-file-paths` |
 
-The default background is 70% black; `0` means fully transparent. The colour itself is not
-exposed in 1.0. Subtitle delay is a session control, not a persisted setting; persistence is P2.
+The default background is 70% black, drawn with `sub-border-style=background-box` so the
+opacity alpha actually fills the box; `0` leaves the text outline and removes the box. The colour
+itself, font family, outline and bold/italic are not exposed in 1.0; see §7. Subtitle delay is a
+session control, not a persisted setting; persistence is P2.
 
 ### Interface and window
 

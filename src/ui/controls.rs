@@ -4,7 +4,7 @@ use egui::{
 
 use super::{theme, UiCallbacks};
 use crate::playlist::Playlist;
-use crate::state::{LoopMode, PlaybackState, SPEED_STEPS};
+use crate::state::{LoopMode, PlaybackState, SubtitleStyle, SPEED_STEPS};
 use crate::time::clock;
 
 pub fn fade(color: Color32, opacity: f32) -> Color32 {
@@ -284,7 +284,7 @@ pub fn bottom_bar(
         draw_slot(ui, &subtitles, opacity);
         let color = fade(theme::foreground(), opacity);
         draw_cc(&painter, subtitles.rect.center(), color);
-        if state.subtitle_id.is_some() {
+        if state.subtitles_shown() {
             painter.circle_filled(
                 subtitles.rect.center() + Vec2::new(7.0, 7.0),
                 2.0,
@@ -581,20 +581,57 @@ fn subtitle_popup(
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
 ) {
-    egui::Popup::menu(response).show(|ui| {
-        ui.set_width(260.0);
-        section(ui, "Subtitles");
-        if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
-            (callbacks.on_track)("sub", 0);
-            ui.close();
-        }
-        for track in &state.subtitle_tracks {
-            if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
-                (callbacks.on_track)("sub", track.id);
+    egui::Popup::menu(response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(260.0);
+            section(ui, "Subtitles");
+            if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
+                (callbacks.on_track)("sub", 0);
                 ui.close();
             }
-        }
-    });
+            for track in &state.subtitle_tracks {
+                if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
+                    (callbacks.on_track)("sub", track.id);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let mut style = state.subtitle_style;
+            let mut changed = false;
+            changed |= style_slider(ui, "Size", &mut style.scale, 0.5..=2.0, 2);
+            let mut position = style.position;
+            if style_slider(ui, "Position", &mut position, 0..=100, 0) {
+                style.position = position;
+                changed = true;
+            }
+            let mut opacity = style.background_opacity;
+            if style_slider(ui, "Background", &mut opacity, 0..=100, 0) {
+                style.background_opacity = opacity;
+                changed = true;
+            }
+            if changed {
+                (callbacks.on_subtitle_style)(style);
+            }
+            if menu_row(ui, "Reset subtitles", style == SubtitleStyle::default()) {
+                (callbacks.on_subtitle_style)(SubtitleStyle::default());
+            }
+        });
+}
+
+fn style_slider<Num: egui::emath::Numeric>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Num,
+    range: std::ops::RangeInclusive<Num>,
+    max_decimals: usize,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.5).color(theme::secondary()));
+        ui.add(egui::Slider::new(value, range).max_decimals(max_decimals))
+            .changed()
+    })
+    .inner
 }
 
 fn slot(ui: &mut Ui, id: &str, center: Pos2) -> Response {

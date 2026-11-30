@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
-use crate::state::{CeriumError, Chapter, LoopMode, Phase, PlaybackState, TrackInfo};
+use crate::state::{
+    CeriumError, Chapter, LoopMode, Phase, PlaybackState, SubtitleStyle, TrackInfo,
+};
 
 pub type PlayerError = libmpv2::Error;
 
@@ -46,6 +48,12 @@ impl From<PropertyData<'_>> for Value {
             PropertyData::None => Value::None,
         }
     }
+}
+
+/// mpv colours are `#AARRGGBB`; opacity is a percentage of black.
+fn subtitle_background_color(opacity: i32) -> String {
+    let alpha = (opacity.clamp(0, 100) * 255 + 50) / 100;
+    format!("#{alpha:02X}000000")
 }
 
 fn has_real_video(tracks: &[RawTrack]) -> bool {
@@ -105,6 +113,7 @@ impl Player {
             ("chapter", libmpv2::Format::Int64),
             ("aid", libmpv2::Format::Int64),
             ("sid", libmpv2::Format::Int64),
+            ("sub-visibility", libmpv2::Format::Flag),
             ("hwdec-current", libmpv2::Format::String),
             ("hwdec-interop", libmpv2::Format::String),
         ];
@@ -382,6 +391,7 @@ impl Player {
             ("aid", Value::None) => state.audio_id = None,
             ("sid", Value::Int64(id)) => state.subtitle_id = Some(id),
             ("sid", Value::None) => state.subtitle_id = None,
+            ("sub-visibility", Value::Flag(visible)) => state.subtitles_visible = visible,
             ("hwdec-current", Value::Str(value)) => {
                 state.hwdec = Some(value);
             }
@@ -547,6 +557,29 @@ impl Player {
     pub fn set_languages(&mut self, audio: &str, subtitles: &str) {
         let _ = self.mpv.set_property("alang", audio);
         let _ = self.mpv.set_property("slang", subtitles);
+    }
+
+    pub fn apply_subtitle_settings(&mut self, style: SubtitleStyle) {
+        // Subtitle background is the `sub-back-color` box; the default border style only
+        // uses it as a shadow, which would make the opacity control nearly invisible.
+        let _ = self.mpv.set_property("sub-border-style", "background-box");
+        let _ = self.mpv.set_property("sub-scale", style.scale);
+        let _ = self.mpv.set_property("sub-pos", style.position as i64);
+        let _ = self.mpv.set_property(
+            "sub-back-color",
+            subtitle_background_color(style.background_opacity),
+        );
+        log::debug!(
+            "subtitles: scale {} position {} background {}",
+            style.scale,
+            style.position,
+            style.background_opacity
+        );
+    }
+
+    pub fn toggle_subtitles(&mut self) {
+        let visible: bool = self.mpv.get_property("sub-visibility").unwrap_or(true);
+        let _ = self.mpv.set_property("sub-visibility", !visible);
     }
 }
 
@@ -820,6 +853,14 @@ mod tests {
             channels: 0,
             external: false,
         }
+    }
+
+    #[test]
+    fn subtitle_background_maps_opacity_to_argb() {
+        assert_eq!(subtitle_background_color(0), "#00000000");
+        assert_eq!(subtitle_background_color(70), "#B3000000");
+        assert_eq!(subtitle_background_color(100), "#FF000000");
+        assert_eq!(subtitle_background_color(140), "#FF000000");
     }
 
     #[test]

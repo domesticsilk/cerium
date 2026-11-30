@@ -14,7 +14,7 @@ use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use pakhsh::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use pakhsh::settings::{store, Settings};
-use pakhsh::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState};
+use pakhsh::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
 enum Command {
@@ -31,6 +31,8 @@ enum Command {
     Remove(usize),
     Mute,
     Track(String, i64),
+    ToggleSubtitles,
+    SubtitleStyle(SubtitleStyle),
     Maximize,
     Minimize,
     Close,
@@ -105,6 +107,7 @@ impl PakhshApp {
         let settings_warnings = loaded.warnings;
         let settings = loaded.settings;
         state.volume_max = settings.audio.volume_limit.max();
+        state.subtitle_style = settings.subtitles.style();
         let session_store = Session::load(&store::session_path());
         if playlist.is_empty() && settings.playlist.restore {
             let stored = session_store.playlist_paths();
@@ -181,12 +184,7 @@ impl PakhshApp {
                         &settings.playback.audio_language,
                         &settings.playback.subtitle_language,
                     );
-                    let _ = player
-                        .handle_mut()
-                        .set_property("sub-scale", settings.subtitles.scale);
-                    let _ = player
-                        .handle_mut()
-                        .set_property("sub-pos", settings.subtitles.position as i64);
+                    player.apply_subtitle_settings(settings.subtitles.style());
                     let ctx = cc.egui_ctx.clone();
                     let wake_ctx = ctx.clone();
                     player
@@ -271,6 +269,10 @@ impl PakhshApp {
             on_track: Box::new({
                 let q = queue.clone();
                 move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
+            }),
+            on_subtitle_style: Box::new({
+                let q = queue.clone();
+                move |style: SubtitleStyle| q.push(Command::SubtitleStyle(style))
             }),
             on_maximize: Box::new({
                 let q = queue.clone();
@@ -692,6 +694,17 @@ impl PakhshApp {
                 Command::Track(kind, id) => {
                     session.with_player(|player| player.set_track(&kind, id));
                 }
+                Command::ToggleSubtitles => {
+                    session.with_player(|player| player.toggle_subtitles());
+                }
+                Command::SubtitleStyle(style) => {
+                    self.state.subtitle_style = style;
+                    self.settings.subtitles.scale = style.scale;
+                    self.settings.subtitles.position = style.position;
+                    self.settings.subtitles.background_opacity = style.background_opacity;
+                    self.settings_debounce.mark(Instant::now());
+                    session.with_player(|player| player.apply_subtitle_settings(style));
+                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
@@ -861,6 +874,7 @@ impl eframe::App for PakhshApp {
                                 self.queue.push(Command::Chapter(1));
                             }
                         }
+                        Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
                         Some(Action::Back) => {
                             if egui::Popup::is_any_open(&ctx) {
                                 egui::Popup::close_all(&ctx);

@@ -199,7 +199,8 @@ Left to right:
    before the tools.
 4. Spacer.
 5. Volume — icon button; slider appears on hover/focus and in a popover at narrow widths.
-6. Subtitles — `CC` icon with a dot when a subtitle track is active; opens a menu.
+6. Subtitles — `CC` icon with a dot when a subtitle track is selected and visible; opens a menu
+   with track choice, Size, Position, Background and Reset.
 7. Audio — speaker-waveform icon; opens track menu.
 8. Loop — repeat icon; small `1` for file loop, a dot for playlist; opens Off/File/Playlist.
 9. Speed — text button `1×`, `1.25×`; opens a presets menu.
