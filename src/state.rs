@@ -11,6 +11,8 @@ pub struct PlaybackState {
     pub error: Option<String>,
     pub audio_tracks: Vec<String>,
     pub subtitle_tracks: Vec<String>,
+    pub audio_id: Option<i64>,
+    pub subtitle_id: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

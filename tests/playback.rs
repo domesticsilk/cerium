@@ -9,7 +9,11 @@ fn make_silent_wav(seconds: f64) -> PathBuf {
     let rate = 8000u32;
     let samples = (rate as f64 * seconds) as u32;
     let data_len = samples * 2;
-    let path = std::env::temp_dir().join(format!("pakhsh-test-{}-{}.wav", std::process::id(), samples));
+    let path = std::env::temp_dir().join(format!(
+        "pakhsh-test-{}-{}.wav",
+        std::process::id(),
+        samples
+    ));
     let mut file = File::create(&path).expect("temp wav");
     let header = b"RIFF";
     file.write_all(header).unwrap();

@@ -1,5 +1,9 @@
-fn clock(seconds: f64) -> String {
-    let value = if seconds.is_finite() && seconds > 0.0 { seconds as u64 } else { 0 };
+pub fn clock(seconds: f64) -> String {
+    let value = if seconds.is_finite() && seconds > 0.0 {
+        seconds as u64
+    } else {
+        0
+    };
     format!("{:02}:{:02}", value / 60, value % 60)
 }
 

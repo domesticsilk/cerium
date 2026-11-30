@@ -8,6 +8,7 @@ pub type PlayerError = libmpv2::Error;
 
 pub struct Player {
     mpv: libmpv2::Mpv,
+    tracks_key: Option<(String, i64)>,
 }
 
 impl Player {
@@ -20,7 +21,10 @@ impl Player {
             init.set_option("force-window", "no")?;
             Ok(())
         })?;
-        Ok(Self { mpv })
+        Ok(Self {
+            mpv,
+            tracks_key: None,
+        })
     }
 
     pub fn handle(&self) -> &libmpv2::Mpv {
@@ -59,6 +63,15 @@ impl Player {
     }
 
     pub fn toggle_pause(&mut self) {
+        if self
+            .mpv
+            .get_property::<bool>("eof-reached")
+            .unwrap_or(false)
+        {
+            let _ = self.mpv.command("seek", &["0", "absolute"]);
+            let _ = self.mpv.set_property("pause", false);
+            return;
+        }
         let paused: bool = self.mpv.get_property("pause").unwrap_or(false);
         let _ = self.mpv.set_property("pause", !paused);
     }
@@ -69,7 +82,12 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, volume: f64) {
-        let _ = self.mpv.set_property("volume", volume.clamp(0.0, 100.0));
+        let volume = volume.clamp(0.0, 100.0);
+        let _ = self.mpv.set_property("volume", volume);
+        // Turning the level up is an implicit unmute, like every desktop player.
+        if volume > 0.0 {
+            let _ = self.mpv.set_property("mute", false);
+        }
     }
 
     pub fn toggle_mute(&mut self) {
@@ -93,17 +111,31 @@ impl Player {
     }
 
     pub fn sync_state(&mut self, state: &mut PlaybackState) {
-        if let Ok(path) = self.mpv.get_property::<String>("path") {
+        let path = self.mpv.get_property::<String>("path").ok();
+        if let Some(path) = &path {
             state.path = Some(std::path::PathBuf::from(path));
         }
         state.position = self.mpv.get_property("time-pos").unwrap_or(0.0);
         state.duration = self.mpv.get_property("duration").unwrap_or(0.0);
-        state.playing = !self.mpv.get_property::<bool>("pause").unwrap_or(true);
+        let eof = self
+            .mpv
+            .get_property::<bool>("eof-reached")
+            .unwrap_or(false);
+        state.playing = !self.mpv.get_property::<bool>("pause").unwrap_or(true) && !eof;
         state.volume = self.mpv.get_property("volume").unwrap_or(100.0);
         state.muted = self.mpv.get_property("mute").unwrap_or(false);
-        let (audio, subtitles) = self.track_lists();
-        state.audio_tracks = audio;
-        state.subtitle_tracks = subtitles;
+        // Track queries are the expensive part, so rebuild only when the file
+        // or track count changes.
+        let count: i64 = self.mpv.get_property("track-list/count").unwrap_or(0);
+        let key = path.map(|path| (path, count));
+        if key.is_some() && key != self.tracks_key {
+            self.tracks_key = key;
+            let (audio, subtitles) = self.track_lists();
+            state.audio_tracks = audio;
+            state.subtitle_tracks = subtitles;
+        }
+        state.audio_id = self.mpv.get_property::<i64>("aid").ok();
+        state.subtitle_id = self.mpv.get_property::<i64>("sid").ok();
     }
 
     pub fn track_lists(&self) -> (Vec<String>, Vec<String>) {
@@ -140,6 +172,11 @@ impl Player {
 
     pub fn set_track(&mut self, kind: &str, id: i64) {
         let property = if kind == "sub" { "sid" } else { "aid" };
-        let _ = self.mpv.set_property(property, id);
+        let value = if kind == "sub" && id == 0 {
+            "no".to_string()
+        } else {
+            id.to_string()
+        };
+        let _ = self.mpv.set_property(property, value);
     }
 }

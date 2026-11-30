@@ -1,97 +1,545 @@
-use egui::{Align, Layout, Rect, RichText, Shape, Stroke, Ui, Vec2};
+use egui::{
+    Align2, Color32, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
+};
 
 use super::{theme, UiCallbacks};
+use crate::playlist::Playlist;
 use crate::state::PlaybackState;
-use crate::time::format_time;
+use crate::time::clock;
 
-#[derive(Clone, Copy)]
-enum Icon {
-    Play,
-    Pause,
-    Sound,
-    Muted,
-    Fullscreen,
+pub fn fade(color: Color32, opacity: f32) -> Color32 {
+    color.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
 
-fn icon(ui: &mut Ui, kind: Icon, tooltip: &str, active: bool) -> bool {
-    let size = Vec2::splat(26.0);
-    let response = ui.add(egui::Button::new("").min_size(size));
-    let color = if active {
-        theme::accent()
+/// A black wash that keeps chrome legible over bright video. Three stops read
+/// softer than a straight linear ramp.
+pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
+    let opacity = opacity.clamp(0.0, 1.0) * strength.clamp(0.0, 1.6);
+    let edge = Color32::from_black_alpha((175.0 * opacity).min(255.0) as u8);
+    let middle = Color32::from_black_alpha((85.0 * opacity).min(255.0) as u8);
+    let clear = Color32::from_black_alpha(0);
+    let mid_y = if top {
+        rect.top() + rect.height() * 0.34
     } else {
-        theme::foreground()
+        rect.bottom() - rect.height() * 0.34
     };
-    let rect = response.rect;
-    let center = rect.center();
-    let stroke = Stroke::new(1.5, color);
-    let fill = color;
-    let shapes = match kind {
-        Icon::Play => vec![Shape::convex_polygon(
-            vec![
-                center + Vec2::new(-4.0, -6.0),
-                center + Vec2::new(-4.0, 6.0),
-                center + Vec2::new(6.0, 0.0),
-            ],
-            fill,
-            Stroke::NONE,
-        )],
-        Icon::Pause => vec![
-            Shape::line_segment(
-                [center + Vec2::new(-4.0, -6.0), center + Vec2::new(-4.0, 6.0)],
-                Stroke::new(3.0, color),
-            ),
-            Shape::line_segment(
-                [center + Vec2::new(4.0, -6.0), center + Vec2::new(4.0, 6.0)],
-                Stroke::new(3.0, color),
-            ),
-        ],
-        Icon::Sound => vec![
-            Shape::convex_polygon(
-                vec![
-                    center + Vec2::new(-7.0, -3.0),
-                    center + Vec2::new(-7.0, 3.0),
-                    center + Vec2::new(-3.0, 3.0),
-                    center + Vec2::new(2.0, 7.0),
-                    center + Vec2::new(2.0, -7.0),
-                    center + Vec2::new(-3.0, -3.0),
-                ],
-                fill,
-                Stroke::NONE,
-            ),
-            Shape::line_segment(
-                [center + Vec2::new(5.0, -4.0), center + Vec2::new(5.0, 4.0)],
-                stroke,
-            ),
-        ],
-        Icon::Muted => vec![
-            Shape::line_segment(
-                [center + Vec2::new(-7.0, -4.0), center + Vec2::new(7.0, 4.0)],
-                stroke,
-            ),
-        ],
-        Icon::Fullscreen => vec![
-            Shape::line_segment(
-                [center + Vec2::new(-7.0, -3.0), center + Vec2::new(-7.0, -7.0)],
-                stroke,
-            ),
-            Shape::line_segment(
-                [center + Vec2::new(-7.0, -7.0), center + Vec2::new(-3.0, -7.0)],
-                stroke,
-            ),
-            Shape::line_segment(
-                [center + Vec2::new(7.0, 3.0), center + Vec2::new(7.0, 7.0)],
-                stroke,
-            ),
-            Shape::line_segment(
-                [center + Vec2::new(7.0, 7.0), center + Vec2::new(3.0, 7.0)],
-                stroke,
-            ),
-        ],
+    let rows = if top {
+        [rect.top(), mid_y, rect.bottom()]
+    } else {
+        [rect.bottom(), mid_y, rect.top()]
     };
-    for shape in shapes {
-        ui.painter().add(shape);
+    let colors = [edge, middle, clear];
+
+    let mut mesh = egui::Mesh::default();
+    for (y, color) in rows.iter().zip(colors) {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(rect.left(), *y),
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(rect.right(), *y),
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
     }
-    response.on_hover_text(tooltip).clicked()
+    mesh.indices = vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5];
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+/// The single transport control, dead centre of the picture. Pause while
+/// playing, play while paused.
+pub fn center_transport(
+    ui: &mut Ui,
+    center: Pos2,
+    playing: bool,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) -> bool {
+    if opacity <= 0.01 {
+        return false;
+    }
+    let id = ui.scope_id().with("center-transport");
+    let rect = Rect::from_center_size(center, Vec2::splat(88.0));
+    let response = ui.interact(rect, id, Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+    let painter = ui.painter();
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let radius = 32.0 + hover * 2.0;
+    let fill = Color32::from_black_alpha((136.0 + hover * 28.0) as u8);
+    painter.circle_filled(center, radius, fade(fill, opacity));
+    painter.circle_stroke(
+        center,
+        radius - 0.5,
+        Stroke::new(1.0, fade(Color32::from_white_alpha(40), opacity)),
+    );
+
+    let color = fade(theme::foreground(), opacity);
+    if playing {
+        draw_pause(painter, center, 16.0, color);
+    } else {
+        draw_play(painter, center + Vec2::new(1.0, 0.0), 18.0, color);
+    }
+
+    let clicked = response.clicked();
+    response.on_hover_text(if playing { "Pause" } else { "Play" });
+    if clicked {
+        (callbacks.on_toggle_play)();
+    }
+    clicked
+}
+
+pub fn bottom_bar(
+    ui: &mut Ui,
+    area: Rect,
+    state: &PlaybackState,
+    playlist: &Playlist,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) {
+    if opacity <= 0.01 {
+        return;
+    }
+    let painter = ui.painter().clone();
+    let left = area.left() + 24.0;
+    let right = area.right() - 24.0;
+    let row_y = area.bottom() - 30.0;
+    let track = Rect::from_min_max(
+        egui::pos2(left, area.bottom() - 78.0),
+        egui::pos2(right, area.bottom() - 46.0),
+    );
+    seek_bar(ui, track, state, opacity, callbacks);
+
+    let current = clock(state.position);
+    let time_font = theme::mono(12.0);
+    let shadow = fade(Color32::from_black_alpha(130), opacity);
+    painter.text(
+        egui::pos2(left, row_y + 1.0),
+        Align2::LEFT_CENTER,
+        &current,
+        time_font.clone(),
+        shadow,
+    );
+    let offset = painter
+        .text(
+            egui::pos2(left, row_y),
+            Align2::LEFT_CENTER,
+            current,
+            time_font.clone(),
+            fade(theme::foreground(), opacity),
+        )
+        .right();
+    if state.duration > 0.0 {
+        let total = format!("/ {}", clock(state.duration));
+        painter.text(
+            egui::pos2(offset + 8.0, row_y + 1.0),
+            Align2::LEFT_CENTER,
+            &total,
+            time_font.clone(),
+            shadow,
+        );
+        painter.text(
+            egui::pos2(offset + 8.0, row_y),
+            Align2::LEFT_CENTER,
+            total,
+            time_font,
+            fade(theme::tertiary(), opacity),
+        );
+    }
+
+    let mut edge = right;
+    let fullscreen = slot(ui, "fullscreen", egui::pos2(edge - 16.0, row_y));
+    edge -= 32.0;
+    draw_slot(ui, &fullscreen, opacity);
+    draw_fullscreen(
+        &painter,
+        fullscreen.rect.center(),
+        fade(theme::foreground(), opacity),
+    );
+    if fullscreen.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if fullscreen.clicked() {
+        (callbacks.on_fullscreen)();
+    }
+    fullscreen.on_hover_text("Fullscreen");
+
+    edge -= 14.0;
+    if playlist.len() > 1 {
+        let queue = slot(ui, "queue", egui::pos2(edge - 16.0, row_y));
+        edge -= 32.0;
+        draw_slot(ui, &queue, opacity);
+        draw_list(
+            &painter,
+            queue.rect.center(),
+            fade(theme::foreground(), opacity),
+        );
+        if queue.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if queue.clicked() {
+            playlist_popup(ui, &queue, playlist, callbacks);
+        }
+        queue.on_hover_text("Playlist");
+        edge -= 14.0;
+    }
+
+    if has_tracks(state) {
+        let tracks = slot(ui, "tracks", egui::pos2(edge - 16.0, row_y));
+        edge -= 32.0;
+        draw_slot(ui, &tracks, opacity);
+        draw_more(
+            &painter,
+            tracks.rect.center(),
+            fade(theme::foreground(), opacity),
+        );
+        if tracks.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if tracks.clicked() {
+            track_popup(ui, &tracks, state, callbacks);
+        }
+        tracks.on_hover_text("Audio and subtitles");
+        edge -= 14.0;
+    }
+
+    volume(ui, edge, row_y, state, opacity, callbacks);
+}
+
+fn seek_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &PlaybackState,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) {
+    let id = ui.scope_id().with("seek");
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let duration = state.duration;
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 3.0));
+    let active = response.hovered() || response.dragged();
+    let grow = ui
+        .ctx()
+        .animate_bool_with_time(id.with("grow"), active, 0.1);
+    let height = 3.0 + grow * 2.0;
+    let line = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), height));
+    let painter = ui.painter();
+
+    let scrubbing = response.dragged();
+    let progress = if scrubbing {
+        pointer
+            .map(|p| preview_time(p.x, track, duration))
+            .unwrap_or(state.position)
+    } else {
+        state.position
+    };
+    let fraction = if duration > 0.0 {
+        (progress / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+
+    painter.rect_filled(
+        line,
+        height / 2.0,
+        fade(Color32::from_white_alpha(60), opacity),
+    );
+    if fraction > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, height)),
+            height / 2.0,
+            fade(theme::accent(), opacity),
+        );
+    }
+
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let thumb = egui::pos2(line.left() + line.width() * fraction, line.center().y);
+        painter.circle_filled(thumb, 4.5 + grow, fade(Color32::WHITE, opacity));
+        if duration > 0.0 {
+            if let Some(x) = pointer.map(|p| p.x) {
+                let preview = preview_time(x, track, duration);
+                let bubble = Rect::from_center_size(
+                    egui::pos2(
+                        x.clamp(line.left() + 30.0, line.right() - 30.0),
+                        line.center().y - 26.0,
+                    ),
+                    Vec2::new(58.0, 22.0),
+                );
+                painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
+                painter.rect_stroke(
+                    bubble,
+                    7.0,
+                    Stroke::new(1.0, fade(theme::hairline(), opacity)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    bubble.center(),
+                    Align2::CENTER_CENTER,
+                    clock(preview),
+                    theme::mono(11.0),
+                    fade(theme::foreground(), opacity),
+                );
+            }
+        }
+    }
+
+    if duration > 0.0 {
+        if response.clicked() {
+            if let Some(p) = pointer {
+                (callbacks.on_seek)(preview_time(p.x, track, duration));
+            }
+        }
+        if response.drag_stopped() {
+            if let Some(p) = pointer {
+                (callbacks.on_seek)(preview_time(p.x, track, duration));
+            }
+        }
+    }
+}
+
+fn volume(
+    ui: &mut Ui,
+    right: f32,
+    row_y: f32,
+    state: &PlaybackState,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) {
+    // Group width: 30 for the mute slot, 4 gap, 70 for the level.
+    let bar = Rect::from_min_size(
+        egui::pos2(right - 70.0, row_y - 10.0),
+        Vec2::new(70.0, 20.0),
+    );
+    let mute = slot(ui, "mute", egui::pos2(right - 70.0 - 4.0 - 15.0, row_y));
+    let painter = ui.painter().clone();
+
+    if mute.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    draw_speaker(
+        &painter,
+        mute.rect.center(),
+        state.muted || state.volume <= 0.0,
+        fade(theme::foreground(), opacity),
+    );
+    if mute.clicked() {
+        (callbacks.on_mute)();
+    }
+    mute.on_hover_text(if state.muted { "Unmute" } else { "Mute" });
+
+    let id = ui.scope_id().with("volume");
+    let response = ui.interact(bar, id, Sense::click_and_drag());
+    if response.hovered() {
+        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+        if scroll.abs() > 0.0 {
+            (callbacks.on_volume)((state.volume + scroll as f64 / 10.0).clamp(0.0, 100.0));
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() || response.dragged() {
+        if let Some(p) = ui.input(|input| input.pointer.interact_pos()) {
+            let value = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * 100.0;
+            (callbacks.on_volume)(value);
+        }
+    }
+
+    let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), 3.0));
+    painter.rect_filled(line, 1.5, fade(Color32::from_white_alpha(60), opacity));
+    let fraction = (state.volume / 100.0).clamp(0.0, 1.0) as f32;
+    if fraction > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, line.height())),
+            1.5,
+            fade(theme::foreground(), opacity),
+        );
+    }
+    if response.hovered() || response.dragged() {
+        let x = line.left() + line.width() * fraction;
+        painter.circle_filled(
+            egui::pos2(x, line.center().y),
+            4.5,
+            fade(Color32::WHITE, opacity),
+        );
+    }
+}
+
+fn has_tracks(state: &PlaybackState) -> bool {
+    state.audio_tracks.len() > 1 || !state.subtitle_tracks.is_empty()
+}
+
+fn slot(ui: &mut Ui, id: &str, center: Pos2) -> Response {
+    ui.interact(
+        Rect::from_center_size(center, Vec2::splat(32.0)),
+        ui.scope_id().with(id),
+        Sense::click(),
+    )
+}
+
+fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
+    if response.hovered() {
+        ui.painter().circle_filled(
+            response.rect.center(),
+            14.0,
+            fade(Color32::from_white_alpha(24), opacity),
+        );
+    }
+}
+
+fn track_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.set_min_width(220.0);
+        if state.audio_tracks.len() > 1 {
+            section(ui, "Audio");
+            for entry in &state.audio_tracks {
+                let (id, name) = split_track(entry);
+                if menu_row(ui, name, state.audio_id == Some(id)) {
+                    (callbacks.on_track)("audio", id);
+                    ui.close();
+                }
+            }
+        }
+        if !state.subtitle_tracks.is_empty() {
+            if state.audio_tracks.len() > 1 {
+                ui.add_space(6.0);
+            }
+            section(ui, "Subtitles");
+            if menu_row(ui, "Off", state.subtitle_id.is_none()) {
+                (callbacks.on_track)("sub", 0);
+                ui.close();
+            }
+            for entry in &state.subtitle_tracks {
+                let (id, name) = split_track(entry);
+                if menu_row(ui, name, state.subtitle_id == Some(id)) {
+                    (callbacks.on_track)("sub", id);
+                    ui.close();
+                }
+            }
+        }
+    });
+}
+
+fn playlist_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    playlist: &Playlist,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(310.0);
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (index, path) in playlist.entries().iter().enumerate() {
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                        let selected = playlist.current() == Some(path.as_path());
+                        let (rect, row) =
+                            ui.allocate_exact_size(Vec2::new(310.0, 30.0), Sense::click());
+                        let remove_rect = Rect::from_center_size(
+                            egui::pos2(rect.right() - 16.0, rect.center().y),
+                            Vec2::splat(22.0),
+                        );
+                        let remove = ui.interact(
+                            remove_rect,
+                            ui.scope_id().with(("remove", index)),
+                            Sense::click(),
+                        );
+                        let hovered = row.hovered() || remove.hovered();
+                        if hovered {
+                            ui.painter().rect_filled(rect, 6.0, theme::raised());
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if selected {
+                            ui.painter().circle_filled(
+                                egui::pos2(rect.left() + 11.0, rect.center().y),
+                                2.5,
+                                theme::accent(),
+                            );
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 22.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            short(name, 36),
+                            theme::sans(12.0),
+                            if selected {
+                                theme::foreground()
+                            } else {
+                                theme::secondary()
+                            },
+                        );
+                        if hovered {
+                            draw_close(ui.painter(), remove_rect.center(), theme::secondary());
+                        }
+                        if remove.clicked() {
+                            (callbacks.on_playlist_remove)(index);
+                        } else if row.clicked() {
+                            (callbacks.on_playlist_select)(index);
+                            ui.close();
+                        }
+                    }
+                });
+        });
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).size(10.5).color(theme::tertiary()));
+    ui.add_space(2.0);
+}
+
+fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 6.0, theme::raised());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if selected {
+        ui.painter().circle_filled(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            2.5,
+            theme::accent(),
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        short(label, 28),
+        theme::sans(12.0),
+        if selected {
+            theme::foreground()
+        } else {
+            theme::secondary()
+        },
+    );
+    response.clicked()
+}
+
+fn split_track(entry: &str) -> (i64, &str) {
+    let (id, name) = entry.split_once(':').unwrap_or(("0", entry));
+    (id.trim().parse().unwrap_or(0), name.trim())
+}
+
+pub fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut value: String = text.chars().take(max.saturating_sub(1)).collect();
+    value.push('…');
+    value
 }
 
 fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {
@@ -101,125 +549,125 @@ fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {
     ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * duration
 }
 
-fn track_menu(
-    ui: &mut Ui,
-    label: &str,
-    entries: &[String],
-    kind: &str,
-    callbacks: &mut UiCallbacks,
-) {
-    if entries.is_empty() {
-        return;
-    }
-    let mut selected = 0usize;
-    egui::ComboBox::from_label(label)
-        .selected_text(entries.get(selected).cloned().unwrap_or_default())
-        .show_ui(ui, |ui| {
-            for (index, entry) in entries.iter().enumerate() {
-                if ui.selectable_label(index == selected, entry).clicked() {
-                    selected = index;
-                    let id = entry
-                        .split(':')
-                        .next()
-                        .and_then(|part| part.trim().parse::<i64>().ok())
-                        .unwrap_or(0);
-                    (callbacks.on_track)(kind, id);
-                }
-            }
-        });
+fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
+    let half = height / 2.0;
+    painter.add(Shape::convex_polygon(
+        vec![
+            center + Vec2::new(-half * 0.72, -half),
+            center + Vec2::new(-half * 0.72, half),
+            center + Vec2::new(half, 0.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
 }
 
-fn window_button(ui: &mut Ui, glyph: &str, tooltip: &str, on_click: &mut dyn FnMut()) {
-    let response = ui.add(
-        egui::Button::new(RichText::new(glyph).size(13.0).color(theme::muted()))
-            .min_size(Vec2::new(32.0, 28.0))
-            .frame(false),
+fn draw_pause(painter: &Painter, center: Pos2, height: f32, color: Color32) {
+    let bar = Vec2::new(4.0, height);
+    painter.rect_filled(
+        Rect::from_center_size(center + Vec2::new(-4.5, 0.0), bar),
+        1.5,
+        color,
     );
-    if response.on_hover_text(tooltip).clicked() {
-        on_click();
+    painter.rect_filled(
+        Rect::from_center_size(center + Vec2::new(4.5, 0.0), bar),
+        1.5,
+        color,
+    );
+}
+
+fn draw_speaker(painter: &Painter, center: Pos2, muted: bool, color: Color32) {
+    let body = vec![
+        center + Vec2::new(-8.0, -3.0),
+        center + Vec2::new(-4.0, -3.0),
+        center + Vec2::new(1.0, -7.0),
+        center + Vec2::new(1.0, 7.0),
+        center + Vec2::new(-4.0, 3.0),
+        center + Vec2::new(-8.0, 3.0),
+    ];
+    painter.add(Shape::convex_polygon(body, color, Stroke::NONE));
+    if muted {
+        painter.line_segment(
+            [center + Vec2::new(4.0, -4.0), center + Vec2::new(10.0, 4.0)],
+            Stroke::new(1.5, color),
+        );
+    } else {
+        painter.add(Shape::line(
+            arc(center + Vec2::new(3.0, 0.0), 5.0, -0.7, 0.7),
+            Stroke::new(1.4, color),
+        ));
+        painter.add(Shape::line(
+            arc(center + Vec2::new(3.0, 0.0), 9.0, -0.6, 0.6),
+            Stroke::new(1.4, color),
+        ));
     }
 }
 
-pub fn window_buttons(ui: &mut Ui, callbacks: &mut UiCallbacks) {
-    window_button(ui, "×", "Close", &mut callbacks.on_close);
-    window_button(ui, "□", "Maximize", &mut callbacks.on_maximize);
-    window_button(ui, "–", "Minimize", &mut callbacks.on_minimize);
+fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let p = 7.0;
+    let l = 4.0;
+    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let corner = center + Vec2::new(sx * p, sy * p);
+        painter.line_segment([corner, corner - Vec2::new(sx * l, 0.0)], stroke);
+        painter.line_segment([corner, corner - Vec2::new(0.0, sy * l)], stroke);
+    }
 }
 
-pub fn control_bar(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
-    ui.horizontal(|ui| {
-        if icon(
-            ui,
-            if state.playing { Icon::Pause } else { Icon::Play },
-            "Play or pause",
-            state.playing,
-        ) {
-            (callbacks.on_toggle_play)();
-        }
+fn draw_more(painter: &Painter, center: Pos2, color: Color32) {
+    for offset in [-5.0, 0.0, 5.0] {
+        painter.circle_filled(center + Vec2::new(offset, 0.0), 1.5, color);
+    }
+}
 
-        let mut position = state.position;
-        let seek = ui.add(
-            egui::Slider::new(&mut position, 0.0..=state.duration.max(1.0))
-                .show_value(false)
-                .text("position"),
+fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    for offset in [-4.5, 0.0, 4.5] {
+        painter.line_segment(
+            [
+                center + Vec2::new(-6.0, offset),
+                center + Vec2::new(6.0, offset),
+            ],
+            stroke,
         );
-        let hover_x = ui.input(|input| input.pointer.latest_pos().map(|p| p.x));
-        let hint = hover_x
-            .filter(|x| seek.rect.contains(egui::pos2(*x, seek.rect.center().y)))
-            .map(|x| format_time(preview_time(x, seek.rect, state.duration), state.duration))
-            .unwrap_or_else(|| format_time(state.position, state.duration));
-        let seek = seek.on_hover_text(hint);
-        if seek.changed() {
-            (callbacks.on_seek)(position);
-        }
-        ui.label(RichText::new(format_time(state.position, state.duration)).size(12.0));
-    });
+    }
+}
 
-    ui.horizontal(|ui| {
-        let mut volume = state.volume;
-        let slider = ui.add(
-            egui::Slider::new(&mut volume, 0.0..=100.0)
-                .show_value(false)
-                .text("volume"),
-        );
-        if slider.hovered() {
-            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-            if scroll.abs() > 0.0 {
-                (callbacks.on_volume)((volume - scroll as f64 / 4.0).clamp(0.0, 100.0));
-            }
-        }
-        if slider.changed() {
-            (callbacks.on_volume)(volume);
-        }
-        if icon(
-            ui,
-            if state.muted { Icon::Muted } else { Icon::Sound },
-            "Mute or unmute",
-            state.muted,
-        ) {
-            (callbacks.on_mute)();
-        }
+fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    painter.line_segment(
+        [center + Vec2::new(-4.0, -4.0), center + Vec2::new(4.0, 4.0)],
+        stroke,
+    );
+    painter.line_segment(
+        [center + Vec2::new(4.0, -4.0), center + Vec2::new(-4.0, 4.0)],
+        stroke,
+    );
+}
 
-        if icon(ui, Icon::Fullscreen, "Toggle fullscreen", false) {
-            (callbacks.on_fullscreen)();
-        }
-        track_menu(ui, "Audio", &state.audio_tracks, "audio", callbacks);
-        track_menu(ui, "Subs", &state.subtitle_tracks, "sub", callbacks);
-        ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-            ui.label(RichText::new("pakhsh").color(theme::muted()).size(11.0));
-        });
-    });
+fn arc(center: Pos2, radius: f32, start: f32, end: f32) -> Vec<Pos2> {
+    (0..=8)
+        .map(|step| {
+            let angle = start + (end - start) * step as f32 / 8.0;
+            center + Vec2::new(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::preview_time;
-    use egui::Rect;
+    use super::*;
 
     #[test]
     fn preview_time_maps_pointer_to_duration() {
         let rect = Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 10.0));
         assert_eq!(preview_time(60.0, rect, 120.0), 60.0);
         assert_eq!(preview_time(0.0, rect, 120.0), 0.0);
+    }
+
+    #[test]
+    fn long_track_names_are_shortened() {
+        assert_eq!(short("short", 10), "short");
+        assert!(short("a very long track title", 10).ends_with('…'));
     }
 }

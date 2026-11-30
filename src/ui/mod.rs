@@ -3,11 +3,13 @@ pub mod theme;
 
 use std::time::{Duration, Instant};
 
-use egui::{Align, Id, Layout, Rect, Ui, UiBuilder, Vec2};
+use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::playlist::Playlist;
 use crate::render::{paint as paint_mpv, MpvRenderContext};
 use crate::state::{view_for_state, PlaybackState, View};
+
+use controls::{fade, short};
 
 pub struct UiCallbacks {
     pub on_toggle_play: Box<dyn FnMut()>,
@@ -18,14 +20,13 @@ pub struct UiCallbacks {
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: Box<dyn FnMut(&str, i64)>,
-    pub on_minimize: Box<dyn FnMut()>,
     pub on_maximize: Box<dyn FnMut()>,
-    pub on_close: Box<dyn FnMut()>,
 }
 
-const FADE_AFTER: Duration = Duration::from_secs(2);
-const HEADER_HEIGHT: f32 = 44.0;
-const CONTROLS_HEIGHT: f32 = 96.0;
+const FADE_AFTER: Duration = Duration::from_millis(2200);
+const CORNER: f32 = 12.0;
+const TITLE_BAR: f32 = 64.0;
+const FOOTER: f32 = 118.0;
 
 #[allow(deprecated)]
 fn last_input_id() -> Id {
@@ -38,28 +39,44 @@ fn opacity_id() -> Id {
 }
 
 fn lerp_opacity(current: f32, target: f32, dt: f32) -> f32 {
-    let step = 1.0 - (-dt / 0.08).exp();
+    let step = 1.0 - (-dt / 0.11).exp();
     current + (target - current) * step.clamp(0.0, 1.0)
 }
 
-fn controls_opacity(ctx: &egui::Context) -> f32 {
+fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, area: Rect) -> f32 {
     let now = Instant::now();
-    let interacted = ctx.input(|input| !input.events.is_empty() || input.pointer.motion().is_some());
-    if interacted {
+    let pointer = ctx.input(|input| input.pointer.latest_pos());
+    let waking = ctx.input(|input| !input.events.is_empty())
+        || ctx.input(|input| input.pointer.any_down())
+        || pointer
+            .map(|p| {
+                p.y > area.bottom() - FOOTER - 30.0
+                    || p.y < area.top() + TITLE_BAR
+                    || p.distance(area.center()) < 64.0
+            })
+            .unwrap_or(false);
+    if waking {
         ctx.data_mut(|data| data.insert_temp(last_input_id(), now));
     }
     let last = ctx
         .data(|data| data.get_temp::<Instant>(last_input_id()))
         .unwrap_or(now);
-    let target = if now.duration_since(last) < FADE_AFTER {
-        1.0
-    } else {
-        0.0
-    };
-    let current = ctx.data(|data| data.get_temp::<f32>(opacity_id())).unwrap_or(1.0);
+    let idle = now.duration_since(last) > FADE_AFTER;
+    let keep = !state.playing
+        || state.path.is_none()
+        || state.error.is_some()
+        || egui::Popup::is_any_open(ctx)
+        || !idle;
+
+    let current = ctx
+        .data(|data| data.get_temp::<f32>(opacity_id()))
+        .unwrap_or(1.0);
     let dt = ctx.input(|input| input.stable_dt);
-    let next = lerp_opacity(current, target, dt);
+    let next = lerp_opacity(current, if keep { 1.0 } else { 0.0 }, dt);
     ctx.data_mut(|data| data.insert_temp(opacity_id(), next));
+    if (next - if keep { 1.0 } else { 0.0 }).abs() > 0.01 {
+        ctx.request_repaint_after(Duration::from_millis(80));
+    }
     next
 }
 
@@ -69,161 +86,404 @@ pub fn root_ui(
     playlist: &Playlist,
     callbacks: &mut UiCallbacks,
     render: Option<&MpvRenderContext>,
+    fullscreen: bool,
 ) {
     let ctx = ui.ctx().clone();
-    theme::apply(&ctx);
-    let opacity = controls_opacity(&ctx);
-
     let area = ui.available_rect_before_wrap();
-    let header_rect = Rect::from_min_size(area.min, Vec2::new(area.width(), HEADER_HEIGHT));
-    let controls_rect = Rect::from_min_size(
-        egui::pos2(area.min.x, area.max.y - CONTROLS_HEIGHT),
-        Vec2::new(area.width(), CONTROLS_HEIGHT),
-    );
-    let video_rect = Rect::from_min_max(
-        egui::pos2(area.min.x, area.min.y + HEADER_HEIGHT),
-        egui::pos2(area.max.x, area.max.y - CONTROLS_HEIGHT),
-    );
+    let view = view_for_state(state);
+    let hovering = ctx.input(|input| input.raw.hovered_files.len());
+    let opacity = chrome_opacity(&ctx, state, area);
 
-    let mut header = ui.new_child(
-        UiBuilder::new()
-            .max_rect(header_rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    let title = filename(state);
-    header.add_space(14.0);
-    header.label(egui::RichText::new(&title).size(13.0).strong());
-    if !state.playing && state.path.is_some() {
-        header.add_space(8.0);
-        header.label(egui::RichText::new("paused").size(11.0).color(theme::muted()));
+    if opacity < 0.02 && state.playing {
+        ctx.set_cursor_icon(egui::CursorIcon::None);
     }
-    header.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        controls::window_buttons(ui, callbacks);
-    });
 
-    // The system decorations are off, so the window button strip doubles as a
-    // drag handle and the single-pixel inner stroke reads as the window edge.
-    let response = ui.allocate_rect(header_rect, egui::Sense::click_and_drag());
-    if response.drag_started() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    ui.painter().rect_stroke(
-        area,
-        10.0,
-        egui::Stroke::new(1.0, theme::separator()),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(area.min.x + 12.0, header_rect.max.y),
-            egui::pos2(area.max.x - 12.0, header_rect.max.y),
-        ],
-        egui::Stroke::new(1.0, theme::separator()),
-    );
+    ui.painter().rect_filled(area, 0.0, theme::background());
 
-    match view_for_state(state) {
-        View::Video => {
-            let response = ui.allocate_rect(video_rect, egui::Sense::click());
-            if let Some(context) = render {
-                ui.painter().add(paint_mpv(context, video_rect));
-            }
-            let dot = egui::pos2(video_rect.center().x, video_rect.center().y - 64.0);
-            let play = if state.playing {
-                vec![
-                    egui::Shape::rect_filled(
-                        egui::Rect::from_center_size(dot + egui::vec2(-5.0, 0.0), egui::vec2(3.0, 18.0)),
-                        3.0,
-                        theme::foreground(),
-                    ),
-                    egui::Shape::rect_filled(
-                        egui::Rect::from_center_size(dot + egui::vec2(5.0, 0.0), egui::vec2(3.0, 18.0)),
-                        3.0,
-                        theme::foreground(),
-                    ),
-                ]
-            } else {
-                vec![egui::Shape::convex_polygon(
-                    vec![
-                        dot + egui::vec2(-7.0, -10.0),
-                        dot + egui::vec2(-7.0, 10.0),
-                        dot + egui::vec2(10.0, 0.0),
-                    ],
-                    theme::foreground(),
-                    egui::Stroke::NONE,
-                )]
-            };
-            let hit = ui.allocate_rect(
-                egui::Rect::from_center_size(dot, egui::Vec2::splat(56.0)),
-                egui::Sense::click(),
-            );
-            for shape in play {
-                ui.painter().add(shape);
-            }
-            if hit.clicked() || response.double_clicked() {
-                (callbacks.on_toggle_play)();
-            }
+    if view == View::Video {
+        if let Some(context) = render {
+            ui.painter().add(paint_mpv(context, area));
         }
-        View::AudioOnly => centred(ui, video_rect, &format!("{title}\naudio only")),
-        View::Empty => centred(
-            ui,
-            video_rect,
-            "No file open\nDrop a video here, or pass a path on the command line",
-        ),
-        View::Error => centred(
-            ui,
-            video_rect,
-            &format!(
-                "{}\nDrop another file to try again",
-                state.error.as_deref().unwrap_or("Could not open the file")
-            ),
-        ),
     }
 
-    let mut bar = ui.new_child(
-        UiBuilder::new()
-            .max_rect(controls_rect)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    bar.set_opacity(opacity);
-    bar.add_space(8.0);
-    controls::control_bar(&mut bar, state, callbacks);
-    playlist_row(&mut bar, playlist, callbacks);
+    // A file is hovering: replace the whole window with the drop target so no
+    // control sits under a drop it cannot accept.
+    if hovering > 0 {
+        drop_overlay(ui, area, hovering);
+        if !fullscreen {
+            mask_corners(ui, area);
+            ui.painter().rect_stroke(
+                area,
+                CORNER,
+                Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+                StrokeKind::Inside,
+            );
+        }
+        return;
+    }
+
+    if opacity > 0.01 && view == View::Video {
+        controls::scrim(
+            ui,
+            Rect::from_min_size(area.min, Vec2::new(area.width(), 124.0)),
+            opacity,
+            true,
+            0.9,
+        );
+        controls::scrim(
+            ui,
+            Rect::from_min_size(
+                egui::pos2(area.left(), area.bottom() - 210.0),
+                Vec2::new(area.width(), 210.0),
+            ),
+            opacity,
+            false,
+            1.3,
+        );
+    }
+
+    let title = short(&title(state), 64);
+    if view == View::Empty {
+        ui.painter().text(
+            egui::pos2(area.left() + 24.0, area.top() + 22.0),
+            Align2::LEFT_TOP,
+            &title,
+            theme::semibold(12.5),
+            fade(theme::tertiary(), 0.9),
+        );
+    } else if opacity > 0.01 {
+        shadowed_text(
+            ui.painter(),
+            egui::pos2(area.left() + 24.0, area.top() + 22.0),
+            &title,
+            theme::semibold(12.5),
+            fade(theme::foreground(), 0.86 * opacity),
+            opacity,
+        );
+    }
+
+    if view == View::Video {
+        let clickable = Rect::from_min_max(
+            egui::pos2(area.left(), area.top() + TITLE_BAR),
+            egui::pos2(area.right(), area.bottom() - FOOTER),
+        );
+        let click = ui.interact(clickable, ui.scope_id().with("video-click"), Sense::click());
+        let center_clicked =
+            controls::center_transport(ui, area.center(), state.playing, opacity, callbacks);
+        if click.clicked() && !center_clicked {
+            (callbacks.on_toggle_play)();
+        }
+        if click.double_clicked() && !center_clicked {
+            (callbacks.on_fullscreen)();
+        }
+    } else if view == View::AudioOnly {
+        audio_art(ui, area, &title);
+        controls::center_transport(
+            ui,
+            egui::pos2(area.center().x, area.center().y + 42.0),
+            state.playing,
+            opacity,
+            callbacks,
+        );
+    } else if view == View::Empty {
+        empty_state(ui, area);
+    } else {
+        error_state(ui, area, state);
+    }
+
+    if matches!(view, View::Video | View::AudioOnly) {
+        controls::bottom_bar(ui, area, state, playlist, opacity, callbacks);
+    }
+
+    if !fullscreen {
+        let header = Rect::from_min_size(area.min, Vec2::new(area.width(), TITLE_BAR));
+        let drag = ui.interact(
+            header,
+            ui.scope_id().with("title-bar"),
+            Sense::click_and_drag(),
+        );
+        if drag.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if drag.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            (callbacks.on_maximize)();
+        }
+    }
+
+    if !fullscreen {
+        mask_corners(ui, area);
+        ui.painter().rect_stroke(
+            area,
+            CORNER,
+            Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+            StrokeKind::Inside,
+        );
+    }
 }
 
-fn filename(state: &PlaybackState) -> String {
+fn title(state: &PlaybackState) -> String {
     state
         .path
         .as_ref()
-        .and_then(|p| p.file_name())
+        .and_then(|p| p.file_stem())
         .and_then(|n| n.to_str())
         .unwrap_or("pakhsh")
         .to_string()
 }
 
-fn centred(ui: &mut Ui, rect: Rect, text: &str) {
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+fn shadowed_text(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    opacity: f32,
+) {
+    painter.text(
+        pos + Vec2::new(0.0, 1.0),
+        Align2::LEFT_TOP,
+        text,
+        font.clone(),
+        fade(Color32::from_black_alpha(110), opacity),
     );
-    child.label(egui::RichText::new(text).color(theme::muted()).size(13.0));
+    painter.text(pos, Align2::LEFT_TOP, text, font, color);
 }
 
-fn playlist_row(ui: &mut Ui, playlist: &Playlist, callbacks: &mut UiCallbacks) {
-    if playlist.len() < 2 {
-        return;
-    }
-    ui.horizontal(|ui| {
-        for (index, path) in playlist.entries().iter().enumerate() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-            if ui.button(name).clicked() {
-                (callbacks.on_playlist_select)(index);
-            }
-            if ui.small_button("x").clicked() {
-                (callbacks.on_playlist_remove)(index);
-            }
+fn audio_art(ui: &Ui, area: Rect, title: &str) {
+    let center = area.center();
+    let painter = ui.painter();
+    waveform(
+        painter,
+        egui::pos2(center.x, center.y - 108.0),
+        theme::tertiary(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y - 54.0),
+        Align2::CENTER_CENTER,
+        title,
+        theme::display(22.0),
+        theme::foreground(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y - 31.0),
+        Align2::CENTER_CENTER,
+        "Audio file",
+        theme::sans(11.5),
+        theme::tertiary(),
+    );
+}
+
+fn empty_state(ui: &Ui, area: Rect) {
+    let center = area.center();
+    let painter = ui.painter();
+    film(
+        painter,
+        egui::pos2(center.x, center.y - 74.0),
+        theme::tertiary(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y - 12.0),
+        Align2::CENTER_CENTER,
+        "Drop a video to play",
+        theme::semibold(16.0),
+        theme::foreground(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y + 13.0),
+        Align2::CENTER_CENTER,
+        "or pass a file path on the command line",
+        theme::sans(12.5),
+        theme::secondary(),
+    );
+}
+
+fn error_state(ui: &Ui, area: Rect, state: &PlaybackState) {
+    let center = area.center();
+    let painter = ui.painter();
+    alert(
+        painter,
+        egui::pos2(center.x, center.y - 78.0),
+        theme::secondary(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y - 26.0),
+        Align2::CENTER_CENTER,
+        "Couldn't play this file",
+        theme::semibold(16.0),
+        theme::foreground(),
+    );
+    let message = state
+        .error
+        .as_deref()
+        .unwrap_or("The file could not be opened.");
+    let galley = painter.layout(
+        message.to_string(),
+        theme::sans(12.0),
+        theme::secondary(),
+        (area.width() - 120.0).clamp(220.0, 520.0),
+    );
+    painter.galley(
+        egui::pos2(
+            area.left() + (area.width() - galley.size().x) / 2.0,
+            center.y - 2.0,
+        ),
+        galley.clone(),
+        theme::secondary(),
+    );
+    painter.text(
+        egui::pos2(center.x, center.y + 12.0 + galley.size().y + 12.0),
+        Align2::CENTER_CENTER,
+        "Drop another file to try again.",
+        theme::sans(11.5),
+        theme::tertiary(),
+    );
+}
+
+fn drop_overlay(ui: &Ui, area: Rect, files: usize) {
+    let painter = ui.painter();
+    painter.rect_filled(area, 0.0, Color32::from_black_alpha(170));
+    let target = area.shrink(10.0);
+    painter.rect_filled(target, 14.0, Color32::from_black_alpha(70));
+    painter.rect_stroke(
+        target,
+        14.0,
+        Stroke::new(1.5, theme::accent()),
+        StrokeKind::Inside,
+    );
+
+    let center = area.center();
+    film(painter, center - Vec2::new(0.0, 40.0), theme::accent());
+    let headline = if files == 1 {
+        "Drop to play".to_string()
+    } else {
+        format!("Drop {files} files to play")
+    };
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        headline,
+        theme::semibold(17.0),
+        theme::foreground(),
+    );
+    painter.text(
+        center + Vec2::new(0.0, 24.0),
+        Align2::CENTER_CENTER,
+        "Release to add to the playlist",
+        theme::sans(12.0),
+        theme::secondary(),
+    );
+}
+
+/// Round the video into the window: mask the four corner squares outside the
+/// arc, then draw the hairline on top. Renderers have no rounded clip, so the
+/// mask is a triangle fan from the corner to the arc.
+fn mask_corners(ui: &Ui, area: Rect) {
+    let radius = CORNER.min(area.width() / 2.0).min(area.height() / 2.0);
+    let corners = [
+        (
+            egui::pos2(area.left(), area.top()),
+            std::f32::consts::PI,
+            egui::vec2(radius, radius),
+        ),
+        (
+            egui::pos2(area.right(), area.top()),
+            1.5 * std::f32::consts::PI,
+            egui::vec2(-radius, radius),
+        ),
+        (
+            egui::pos2(area.right(), area.bottom()),
+            0.0,
+            egui::vec2(-radius, -radius),
+        ),
+        (
+            egui::pos2(area.left(), area.bottom()),
+            0.5 * std::f32::consts::PI,
+            egui::vec2(radius, -radius),
+        ),
+    ];
+    for (corner, start, towards) in corners {
+        let center = corner + towards;
+        let mut previous = center + Vec2::new(start.cos() * radius, start.sin() * radius);
+        for step in 1..=12 {
+            let angle = start + (std::f32::consts::FRAC_PI_2) * step as f32 / 12.0;
+            let point = center + Vec2::new(angle.cos() * radius, angle.sin() * radius);
+            let mut mesh = egui::Mesh::default();
+            mesh.vertices = vec![
+                egui::epaint::Vertex {
+                    pos: corner,
+                    uv: egui::epaint::WHITE_UV,
+                    color: theme::background(),
+                },
+                egui::epaint::Vertex {
+                    pos: previous,
+                    uv: egui::epaint::WHITE_UV,
+                    color: theme::background(),
+                },
+                egui::epaint::Vertex {
+                    pos: point,
+                    uv: egui::epaint::WHITE_UV,
+                    color: theme::background(),
+                },
+            ];
+            mesh.indices = vec![0, 1, 2];
+            ui.painter().add(Shape::mesh(mesh));
+            previous = point;
         }
-    });
+    }
+}
+
+fn waveform(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let heights = [8.0, 16.0, 28.0, 38.0, 26.0, 14.0, 8.0];
+    for (index, height) in heights.iter().enumerate() {
+        let x = center.x + (index as f32 - 3.0) * 8.0;
+        painter.rect_filled(
+            Rect::from_center_size(egui::pos2(x, center.y), Vec2::new(3.0, *height)),
+            1.5,
+            color,
+        );
+    }
+}
+
+fn film(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let rect = Rect::from_center_size(center, Vec2::new(46.0, 34.0));
+    painter.rect_stroke(rect, 7.0, Stroke::new(1.5, color), StrokeKind::Inside);
+    for index in 0..3 {
+        let x = rect.left() + 10.0 + index as f32 * 13.0;
+        painter.rect_filled(
+            Rect::from_center_size(egui::pos2(x, rect.top() + 7.0), Vec2::new(5.0, 4.0)),
+            1.0,
+            color,
+        );
+        painter.rect_filled(
+            Rect::from_center_size(egui::pos2(x, rect.bottom() - 7.0), Vec2::new(5.0, 4.0)),
+            1.0,
+            color,
+        );
+    }
+    painter.add(Shape::convex_polygon(
+        vec![
+            center + Vec2::new(-4.0, -6.0),
+            center + Vec2::new(-4.0, 6.0),
+            center + Vec2::new(7.0, 0.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn alert(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    painter.circle_stroke(center, 15.0, Stroke::new(1.5, color));
+    painter.line_segment(
+        [center + Vec2::new(0.0, -7.0), center + Vec2::new(0.0, 2.0)],
+        Stroke::new(1.8, color),
+    );
+    painter.circle_filled(center + Vec2::new(0.0, 7.0), 1.2, color);
 }
 
 #[cfg(test)]
@@ -236,7 +496,10 @@ mod tests {
     #[test]
     fn opacity_fades_smoothly_toward_target() {
         let faded = lerp_opacity(1.0, 0.0, 0.08);
-        assert!(faded > 0.0 && faded < 1.0, "fade must be gradual, got {faded}");
+        assert!(
+            faded > 0.0 && faded < 1.0,
+            "fade must be gradual, got {faded}"
+        );
         assert_eq!(lerp_opacity(0.5, 0.5, 0.1), 0.5);
     }
 

@@ -9,7 +9,7 @@ use pakhsh::render::{
     create as create_render, register_update_callback, set_update_callback, ProcAddress,
 };
 use pakhsh::state::PlaybackState;
-use pakhsh::ui::{root_ui, UiCallbacks};
+use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
 enum Command {
     TogglePlay,
@@ -20,9 +20,7 @@ enum Command {
     Remove(usize),
     Mute,
     Track(String, i64),
-    Minimize,
     Maximize,
-    Close,
 }
 
 #[derive(Clone, Default)]
@@ -53,10 +51,13 @@ struct PakhshApp {
     advanced: bool,
     pending: Option<PathBuf>,
     primed: bool,
+    window_title: String,
 }
 
 impl PakhshApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx);
         let mut player = Player::new().expect("libmpv must initialize");
         register_update_callback(&cc.egui_ctx, &mut player);
 
@@ -103,17 +104,9 @@ impl PakhshApp {
                 let q = queue.clone();
                 move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
             }),
-            on_minimize: Box::new({
-                let q = queue.clone();
-                move || q.push(Command::Minimize)
-            }),
             on_maximize: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Maximize)
-            }),
-            on_close: Box::new({
-                let q = queue.clone();
-                move || q.push(Command::Close)
             }),
         };
 
@@ -132,6 +125,7 @@ impl PakhshApp {
             advanced: false,
             pending: paths.into_iter().next(),
             primed: false,
+            window_title: "pakhsh".to_string(),
         }
     }
 
@@ -145,14 +139,10 @@ impl PakhshApp {
                     self.playlist.remove(index);
                 }
                 Command::Mute => self.player.toggle_mute(),
-                Command::Minimize => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
                 Command::Maximize => {
                     self.maximized = !self.maximized;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
                 }
-                Command::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }
@@ -187,6 +177,11 @@ impl PakhshApp {
 }
 
 impl eframe::App for PakhshApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Opaque so the compositor never blurs the desktop through the window.
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.render.is_none() {
@@ -236,6 +231,15 @@ impl eframe::App for PakhshApp {
                         }
                         Some(Action::ToggleMute) => self.player.toggle_mute(),
                         Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
+                        Some(Action::Back) => {
+                            if egui::Popup::is_any_open(&ctx) {
+                                egui::Popup::close_all(&ctx);
+                            } else if self.fullscreen {
+                                self.queue.push(Command::Fullscreen);
+                            } else {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
                         Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         None => {}
                     }
@@ -263,12 +267,26 @@ impl eframe::App for PakhshApp {
         self.auto_advance();
         self.apply_commands(&ctx);
 
+        let window_title = self
+            .state
+            .path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|name| name.to_str())
+            .map(|name| format!("{name} — pakhsh"))
+            .unwrap_or_else(|| "pakhsh".to_string());
+        if window_title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
+            self.window_title = window_title;
+        }
+
         root_ui(
             ui,
             &self.state,
             &self.playlist,
             &mut self.callbacks,
             self.render.as_ref(),
+            self.fullscreen,
         );
     }
 }

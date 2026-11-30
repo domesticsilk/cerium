@@ -7,7 +7,10 @@ pub struct Playlist {
 
 impl Playlist {
     pub fn new() -> Self {
-        Self { files: Vec::new(), current: None }
+        Self {
+            files: Vec::new(),
+            current: None,
+        }
     }
 
     pub fn push(&mut self, path: PathBuf) {
@@ -40,7 +43,9 @@ impl Playlist {
     }
 
     pub fn current(&self) -> Option<&Path> {
-        self.current.and_then(|i| self.files.get(i)).map(PathBuf::as_path)
+        self.current
+            .and_then(|i| self.files.get(i))
+            .map(PathBuf::as_path)
     }
 
     pub fn next(&mut self) -> Option<PathBuf> {

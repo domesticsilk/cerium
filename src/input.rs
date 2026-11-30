@@ -14,7 +14,10 @@ pub fn handle_dropped_files(
     player: &mut Player,
     playlist: &mut Playlist,
 ) -> Result<(), String> {
-    let first = paths.first().cloned().ok_or_else(|| "no files dropped".to_string())?;
+    let first = paths
+        .first()
+        .cloned()
+        .ok_or_else(|| "no files dropped".to_string())?;
     for path in paths {
         playlist.push(path);
     }
@@ -33,6 +36,7 @@ pub enum Action {
     VolumeDown,
     ToggleMute,
     ToggleFullscreen,
+    Back,
     Quit,
 }
 
@@ -48,7 +52,8 @@ pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Act
         egui::Key::ArrowDown => Some(Action::VolumeDown),
         egui::Key::M => Some(Action::ToggleMute),
         egui::Key::F => Some(Action::ToggleFullscreen),
-        egui::Key::Q | egui::Key::Escape => Some(Action::Quit),
+        egui::Key::Escape => Some(Action::Back),
+        egui::Key::Q => Some(Action::Quit),
         _ => None,
     }
 }
@@ -67,10 +72,6 @@ mod tests {
             action_for_key(egui::Key::F, &egui::Modifiers::NONE),
             Some(Action::ToggleFullscreen)
         );
-    }
-
-    #[test]
-    fn action_for_key_ignores_modifiers() {
         assert_eq!(action_for_key(egui::Key::Q, &egui::Modifiers::CTRL), None);
     }
 
@@ -89,6 +90,10 @@ mod tests {
         assert_eq!(
             action_for_key(egui::Key::F, &egui::Modifiers::NONE),
             Some(Action::ToggleFullscreen)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::Escape, &egui::Modifiers::NONE),
+            Some(Action::Back)
         );
     }
 }
