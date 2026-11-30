@@ -414,7 +414,7 @@ pub fn root_ui(
     }
 
     if let Some(notice) = &state.notice {
-        if matches!(view, View::Video | View::AudioOnly) {
+        if matches!(view, View::Video | View::AudioOnly | View::Empty) {
             notice_chip(ui, area, notice);
         }
     }

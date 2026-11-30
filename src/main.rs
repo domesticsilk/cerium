@@ -9,6 +9,7 @@ use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
+use pakhsh::settings::{store, Settings};
 use pakhsh::state::{CeriumError, Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
@@ -52,6 +53,8 @@ struct PakhshApp {
     window_title: String,
     gl_info: String,
     display: DisplayKind,
+    settings: Settings,
+    settings_warnings: Vec<String>,
 }
 
 impl PakhshApp {
@@ -66,6 +69,15 @@ impl PakhshApp {
         }
 
         let mut state = PlaybackState::default();
+        let loaded = store::load_settings(&store::settings_path());
+        for warning in &loaded.warnings {
+            log::warn!("settings: {warning}");
+        }
+        if loaded.failed {
+            state.notice = Some("Settings could not be loaded. Defaults are in use.".to_string());
+        }
+        let settings_warnings = loaded.warnings;
+        let settings = loaded.settings;
         let mut startup_error: Option<CeriumError> = None;
         let has_gl = cc.gl.is_some();
         let gl_info = cc
@@ -93,6 +105,25 @@ impl PakhshApp {
         let session = match proc {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
+                    player.set_volume(settings.audio.volume);
+                    let _ = player
+                        .handle_mut()
+                        .set_property("mute", settings.audio.mute);
+                    let _ = player
+                        .handle_mut()
+                        .set_property("hwdec", settings.video.hwdec.as_str());
+                    let _ = player
+                        .handle_mut()
+                        .set_property("keep-open", settings.playback.keep_open);
+                    let _ = player
+                        .handle_mut()
+                        .set_property("sub-auto", settings.subtitles.auto.as_str());
+                    let _ = player
+                        .handle_mut()
+                        .set_property("sub-scale", settings.subtitles.scale);
+                    let _ = player
+                        .handle_mut()
+                        .set_property("sub-pos", settings.subtitles.position as i64);
                     let ctx = cc.egui_ctx.clone();
                     let wake_ctx = ctx.clone();
                     player
@@ -200,6 +231,8 @@ impl PakhshApp {
             window_title: "pakhsh".to_string(),
             gl_info,
             display,
+            settings,
+            settings_warnings,
         }
     }
 
@@ -243,6 +276,12 @@ impl PakhshApp {
             self.state.hwdec.as_deref().unwrap_or("unknown"),
             self.state.hwdec_interop.as_deref().unwrap_or("none")
         ));
+        if !self.settings_warnings.is_empty() {
+            lines.push(format!(
+                "Settings warnings: {}",
+                self.settings_warnings.join("; ")
+            ));
+        }
         if let Some(path) = &self.state.path {
             lines.push(format!("File: {}", redact_home(path)));
         }
@@ -321,7 +360,7 @@ impl PakhshApp {
     }
 
     fn auto_advance(&mut self) {
-        if self.advanced || self.state.duration <= 0.0 {
+        if !self.settings.playback.autoplay_next || self.advanced || self.state.duration <= 0.0 {
             return;
         }
         if self.state.position < self.state.duration - 0.2 {
