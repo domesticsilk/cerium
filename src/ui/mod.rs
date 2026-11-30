@@ -18,6 +18,9 @@ pub struct UiCallbacks {
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: Box<dyn FnMut(&str, i64)>,
+    pub on_minimize: Box<dyn FnMut()>,
+    pub on_maximize: Box<dyn FnMut()>,
+    pub on_close: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_secs(2);
@@ -88,12 +91,35 @@ pub fn root_ui(
             .layout(Layout::left_to_right(Align::Center)),
     );
     let title = filename(state);
-    header.add_space(12.0);
-    header.label(egui::RichText::new(&title).size(16.0).strong());
+    header.add_space(14.0);
+    header.label(egui::RichText::new(&title).size(13.0).strong());
     if !state.playing && state.path.is_some() {
         header.add_space(8.0);
         header.label(egui::RichText::new("paused").size(11.0).color(theme::muted()));
     }
+    header.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        controls::window_buttons(ui, callbacks);
+    });
+
+    // The system decorations are off, so the window button strip doubles as a
+    // drag handle and the single-pixel inner stroke reads as the window edge.
+    let response = ui.allocate_rect(header_rect, egui::Sense::click_and_drag());
+    if response.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    ui.painter().rect_stroke(
+        area,
+        10.0,
+        egui::Stroke::new(1.0, theme::separator()),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().line_segment(
+        [
+            egui::pos2(area.min.x + 12.0, header_rect.max.y),
+            egui::pos2(area.max.x - 12.0, header_rect.max.y),
+        ],
+        egui::Stroke::new(1.0, theme::separator()),
+    );
 
     match view_for_state(state) {
         View::Video => {
@@ -101,7 +127,41 @@ pub fn root_ui(
             if let Some(context) = render {
                 ui.painter().add(paint_mpv(context, video_rect));
             }
-            let _ = response;
+            let dot = egui::pos2(video_rect.center().x, video_rect.center().y - 64.0);
+            let play = if state.playing {
+                vec![
+                    egui::Shape::rect_filled(
+                        egui::Rect::from_center_size(dot + egui::vec2(-5.0, 0.0), egui::vec2(3.0, 18.0)),
+                        3.0,
+                        theme::foreground(),
+                    ),
+                    egui::Shape::rect_filled(
+                        egui::Rect::from_center_size(dot + egui::vec2(5.0, 0.0), egui::vec2(3.0, 18.0)),
+                        3.0,
+                        theme::foreground(),
+                    ),
+                ]
+            } else {
+                vec![egui::Shape::convex_polygon(
+                    vec![
+                        dot + egui::vec2(-7.0, -10.0),
+                        dot + egui::vec2(-7.0, 10.0),
+                        dot + egui::vec2(10.0, 0.0),
+                    ],
+                    theme::foreground(),
+                    egui::Stroke::NONE,
+                )]
+            };
+            let hit = ui.allocate_rect(
+                egui::Rect::from_center_size(dot, egui::Vec2::splat(56.0)),
+                egui::Sense::click(),
+            );
+            for shape in play {
+                ui.painter().add(shape);
+            }
+            if hit.clicked() || response.double_clicked() {
+                (callbacks.on_toggle_play)();
+            }
         }
         View::AudioOnly => centred(ui, video_rect, &format!("{title}\naudio only")),
         View::Empty => centred(
@@ -186,6 +246,6 @@ mod tests {
         state.path = Some(PathBuf::from("song.wav"));
         state.duration = 120.0;
         assert_eq!(view_for_state(&state), View::AudioOnly);
-        assert_eq!(accent(), egui::Color32::from_hex("#E11D48").unwrap());
+        assert_eq!(accent(), egui::Color32::from_hex("#0A84FF").unwrap());
     }
 }

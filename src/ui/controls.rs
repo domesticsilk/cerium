@@ -129,6 +129,23 @@ fn track_menu(
         });
 }
 
+fn window_button(ui: &mut Ui, glyph: &str, tooltip: &str, on_click: &mut dyn FnMut()) {
+    let response = ui.add(
+        egui::Button::new(RichText::new(glyph).size(13.0).color(theme::muted()))
+            .min_size(Vec2::new(32.0, 28.0))
+            .frame(false),
+    );
+    if response.on_hover_text(tooltip).clicked() {
+        on_click();
+    }
+}
+
+pub fn window_buttons(ui: &mut Ui, callbacks: &mut UiCallbacks) {
+    window_button(ui, "×", "Close", &mut callbacks.on_close);
+    window_button(ui, "□", "Maximize", &mut callbacks.on_maximize);
+    window_button(ui, "–", "Minimize", &mut callbacks.on_minimize);
+}
+
 pub fn control_bar(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
     ui.horizontal(|ui| {
         if icon(

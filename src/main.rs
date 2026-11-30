@@ -20,6 +20,9 @@ enum Command {
     Remove(usize),
     Mute,
     Track(String, i64),
+    Minimize,
+    Maximize,
+    Close,
 }
 
 #[derive(Clone, Default)]
@@ -46,6 +49,7 @@ struct PakhshApp {
     queue: CommandQueue,
     fullscreen: bool,
     sent_fullscreen: bool,
+    maximized: bool,
     advanced: bool,
     pending: Option<PathBuf>,
     primed: bool,
@@ -99,6 +103,18 @@ impl PakhshApp {
                 let q = queue.clone();
                 move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
             }),
+            on_minimize: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Minimize)
+            }),
+            on_maximize: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Maximize)
+            }),
+            on_close: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Close)
+            }),
         };
 
         Self {
@@ -112,13 +128,14 @@ impl PakhshApp {
             queue,
             fullscreen: false,
             sent_fullscreen: false,
+            maximized: false,
             advanced: false,
             pending: paths.into_iter().next(),
             primed: false,
         }
     }
 
-    fn apply_commands(&mut self) {
+    fn apply_commands(&mut self, ctx: &egui::Context) {
         for command in self.queue.drain() {
             match command {
                 Command::TogglePlay => self.player.toggle_pause(),
@@ -128,6 +145,14 @@ impl PakhshApp {
                     self.playlist.remove(index);
                 }
                 Command::Mute => self.player.toggle_mute(),
+                Command::Minimize => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                Command::Maximize => {
+                    self.maximized = !self.maximized;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
+                }
+                Command::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }
@@ -236,7 +261,7 @@ impl eframe::App for PakhshApp {
         self.player.drain_events(&mut self.state);
         self.player.sync_state(&mut self.state);
         self.auto_advance();
-        self.apply_commands();
+        self.apply_commands(&ctx);
 
         root_ui(
             ui,
@@ -253,7 +278,11 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title("pakhsh")
-            .with_inner_size([1280.0, 720.0]),
+            .with_decorations(false)
+            .with_has_shadow(true)
+            .with_resizable(true)
+            .with_inner_size([1280.0, 720.0])
+            .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
     eframe::run_native(

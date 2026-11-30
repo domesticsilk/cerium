@@ -5,31 +5,39 @@ fn hex(value: &str) -> Color32 {
 }
 
 pub fn background() -> Color32 {
-    hex("#000000")
+    hex("#0A0A0C")
 }
 
 pub fn card() -> Color32 {
-    hex("#0C0C0D")
+    hex("#151518")
+}
+
+pub fn raised() -> Color32 {
+    hex("#1C1C20")
 }
 
 pub fn foreground() -> Color32 {
-    hex("#F8FAFC")
+    hex("#F5F5F7")
 }
 
 pub fn muted() -> Color32 {
-    hex("#94A3B8")
+    hex("#8E8E93")
+}
+
+pub fn separator() -> Color32 {
+    hex("#2C2C30")
 }
 
 pub fn border() -> Color32 {
-    hex("#312E81")
+    hex("#2C2C30")
 }
 
 pub fn accent() -> Color32 {
-    hex("#E11D48")
+    hex("#0A84FF")
 }
 
 pub fn focus() -> Color32 {
-    hex("#FFFFFF")
+    hex("#0A84FF")
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -41,6 +49,11 @@ pub fn apply(ctx: &egui::Context) {
     visuals.weak_text_color = Some(muted());
     visuals.selection.bg_fill = accent();
     visuals.selection.stroke.color = focus();
+    visuals.widgets.inactive.bg_fill = raised();
+    visuals.widgets.hovered.bg_fill = raised();
+    visuals.widgets.active.bg_fill = raised();
+    visuals.widgets.inactive.bg_stroke.color = separator();
+    visuals.widgets.hovered.bg_stroke.color = separator();
     ctx.set_visuals(visuals);
 }
 
@@ -50,6 +63,8 @@ mod tests {
 
     #[test]
     fn tokens_match_spec() {
-        assert_eq!(accent(), egui::Color32::from_hex("#E11D48").unwrap());
+        assert_eq!(accent(), Color32::from_hex("#0A84FF").unwrap());
+        assert_eq!(background(), Color32::from_hex("#0A0A0C").unwrap());
+        assert_eq!(separator(), Color32::from_hex("#2C2C30").unwrap());
     }
 }
