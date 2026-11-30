@@ -2322,6 +2322,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_glow",
+ "libc",
  "libmpv2",
 ]
 

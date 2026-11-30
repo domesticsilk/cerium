@@ -27,6 +27,10 @@ impl Player {
         &self.mpv
     }
 
+    pub fn handle_mut(&mut self) -> &mut libmpv2::Mpv {
+        &mut self.mpv
+    }
+
     pub fn version(&self) -> String {
         self.mpv.get_property("mpv-version").unwrap_or_default()
     }
