@@ -134,22 +134,48 @@ pub fn bottom_bar(
             fade(theme::foreground(), opacity),
         )
         .right();
+    let mut text_edge = offset;
     if state.duration > 0.0 {
         let total = format!("/ {}", clock(state.duration));
+        let total_left = offset + 8.0;
         painter.text(
-            egui::pos2(offset + 8.0, row_y + 1.0),
+            egui::pos2(total_left, row_y + 1.0),
             Align2::LEFT_CENTER,
             &total,
             time_font.clone(),
             shadow,
         );
-        painter.text(
-            egui::pos2(offset + 8.0, row_y),
-            Align2::LEFT_CENTER,
-            total,
-            time_font,
-            fade(theme::tertiary(), opacity),
-        );
+        text_edge = painter
+            .text(
+                egui::pos2(total_left, row_y),
+                Align2::LEFT_CENTER,
+                total,
+                time_font,
+                fade(theme::tertiary(), opacity),
+            )
+            .right();
+    }
+    if let Some(chapter) = state.current_chapter() {
+        let x = text_edge + 12.0;
+        let max_width = right - 350.0 - x;
+        if max_width > 24.0 {
+            let color = fade(theme::secondary(), opacity);
+            let font = theme::sans(12.0);
+            let label = fit_text(
+                &painter,
+                format!("· {}", chapter.label()),
+                font.clone(),
+                color,
+                max_width,
+            );
+            painter.text(
+                egui::pos2(x, row_y),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                color,
+            );
+        }
     }
 
     let mut edge = right;
@@ -359,6 +385,28 @@ fn seek_bar(
         );
     }
 
+    if duration > 0.0 {
+        for chapter in &state.chapters {
+            if chapter.time <= 0.0 {
+                continue;
+            }
+            let fraction = (chapter.time / duration).clamp(0.0, 1.0) as f32;
+            let color = if Some(chapter.index) == state.chapter {
+                theme::accent()
+            } else {
+                theme::tertiary()
+            };
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(line.left() + line.width() * fraction, line.center().y),
+                    Vec2::new(2.0, 6.0),
+                ),
+                1.0,
+                fade(color, opacity),
+            );
+        }
+    }
+
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let thumb = egui::pos2(line.left() + line.width() * fraction, line.center().y);
@@ -366,12 +414,25 @@ fn seek_bar(
         if duration > 0.0 {
             if let Some(x) = pointer.map(|p| p.x) {
                 let preview = preview_time(x, track, duration);
+                let title = state
+                    .chapter_at(preview)
+                    .and_then(|index| state.chapters.iter().find(|chapter| chapter.index == index))
+                    .map(|chapter| chapter.label());
+                let color = fade(theme::foreground(), opacity);
+                let text = match title {
+                    Some(title) => format!("{} · {title}", clock(preview)),
+                    None => clock(preview),
+                };
+                let font = theme::mono(11.0);
+                let label = fit_text(painter, text, font.clone(), color, 240.0);
+                let galley = painter.layout_no_wrap(label, font, color);
+                let width = (galley.size().x + 16.0).max(58.0);
                 let bubble = Rect::from_center_size(
                     egui::pos2(
-                        x.clamp(line.left() + 30.0, line.right() - 30.0),
+                        x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
                         line.center().y - 26.0,
                     ),
-                    Vec2::new(58.0, 22.0),
+                    Vec2::new(width, 22.0),
                 );
                 painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
                 painter.rect_stroke(
@@ -380,11 +441,9 @@ fn seek_bar(
                     Stroke::new(1.0, fade(theme::hairline(), opacity)),
                     egui::StrokeKind::Inside,
                 );
-                painter.text(
-                    bubble.center(),
-                    Align2::CENTER_CENTER,
-                    clock(preview),
-                    theme::mono(11.0),
+                painter.galley(
+                    bubble.center() - galley.size() / 2.0,
+                    galley,
                     fade(theme::foreground(), opacity),
                 );
             }
@@ -642,6 +701,38 @@ pub fn short(text: &str, max: usize) -> String {
     let mut value: String = text.chars().take(max.saturating_sub(1)).collect();
     value.push('…');
     value
+}
+
+/// Shorten to the width the chrome can actually give it.
+fn fit_text(
+    painter: &Painter,
+    text: String,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> String {
+    if painter
+        .layout_no_wrap(text.clone(), font.clone(), color)
+        .size()
+        .x
+        <= max_width
+    {
+        return text;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for end in (0..chars.len()).rev() {
+        let mut candidate: String = chars[..end].iter().collect();
+        candidate.push('…');
+        if painter
+            .layout_no_wrap(candidate.clone(), font.clone(), color)
+            .size()
+            .x
+            <= max_width
+        {
+            return candidate;
+        }
+    }
+    String::new()
 }
 
 fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {

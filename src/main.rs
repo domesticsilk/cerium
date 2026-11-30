@@ -25,6 +25,7 @@ enum Command {
     Speed(f64),
     Loop(LoopMode),
     FrameStep(bool),
+    Chapter(i64),
     Fullscreen,
     Select(usize),
     Remove(usize),
@@ -629,6 +630,9 @@ impl PakhshApp {
                 Command::FrameStep(forward) => {
                     session.with_player(|player| player.frame_step(forward));
                 }
+                Command::Chapter(delta) => {
+                    session.with_player(|player| player.seek_chapter(delta));
+                }
                 Command::Volume(volume) => {
                     let limit = self.settings.audio.volume_limit;
                     let volume = limit.clamp(volume);
@@ -843,6 +847,16 @@ impl eframe::App for PakhshApp {
                         Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
                         Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
                         Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
+                        Some(Action::ChapterPrev) => {
+                            if self.settings.playback.chapter_skip {
+                                self.queue.push(Command::Chapter(-1));
+                            }
+                        }
+                        Some(Action::ChapterNext) => {
+                            if self.settings.playback.chapter_skip {
+                                self.queue.push(Command::Chapter(1));
+                            }
+                        }
                         Some(Action::Back) => {
                             if egui::Popup::is_any_open(&ctx) {
                                 egui::Popup::close_all(&ctx);

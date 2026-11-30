@@ -92,6 +92,25 @@ impl CeriumError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    pub index: usize,
+    pub title: String,
+    pub time: f64,
+}
+
+impl Chapter {
+    /// Untitled chapters still get a readable, numbered label.
+    pub fn label(&self) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            format!("Chapter {}", self.index + 1)
+        } else {
+            title.to_string()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
@@ -102,6 +121,8 @@ pub struct PlaybackState {
     pub duration: f64,
     pub speed: f64,
     pub loop_mode: LoopMode,
+    pub chapters: Vec<Chapter>,
+    pub chapter: Option<usize>,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -127,6 +148,8 @@ impl Default for PlaybackState {
             duration: 0.0,
             speed: 1.0,
             loop_mode: LoopMode::Off,
+            chapters: Vec::new(),
+            chapter: None,
             volume: 0.0,
             volume_max: 100.0,
             muted: false,
@@ -144,6 +167,20 @@ impl Default for PlaybackState {
 }
 
 impl PlaybackState {
+    /// The chapter that contains `seconds`; `None` until mpv reports chapters.
+    pub fn chapter_at(&self, seconds: f64) -> Option<usize> {
+        self.chapters
+            .iter()
+            .rev()
+            .find(|chapter| chapter.time <= seconds)
+            .map(|chapter| chapter.index)
+    }
+
+    pub fn current_chapter(&self) -> Option<&Chapter> {
+        let index = self.chapter?;
+        self.chapters.iter().find(|chapter| chapter.index == index)
+    }
+
     pub fn fail(&mut self, error: CeriumError) {
         self.phase = Phase::Error;
         self.playing = false;
@@ -221,6 +258,42 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_at_maps_seconds_to_the_current_chapter() {
+        let state = PlaybackState {
+            chapters: vec![
+                Chapter {
+                    index: 0,
+                    title: "Opening".into(),
+                    time: 0.0,
+                },
+                Chapter {
+                    index: 1,
+                    title: String::new(),
+                    time: 10.0,
+                },
+                Chapter {
+                    index: 2,
+                    title: "Finale".into(),
+                    time: 20.0,
+                },
+            ],
+            chapter: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(state.chapter_at(-1.0), None);
+        assert_eq!(state.chapter_at(0.0), Some(0));
+        assert_eq!(state.chapter_at(9.99), Some(0));
+        assert_eq!(state.chapter_at(10.0), Some(1));
+        assert_eq!(state.chapter_at(300.0), Some(2));
+        assert_eq!(
+            state.current_chapter().map(Chapter::label).as_deref(),
+            Some("Chapter 2")
+        );
+        assert_eq!(PlaybackState::default().chapter_at(5.0), None);
+        assert_eq!(PlaybackState::default().current_chapter(), None);
+    }
 
     #[test]
     fn loop_mode_cycles_off_file_playlist() {

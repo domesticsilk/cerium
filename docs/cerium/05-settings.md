@@ -138,7 +138,7 @@ in Expert.
 | --- | --- | --- | --- | --- |
 | `playback.seek_step_fine_seconds` | int 1–10 | `1` | live | app (Shift+arrow) |
 | `playback.volume_step` | int 1–20 | `5` | live | app |
-| `playback.chapter_skip` | bool | `true` | live | app (PageUp/PageDown) |
+| `playback.chapter_skip` | bool | `true` | live | app (Ctrl+Left/Right) |
 | `playback.audio_language` | string (max 64, comma list) | `""` | next-file | `alang` |
 | `playback.subtitle_language` | string (max 64, comma list) | `""` | next-file | `slang` |
 | `playback.pause_on_open` | bool | `false` | live | `pause` after load |
@@ -280,6 +280,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `settings` | `Ctrl+,` | global |
 | `open` | `Ctrl+O` | global |
 | `next` / `previous` | `PageDown` / `PageUp` | global |
+| `chapter_prev` / `chapter_next` | `Ctrl+Left` / `Ctrl+Right` | global, `playback.chapter_skip` |
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |

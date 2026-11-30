@@ -105,6 +105,8 @@ pub enum Action {
     SpeedReset,
     FrameStep,
     FrameBack,
+    ChapterPrev,
+    ChapterNext,
     Back,
     Quit,
     OpenFile,
@@ -113,6 +115,13 @@ pub enum Action {
 pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Action> {
     if modifiers.ctrl && !modifiers.alt && !modifiers.shift && key == egui::Key::O {
         return Some(Action::OpenFile);
+    }
+    if modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+        return match key {
+            egui::Key::ArrowLeft => Some(Action::ChapterPrev),
+            egui::Key::ArrowRight => Some(Action::ChapterNext),
+            _ => None,
+        };
     }
     if modifiers.ctrl || modifiers.alt || modifiers.command {
         return None;
@@ -280,6 +289,14 @@ mod tests {
         assert_eq!(
             action_for_key(egui::Key::ArrowRight, &egui::Modifiers::SHIFT),
             Some(Action::SeekFineForward)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::ArrowLeft, &egui::Modifiers::CTRL),
+            Some(Action::ChapterPrev)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::ArrowRight, &egui::Modifiers::CTRL),
+            Some(Action::ChapterNext)
         );
     }
 

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
-use crate::state::{CeriumError, LoopMode, Phase, PlaybackState};
+use crate::state::{CeriumError, Chapter, LoopMode, Phase, PlaybackState};
 
 pub type PlayerError = libmpv2::Error;
 
@@ -57,6 +57,7 @@ pub struct Player {
     load_started: Option<Instant>,
     last_time_poll: Option<Instant>,
     tracks_dirty: bool,
+    chapters_dirty: bool,
 }
 
 impl Player {
@@ -78,6 +79,7 @@ impl Player {
             load_started: None,
             last_time_poll: None,
             tracks_dirty: false,
+            chapters_dirty: false,
         };
         player.observe();
         Ok(player)
@@ -95,6 +97,8 @@ impl Player {
             ("loop-file", libmpv2::Format::Flag),
             ("loop-playlist", libmpv2::Format::Flag),
             ("track-list/count", libmpv2::Format::Int64),
+            ("chapters", libmpv2::Format::Int64),
+            ("chapter", libmpv2::Format::Int64),
             ("aid", libmpv2::Format::Int64),
             ("sid", libmpv2::Format::Int64),
             ("hwdec-current", libmpv2::Format::String),
@@ -147,6 +151,8 @@ impl Player {
         state.notice = None;
         state.audio_tracks.clear();
         state.subtitle_tracks.clear();
+        state.chapters.clear();
+        state.chapter = None;
         state.has_video = false;
         state.audio_id = None;
         state.subtitle_id = None;
@@ -154,6 +160,7 @@ impl Player {
         let _ = self.mpv.set_property("speed", 1.0);
         self.eof = false;
         self.tracks_dirty = false;
+        self.chapters_dirty = false;
         self.last_time_poll = None;
         self.load_started = Some(Instant::now());
         log::debug!("loading {}", path.display());
@@ -187,11 +194,14 @@ impl Player {
         state.notice = None;
         state.audio_tracks.clear();
         state.subtitle_tracks.clear();
+        state.chapters.clear();
+        state.chapter = None;
         state.has_video = false;
         state.audio_id = None;
         state.subtitle_id = None;
         self.eof = false;
         self.tracks_dirty = false;
+        self.chapters_dirty = false;
         self.last_time_poll = None;
         self.load_started = None;
     }
@@ -199,6 +209,18 @@ impl Player {
     pub fn seek_to(&mut self, seconds: f64) {
         let value = seconds.max(0.0).to_string();
         let _ = self.mpv.command("seek", &[&value, "absolute"]);
+    }
+
+    /// Jump to the previous or next chapter; mpv clamps at the ends.
+    pub fn seek_chapter(&mut self, delta: i64) {
+        let count: i64 = self.mpv.get_property("chapters").unwrap_or(0);
+        if count == 0 {
+            return;
+        }
+        let delta = delta.to_string();
+        if let Err(error) = self.mpv.command("add", &["chapter", &delta]) {
+            log::debug!("chapter skip failed: {error}");
+        }
     }
 
     pub fn set_volume(&mut self, volume: f64, limit: VolumeLimit) {
@@ -287,6 +309,7 @@ impl Player {
                         state.path = Some(path.into());
                     }
                     self.tracks_dirty = true;
+                    self.chapters_dirty = true;
                     let hwdec = self
                         .mpv
                         .get_property::<String>("hwdec-current")
@@ -348,6 +371,9 @@ impl Player {
                 };
             }
             ("track-list/count", Value::Int64(_)) => self.tracks_dirty = true,
+            ("chapters", Value::Int64(_)) => self.chapters_dirty = true,
+            ("chapter", Value::Int64(index)) => state.chapter = Some(index.max(0) as usize),
+            ("chapter", Value::None) => state.chapter = None,
             ("aid", Value::Int64(id)) => state.audio_id = Some(id),
             ("aid", Value::None) => state.audio_id = None,
             ("sid", Value::Int64(id)) => state.subtitle_id = Some(id),
@@ -392,6 +418,21 @@ impl Player {
                 state.subtitle_tracks.len()
             );
         }
+        if self.chapters_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
+            self.chapters_dirty = false;
+            state.chapters = self.chapter_list();
+            state.chapter = self
+                .mpv
+                .get_property::<i64>("chapter")
+                .ok()
+                .filter(|index| *index >= 0)
+                .map(|index| index as usize);
+            log::debug!(
+                "chapters: {} current={:?}",
+                state.chapters.len(),
+                state.chapter
+            );
+        }
         let now = Instant::now();
         let due = matches!(state.phase, Phase::Ready | Phase::Ended)
             && self
@@ -403,6 +444,23 @@ impl Player {
                 state.position = position;
             }
         }
+    }
+
+    fn chapter_list(&self) -> Vec<Chapter> {
+        let count: i64 = self.mpv.get_property("chapters").unwrap_or(0);
+        (0..count.max(0) as usize)
+            .map(|index| Chapter {
+                index,
+                title: self
+                    .mpv
+                    .get_property(&format!("chapter-list/{index}/title"))
+                    .unwrap_or_default(),
+                time: self
+                    .mpv
+                    .get_property(&format!("chapter-list/{index}/time"))
+                    .unwrap_or(0.0),
+            })
+            .collect()
     }
 
     fn track_lists(&self) -> TrackReport {
@@ -571,6 +629,12 @@ mod tests {
         );
         player.set_volume(-4.0, VolumeLimit::Extended);
         assert_eq!(player.handle().get_property::<f64>("volume").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn idle_player_has_no_chapters() {
+        let player = Player::new().unwrap();
+        assert!(player.chapter_list().is_empty());
     }
 
     #[test]
