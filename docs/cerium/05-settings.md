@@ -250,7 +250,7 @@ A setting row is never shown as enabled while the engine ignores it. The states:
 Examples of honest copy:
 
 - “Hardware decoding is unavailable for this file. Cerium is using software decoding.”
-- “The selected audio device is no longer connected. Using the system default.”
+- “The audio device “USB DAC” is unavailable. Using the system default.”
 - “Subtitle scale takes effect on the next file in this build.” (Only if that is measured true;
   otherwise the row is live.)
 - “This build of mpv does not support the selected decoder. Falling back to automatic.”

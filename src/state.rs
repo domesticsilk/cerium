@@ -160,6 +160,22 @@ fn channel_layout(channels: i64) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
+impl AudioDevice {
+    pub fn label(&self) -> &str {
+        if self.description.trim().is_empty() {
+            &self.name
+        } else {
+            &self.description
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SubtitleStyle {
     pub scale: f64,
@@ -198,6 +214,7 @@ pub struct PlaybackState {
     pub subtitle_tracks: Vec<TrackInfo>,
     pub has_video: bool,
     pub audio_id: Option<i64>,
+    pub audio_device: String,
     pub subtitle_id: Option<i64>,
     pub subtitles_visible: bool,
     pub subtitle_style: SubtitleStyle,
@@ -227,6 +244,7 @@ impl Default for PlaybackState {
             subtitle_tracks: Vec::new(),
             has_video: false,
             audio_id: None,
+            audio_device: "auto".to_string(),
             subtitle_id: None,
             subtitles_visible: true,
             subtitle_style: SubtitleStyle::default(),

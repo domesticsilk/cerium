@@ -131,6 +131,45 @@ fn subtitle_settings_apply_and_reset() {
 }
 
 #[test]
+fn audio_devices_are_live_and_auto_first() {
+    let player = Player::new().unwrap();
+    let devices = player.audio_devices();
+    assert!(devices.len() > 1, "device list: {devices:?}");
+    assert_eq!(devices[0].name, "auto");
+    assert_eq!(devices[0].label(), "Autoselect device");
+    assert!(devices.iter().all(|device| !device.name.is_empty()));
+    assert!(devices.iter().any(|device| !device.description.is_empty()));
+}
+
+#[test]
+fn audio_device_applies_and_unknown_falls_back() {
+    let mut player = Player::new().unwrap();
+    player.set_audio_device("auto").unwrap();
+    let devices = player.audio_devices();
+    let target = devices[1].name.clone();
+    assert_eq!(player.set_audio_device(&target).unwrap(), target);
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("audio-device")
+            .unwrap(),
+        target
+    );
+
+    let error = player
+        .set_audio_device("cerium-no-such-device")
+        .unwrap_err();
+    assert!(error.contains("unavailable"), "{error}");
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("audio-device")
+            .unwrap(),
+        "auto"
+    );
+}
+
+#[test]
 fn set_track_zero_disables_audio_and_subtitles() {
     let mut player = Player::new().unwrap();
     player.set_track("audio", 0);

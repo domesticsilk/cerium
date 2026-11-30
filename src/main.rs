@@ -31,6 +31,7 @@ enum Command {
     Remove(usize),
     Mute,
     Track(String, i64),
+    AudioDevice(String),
     ToggleSubtitles,
     SubtitleStyle(SubtitleStyle),
     Maximize,
@@ -162,6 +163,7 @@ impl PakhshApp {
             .map(|handle| display_kind_from_raw(&handle.as_raw()))
             .unwrap_or(DisplayKind::None);
 
+        let mut startup_notice: Option<String> = None;
         let session = match proc {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
@@ -185,6 +187,14 @@ impl PakhshApp {
                         &settings.playback.subtitle_language,
                     );
                     player.apply_subtitle_settings(settings.subtitles.style());
+                    match player.set_audio_device(&settings.audio.device) {
+                        Ok(device) => state.audio_device = device,
+                        Err(message) => {
+                            log::warn!("{message}");
+                            state.audio_device = "auto".to_string();
+                            startup_notice = Some(message);
+                        }
+                    }
                     let ctx = cc.egui_ctx.clone();
                     let wake_ctx = ctx.clone();
                     player
@@ -227,8 +237,12 @@ impl PakhshApp {
             log::error!("startup failed: {}", error.message);
             state.fail(error);
         }
+        if let Some(notice) = startup_notice {
+            state.notice = Some(notice);
+        }
 
         let queue = CommandQueue::default();
+        let devices_session = session.clone();
         let callbacks = UiCallbacks {
             on_toggle_play: Box::new({
                 let q = queue.clone();
@@ -269,6 +283,16 @@ impl PakhshApp {
             on_track: Box::new({
                 let q = queue.clone();
                 move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
+            }),
+            on_audio_devices: Box::new(move || {
+                devices_session
+                    .as_ref()
+                    .and_then(|session| session.with_player(|player| player.audio_devices()))
+                    .unwrap_or_default()
+            }),
+            on_audio_device: Box::new({
+                let q = queue.clone();
+                move |device| q.push(Command::AudioDevice(device))
             }),
             on_subtitle_style: Box::new({
                 let q = queue.clone();
@@ -693,6 +717,22 @@ impl PakhshApp {
                 }
                 Command::Track(kind, id) => {
                     session.with_player(|player| player.set_track(&kind, id));
+                }
+                Command::AudioDevice(device) => {
+                    match session.with_player(|player| player.set_audio_device(&device)) {
+                        Some(Ok(effective)) => {
+                            self.state.audio_device = effective;
+                            if self.settings.audio.device != device {
+                                self.settings.audio.device = device;
+                                self.settings_debounce.mark(Instant::now());
+                            }
+                        }
+                        Some(Err(message)) => {
+                            self.state.audio_device = "auto".to_string();
+                            self.state.notice = Some(message);
+                        }
+                        None => {}
+                    }
                 }
                 Command::ToggleSubtitles => {
                     session.with_player(|player| player.toggle_subtitles());

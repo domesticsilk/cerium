@@ -11,7 +11,7 @@ use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
 use crate::state::{
-    view_for_state, ErrorKind, LoopMode, Phase, PlaybackState, SubtitleStyle, View,
+    view_for_state, AudioDevice, ErrorKind, LoopMode, Phase, PlaybackState, SubtitleStyle, View,
 };
 use crate::time::clock;
 
@@ -30,6 +30,8 @@ pub struct UiCallbacks {
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: TrackCallback,
+    pub on_audio_devices: Box<dyn FnMut() -> Vec<AudioDevice>>,
+    pub on_audio_device: Box<dyn FnMut(String)>,
     pub on_subtitle_style: Box<dyn FnMut(SubtitleStyle)>,
     pub on_maximize: Box<dyn FnMut()>,
     pub on_minimize: Box<dyn FnMut()>,

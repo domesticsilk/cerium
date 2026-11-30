@@ -5,7 +5,7 @@ use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
 use crate::state::{
-    CeriumError, Chapter, LoopMode, Phase, PlaybackState, SubtitleStyle, TrackInfo,
+    AudioDevice, CeriumError, Chapter, LoopMode, Phase, PlaybackState, SubtitleStyle, TrackInfo,
 };
 
 pub type PlayerError = libmpv2::Error;
@@ -317,7 +317,6 @@ impl Player {
                     state.phase = Phase::Ready;
                     state.pending_path = None;
                     state.error = None;
-                    state.notice = None;
                     if let Ok(path) = self.mpv.get_property::<String>("path") {
                         state.path = Some(path.into());
                     }
@@ -551,6 +550,58 @@ impl Player {
             id.to_string()
         };
         let _ = self.mpv.set_property(property, value);
+    }
+
+    pub fn audio_devices(&self) -> Vec<AudioDevice> {
+        let count = self
+            .mpv
+            .get_property::<i64>("audio-device-list/count")
+            .unwrap_or(0);
+        let mut devices = Vec::new();
+        for index in 0..count {
+            let name = self
+                .mpv
+                .get_property::<String>(&format!("audio-device-list/{index}/name"))
+                .unwrap_or_default();
+            let description = self
+                .mpv
+                .get_property::<String>(&format!("audio-device-list/{index}/description"))
+                .unwrap_or_default();
+            if !name.is_empty() {
+                devices.push(AudioDevice { name, description });
+            }
+        }
+        if let Some(position) = devices.iter().position(|device| device.name == "auto") {
+            let auto = devices.remove(position);
+            devices.insert(0, auto);
+        }
+        devices
+    }
+
+    /// Sets a listed device, verifies it, and falls back to `auto` on failure.
+    pub fn set_audio_device(&mut self, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        let name = if name.is_empty() { "auto" } else { name };
+        let known = name == "auto"
+            || self
+                .audio_devices()
+                .iter()
+                .any(|device| device.name == name);
+        if known && self.mpv.set_property("audio-device", name).is_ok() {
+            let effective: String = self
+                .mpv
+                .get_property("audio-device")
+                .unwrap_or_else(|_| "auto".to_string());
+            if effective == name {
+                log::debug!("audio device: {effective}");
+                return Ok(effective);
+            }
+        }
+        log::warn!("audio device {name:?} unavailable; using auto");
+        let _ = self.mpv.set_property("audio-device", "auto");
+        Err(format!(
+            "The audio device “{name}” is unavailable. Using the system default."
+        ))
     }
 
     /// Language preferences apply to the next file mpv loads.

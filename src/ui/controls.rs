@@ -559,20 +559,36 @@ fn audio_popup(
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
 ) {
-    egui::Popup::menu(response).show(|ui| {
-        ui.set_width(260.0);
-        section(ui, "Audio");
-        if menu_row(ui, "No audio", state.audio_id.is_none()) {
-            (callbacks.on_track)("audio", 0);
-            ui.close();
-        }
-        for track in &state.audio_tracks {
-            if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
-                (callbacks.on_track)("audio", track.id);
+    egui::Popup::menu(response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(280.0);
+            section(ui, "Audio");
+            if menu_row(ui, "No audio", state.audio_id.is_none()) {
+                (callbacks.on_track)("audio", 0);
                 ui.close();
             }
-        }
-    });
+            for track in &state.audio_tracks {
+                if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
+                    (callbacks.on_track)("audio", track.id);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            section(ui, "Output device");
+            let devices = (callbacks.on_audio_devices)();
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for device in devices {
+                        if menu_row(ui, device.label(), state.audio_device == device.name) {
+                            (callbacks.on_audio_device)(device.name);
+                            ui.close();
+                        }
+                    }
+                });
+        });
 }
 
 fn subtitle_popup(

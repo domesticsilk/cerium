@@ -123,6 +123,7 @@ pub struct AudioSettings {
     pub volume: f64,
     pub mute: bool,
     pub volume_limit: VolumeLimit,
+    pub device: String,
 }
 
 impl Default for AudioSettings {
@@ -131,6 +132,7 @@ impl Default for AudioSettings {
             volume: 100.0,
             mute: false,
             volume_limit: VolumeLimit::Standard,
+            device: "auto".to_string(),
         }
     }
 }
@@ -299,6 +301,19 @@ impl Settings {
         }
         self.playback.resume_min_seconds = resume_min_seconds;
 
+        let device = self.audio.device.trim();
+        let device = if device.is_empty() {
+            "auto".to_string()
+        } else if device.chars().count() > 256 {
+            device.chars().take(256).collect()
+        } else {
+            device.to_string()
+        };
+        if device != self.audio.device {
+            warnings.push(format!("audio.device normalized to {device:?}"));
+        }
+        self.audio.device = device;
+
         for (name, value) in [
             ("audio_language", &mut self.playback.audio_language),
             ("subtitle_language", &mut self.playback.subtitle_language),
@@ -390,7 +405,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "volume_step",
             ],
             "video" => &["hwdec"],
-            "audio" => &["volume", "mute", "volume_limit"],
+            "audio" => &["volume", "mute", "volume_limit", "device"],
             "subtitles" => &["auto", "scale", "position", "background_opacity"],
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
@@ -429,6 +444,21 @@ mod tests {
         assert_eq!(settings.subtitles.position, 100);
         assert_eq!(settings.history.recent_limit, 50);
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn audio_device_defaults_and_clamps() {
+        assert_eq!(Settings::default().audio.device, "auto");
+        let mut settings = Settings::default();
+        settings.audio.device = format!("  {}  ", "x".repeat(300));
+        let warnings = settings.clamp();
+        assert_eq!(settings.audio.device.chars().count(), 256);
+        assert!(!settings.audio.device.starts_with(' '));
+        assert_eq!(warnings.len(), 1);
+
+        settings.audio.device = "   ".into();
+        settings.clamp();
+        assert_eq!(settings.audio.device, "auto");
     }
 
     #[test]
