@@ -17,6 +17,8 @@ enum Command {
     Volume(f64),
     Fullscreen,
     Select(usize),
+    Remove(usize),
+    Mute,
     Track(String, i64),
 }
 
@@ -85,6 +87,14 @@ impl PakhshApp {
                 let q = queue.clone();
                 move |index| q.push(Command::Select(index))
             }),
+            on_playlist_remove: Box::new({
+                let q = queue.clone();
+                move |index| q.push(Command::Remove(index))
+            }),
+            on_mute: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Mute)
+            }),
             on_track: Box::new({
                 let q = queue.clone();
                 move |kind: &str, id| q.push(Command::Track(kind.to_string(), id))
@@ -114,6 +124,10 @@ impl PakhshApp {
                 Command::TogglePlay => self.player.toggle_pause(),
                 Command::Seek(seconds) => self.player.seek_to(seconds),
                 Command::Volume(volume) => self.player.set_volume(volume),
+                Command::Remove(index) => {
+                    self.playlist.remove(index);
+                }
+                Command::Mute => self.player.toggle_mute(),
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }

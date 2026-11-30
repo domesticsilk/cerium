@@ -1,8 +1,105 @@
-use egui::Ui;
+use egui::{Align, Layout, Rect, RichText, Shape, Stroke, Ui, Vec2};
 
 use super::{theme, UiCallbacks};
 use crate::state::PlaybackState;
 use crate::time::format_time;
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Play,
+    Pause,
+    Sound,
+    Muted,
+    Fullscreen,
+}
+
+fn icon(ui: &mut Ui, kind: Icon, tooltip: &str, active: bool) -> bool {
+    let size = Vec2::splat(26.0);
+    let response = ui.add(egui::Button::new("").min_size(size));
+    let color = if active {
+        theme::accent()
+    } else {
+        theme::foreground()
+    };
+    let rect = response.rect;
+    let center = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    let fill = color;
+    let shapes = match kind {
+        Icon::Play => vec![Shape::convex_polygon(
+            vec![
+                center + Vec2::new(-4.0, -6.0),
+                center + Vec2::new(-4.0, 6.0),
+                center + Vec2::new(6.0, 0.0),
+            ],
+            fill,
+            Stroke::NONE,
+        )],
+        Icon::Pause => vec![
+            Shape::line_segment(
+                [center + Vec2::new(-4.0, -6.0), center + Vec2::new(-4.0, 6.0)],
+                Stroke::new(3.0, color),
+            ),
+            Shape::line_segment(
+                [center + Vec2::new(4.0, -6.0), center + Vec2::new(4.0, 6.0)],
+                Stroke::new(3.0, color),
+            ),
+        ],
+        Icon::Sound => vec![
+            Shape::convex_polygon(
+                vec![
+                    center + Vec2::new(-7.0, -3.0),
+                    center + Vec2::new(-7.0, 3.0),
+                    center + Vec2::new(-3.0, 3.0),
+                    center + Vec2::new(2.0, 7.0),
+                    center + Vec2::new(2.0, -7.0),
+                    center + Vec2::new(-3.0, -3.0),
+                ],
+                fill,
+                Stroke::NONE,
+            ),
+            Shape::line_segment(
+                [center + Vec2::new(5.0, -4.0), center + Vec2::new(5.0, 4.0)],
+                stroke,
+            ),
+        ],
+        Icon::Muted => vec![
+            Shape::line_segment(
+                [center + Vec2::new(-7.0, -4.0), center + Vec2::new(7.0, 4.0)],
+                stroke,
+            ),
+        ],
+        Icon::Fullscreen => vec![
+            Shape::line_segment(
+                [center + Vec2::new(-7.0, -3.0), center + Vec2::new(-7.0, -7.0)],
+                stroke,
+            ),
+            Shape::line_segment(
+                [center + Vec2::new(-7.0, -7.0), center + Vec2::new(-3.0, -7.0)],
+                stroke,
+            ),
+            Shape::line_segment(
+                [center + Vec2::new(7.0, 3.0), center + Vec2::new(7.0, 7.0)],
+                stroke,
+            ),
+            Shape::line_segment(
+                [center + Vec2::new(7.0, 7.0), center + Vec2::new(3.0, 7.0)],
+                stroke,
+            ),
+        ],
+    };
+    for shape in shapes {
+        ui.painter().add(shape);
+    }
+    response.on_hover_text(tooltip).clicked()
+}
+
+fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {
+    if rect.width() <= 1.0 {
+        return 0.0;
+    }
+    ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * duration
+}
 
 fn track_menu(
     ui: &mut Ui,
@@ -34,8 +131,12 @@ fn track_menu(
 
 pub fn control_bar(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
     ui.horizontal(|ui| {
-        let label = if state.playing { "Pause" } else { "Play" };
-        if ui.button(label).clicked() {
+        if icon(
+            ui,
+            if state.playing { Icon::Pause } else { Icon::Play },
+            "Play or pause",
+            state.playing,
+        ) {
             (callbacks.on_toggle_play)();
         }
 
@@ -45,10 +146,16 @@ pub fn control_bar(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
                 .show_value(false)
                 .text("position"),
         );
+        let hover_x = ui.input(|input| input.pointer.latest_pos().map(|p| p.x));
+        let hint = hover_x
+            .filter(|x| seek.rect.contains(egui::pos2(*x, seek.rect.center().y)))
+            .map(|x| format_time(preview_time(x, seek.rect, state.duration), state.duration))
+            .unwrap_or_else(|| format_time(state.position, state.duration));
+        let seek = seek.on_hover_text(hint);
         if seek.changed() {
             (callbacks.on_seek)(position);
         }
-        ui.label(format_time(state.position, state.duration));
+        ui.label(RichText::new(format_time(state.position, state.duration)).size(12.0));
     });
 
     ui.horizontal(|ui| {
@@ -58,16 +165,44 @@ pub fn control_bar(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
                 .show_value(false)
                 .text("volume"),
         );
+        if slider.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll.abs() > 0.0 {
+                (callbacks.on_volume)((volume - scroll as f64 / 4.0).clamp(0.0, 100.0));
+            }
+        }
         if slider.changed() {
             (callbacks.on_volume)(volume);
         }
-        ui.label(if state.muted { "Muted" } else { "Sound" });
+        if icon(
+            ui,
+            if state.muted { Icon::Muted } else { Icon::Sound },
+            "Mute or unmute",
+            state.muted,
+        ) {
+            (callbacks.on_mute)();
+        }
 
-        if ui.button("Fullscreen").clicked() {
+        if icon(ui, Icon::Fullscreen, "Toggle fullscreen", false) {
             (callbacks.on_fullscreen)();
         }
         track_menu(ui, "Audio", &state.audio_tracks, "audio", callbacks);
-        track_menu(ui, "Subtitles", &state.subtitle_tracks, "sub", callbacks);
-        ui.label(egui::RichText::new("pakhsh").color(theme::muted()));
+        track_menu(ui, "Subs", &state.subtitle_tracks, "sub", callbacks);
+        ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+            ui.label(RichText::new("pakhsh").color(theme::muted()).size(11.0));
+        });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_time;
+    use egui::Rect;
+
+    #[test]
+    fn preview_time_maps_pointer_to_duration() {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 10.0));
+        assert_eq!(preview_time(60.0, rect, 120.0), 60.0);
+        assert_eq!(preview_time(0.0, rect, 120.0), 0.0);
+    }
 }
