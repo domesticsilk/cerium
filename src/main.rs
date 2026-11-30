@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 
-use pakhsh::input::{action_for_key, handle_dropped_files, handle_open_files, parse_args, Action};
+use pakhsh::input::{
+    action_for_key, handle_dropped_files, handle_open_files, Action, Args, Outcome, USAGE,
+};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
@@ -62,18 +64,17 @@ struct PakhshApp {
     last_stats: Instant,
     last_stats_frames: u64,
     logged_playback: bool,
+    allow_resume: bool,
 }
 
 impl PakhshApp {
-    fn new(cc: &eframe::CreationContext<'_>, started: Instant) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, started: Instant, args: Args) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
 
-        let paths = parse_args(std::env::args());
         let mut playlist = Playlist::new();
-        if let Some(first) = paths.first() {
-            playlist.push(first.clone());
-        }
+        playlist.replace(args.files);
+        let allow_resume = !args.no_resume;
 
         let mut state = PlaybackState::default();
         let loaded = store::load_settings(&store::settings_path());
@@ -161,9 +162,9 @@ impl PakhshApp {
         };
 
         if let Some(session) = &session {
-            if let Some(first) = paths.first() {
+            if let Some(first) = playlist.current().map(PathBuf::from) {
                 if let Some(Err(error)) =
-                    session.with_player(|player| player.load(first, &mut state))
+                    session.with_player(|player| player.load(&first, &mut state))
                 {
                     state.report_open_error(error);
                 }
@@ -236,7 +237,7 @@ impl PakhshApp {
             playlist,
             callbacks,
             queue,
-            fullscreen: false,
+            fullscreen: args.fullscreen,
             sent_fullscreen: false,
             advanced: false,
             window_title: "pakhsh".to_string(),
@@ -249,6 +250,7 @@ impl PakhshApp {
             last_stats: started,
             last_stats_frames: 0,
             logged_playback: false,
+            allow_resume,
         }
     }
 
@@ -297,6 +299,9 @@ impl PakhshApp {
                 "Settings warnings: {}",
                 self.settings_warnings.join("; ")
             ));
+        }
+        if !self.allow_resume {
+            lines.push("Resume: disabled for this run".to_string());
         }
         if let Some(path) = &self.state.path {
             lines.push(format!("File: {}", redact_home(path)));
@@ -584,6 +589,21 @@ impl eframe::App for PakhshApp {
 fn main() -> eframe::Result<()> {
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let args = match Args::parse(std::env::args()) {
+        Ok(Outcome::Run(args)) => args,
+        Ok(Outcome::Help) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Ok(Outcome::Version) => {
+            println!("pakhsh {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("error: {error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -598,7 +618,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "pakhsh",
         options,
-        Box::new(|cc| Ok(Box::new(PakhshApp::new(cc, started)) as Box<dyn eframe::App>)),
+        Box::new(move |cc| Ok(Box::new(PakhshApp::new(cc, started, args)) as Box<dyn eframe::App>)),
     )
 }
 

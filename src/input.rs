@@ -3,11 +3,51 @@ use crate::playlist::Playlist;
 use crate::state::PlaybackState;
 use std::path::PathBuf;
 
-pub fn parse_args(args: impl Iterator<Item = String>) -> Vec<PathBuf> {
-    args.skip(1)
-        .filter(|arg| !arg.starts_with('-'))
-        .map(PathBuf::from)
-        .collect()
+pub const USAGE: &str = "\
+Usage: cerium [options] [files…]
+
+Options:
+  -h, --help       Show this help and exit
+  -V, --version    Show the version and exit
+      --fullscreen Start fullscreen
+      --no-resume  Do not restore the saved position
+      --           Treat every later argument as a file";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    pub files: Vec<PathBuf>,
+    pub fullscreen: bool,
+    pub no_resume: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Run(Args),
+    Help,
+    Version,
+}
+
+impl Args {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Outcome, String> {
+        let mut parsed = Args::default();
+        let mut files_only = false;
+        for arg in args.into_iter().skip(1) {
+            if !files_only && arg == "--" {
+                files_only = true;
+            } else if !files_only && arg.starts_with('-') && arg != "-" {
+                match arg.as_str() {
+                    "-h" | "--help" => return Ok(Outcome::Help),
+                    "-V" | "--version" => return Ok(Outcome::Version),
+                    "--fullscreen" => parsed.fullscreen = true,
+                    "--no-resume" => parsed.no_resume = true,
+                    _ => return Err(format!("unknown option: {arg}")),
+                }
+            } else {
+                parsed.files.push(PathBuf::from(arg));
+            }
+        }
+        Ok(Outcome::Run(parsed))
+    }
 }
 
 pub fn handle_dropped_files(
@@ -97,10 +137,56 @@ mod tests {
         assert_eq!(action_for_key(egui::Key::Q, &egui::Modifiers::CTRL), None);
     }
 
+    fn parse(args: &[&str]) -> Result<Outcome, String> {
+        Args::parse(std::iter::once("cerium".to_string()).chain(args.iter().map(|a| a.to_string())))
+    }
+
+    fn run(args: &[&str]) -> Args {
+        match parse(args).unwrap() {
+            Outcome::Run(args) => args,
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn parse_args_returns_existing_paths() {
-        let paths = parse_args(["pakhsh".into(), "a.mkv".into()].into_iter());
-        assert_eq!(paths, vec![std::path::PathBuf::from("a.mkv")]);
+    fn args_accept_several_files_in_order() {
+        let args = run(&["a.mkv", "b.mp4"]);
+        assert_eq!(
+            args.files,
+            vec![PathBuf::from("a.mkv"), PathBuf::from("b.mp4")]
+        );
+        assert!(!args.fullscreen);
+        assert!(!args.no_resume);
+    }
+
+    #[test]
+    fn args_accept_the_flags() {
+        let args = run(&["--fullscreen", "--no-resume", "clip.mkv"]);
+        assert!(args.fullscreen);
+        assert!(args.no_resume);
+        assert_eq!(args.files, vec![PathBuf::from("clip.mkv")]);
+    }
+
+    #[test]
+    fn args_double_dash_keeps_dashed_file_names() {
+        let args = run(&["--", "-weird.mkv"]);
+        assert_eq!(args.files, vec![PathBuf::from("-weird.mkv")]);
+    }
+
+    #[test]
+    fn args_help_and_version_are_outcomes() {
+        assert_eq!(parse(&["--help"]).unwrap(), Outcome::Help);
+        assert_eq!(parse(&["-h"]).unwrap(), Outcome::Help);
+        assert_eq!(parse(&["--version"]).unwrap(), Outcome::Version);
+        assert_eq!(parse(&["-V"]).unwrap(), Outcome::Version);
+        assert!(USAGE.contains("--fullscreen"));
+        assert!(USAGE.contains("--no-resume"));
+    }
+
+    #[test]
+    fn args_reject_an_unknown_option_by_name() {
+        let error = parse(&["--wat"]).unwrap_err();
+        assert!(error.contains("--wat"), "{error}");
     }
 
     #[test]
