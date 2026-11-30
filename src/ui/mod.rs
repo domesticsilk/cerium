@@ -10,7 +10,7 @@ use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
-use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
+use crate::state::{view_for_state, ErrorKind, LoopMode, Phase, PlaybackState, View};
 use crate::time::clock;
 
 use controls::{fade, short};
@@ -22,6 +22,8 @@ pub struct UiCallbacks {
     pub on_seek: Box<dyn FnMut(f64)>,
     pub on_volume: Box<dyn FnMut(f64)>,
     pub on_mute: Box<dyn FnMut()>,
+    pub on_speed: Box<dyn FnMut(f64)>,
+    pub on_loop: Box<dyn FnMut(LoopMode)>,
     pub on_fullscreen: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,

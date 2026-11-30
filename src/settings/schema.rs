@@ -38,6 +38,9 @@ pub struct PlaybackSettings {
     pub resume_min_seconds: u32,
     pub autoplay_next: bool,
     pub keep_open: bool,
+    pub seek_step_seconds: u32,
+    pub seek_step_fine_seconds: u32,
+    pub volume_step: u32,
 }
 
 impl Default for PlaybackSettings {
@@ -47,6 +50,9 @@ impl Default for PlaybackSettings {
             resume_min_seconds: 60,
             autoplay_next: true,
             keep_open: true,
+            seek_step_seconds: 5,
+            seek_step_fine_seconds: 1,
+            volume_step: 5,
         }
     }
 }
@@ -264,6 +270,33 @@ impl Settings {
         }
         self.playback.resume_min_seconds = resume_min_seconds;
 
+        let seek_step = self.playback.seek_step_seconds.clamp(1, 60);
+        if seek_step != self.playback.seek_step_seconds {
+            warnings.push(format!(
+                "playback.seek_step_seconds {} clamped to {seek_step}",
+                self.playback.seek_step_seconds
+            ));
+        }
+        self.playback.seek_step_seconds = seek_step;
+
+        let fine_step = self.playback.seek_step_fine_seconds.clamp(1, 10);
+        if fine_step != self.playback.seek_step_fine_seconds {
+            warnings.push(format!(
+                "playback.seek_step_fine_seconds {} clamped to {fine_step}",
+                self.playback.seek_step_fine_seconds
+            ));
+        }
+        self.playback.seek_step_fine_seconds = fine_step;
+
+        let volume_step = self.playback.volume_step.clamp(1, 20);
+        if volume_step != self.playback.volume_step {
+            warnings.push(format!(
+                "playback.volume_step {} clamped to {volume_step}",
+                self.playback.volume_step
+            ));
+        }
+        self.playback.volume_step = volume_step;
+
         let recent_limit = self.history.recent_limit.min(50);
         if recent_limit != self.history.recent_limit {
             warnings.push(format!(
@@ -293,7 +326,15 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
     for (key, child) in table {
         let known: &[&str] = match key.as_str() {
             "schema_version" => continue,
-            "playback" => &["resume", "resume_min_seconds", "autoplay_next", "keep_open"],
+            "playback" => &[
+                "resume",
+                "resume_min_seconds",
+                "autoplay_next",
+                "keep_open",
+                "seek_step_seconds",
+                "seek_step_fine_seconds",
+                "volume_step",
+            ],
             "video" => &["hwdec"],
             "audio" => &["volume", "mute", "volume_limit"],
             "subtitles" => &["auto", "scale", "position"],
@@ -389,6 +430,28 @@ mod tests {
         let text = toml::to_string_pretty(&settings).unwrap();
         let loaded: Settings = toml::from_str(&text).unwrap();
         assert!(!loaded.playlist.restore);
+    }
+
+    #[test]
+    fn transport_steps_have_documented_defaults_and_ranges() {
+        let settings = Settings::default();
+        assert_eq!(settings.playback.seek_step_seconds, 5);
+        assert_eq!(settings.playback.seek_step_fine_seconds, 1);
+        assert_eq!(settings.playback.volume_step, 5);
+
+        let mut settings = Settings::default();
+        settings.playback.seek_step_seconds = 0;
+        settings.playback.seek_step_fine_seconds = 40;
+        settings.playback.volume_step = 99;
+        let warnings = settings.clamp();
+        assert_eq!(settings.playback.seek_step_seconds, 1);
+        assert_eq!(settings.playback.seek_step_fine_seconds, 10);
+        assert_eq!(settings.playback.volume_step, 20);
+        assert_eq!(warnings.len(), 3);
+
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let loaded: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(loaded.playback, settings.playback);
     }
 
     #[test]

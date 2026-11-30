@@ -100,6 +100,8 @@ pub struct PlaybackState {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
+    pub speed: f64,
+    pub loop_mode: LoopMode,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -123,6 +125,8 @@ impl Default for PlaybackState {
             playing: false,
             position: 0.0,
             duration: 0.0,
+            speed: 1.0,
+            loop_mode: LoopMode::Off,
             volume: 0.0,
             volume_max: 100.0,
             muted: false,
@@ -158,6 +162,36 @@ impl PlaybackState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoopMode {
+    #[default]
+    Off,
+    File,
+    Playlist,
+}
+
+impl LoopMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::File,
+            Self::File => Self::Playlist,
+            Self::Playlist => Self::Off,
+        }
+    }
+}
+
+pub const SPEED_STEPS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
+/// The neighbouring preset in the direction of `delta`, clamped at the ends.
+pub fn speed_step(current: f64, delta: i32) -> f64 {
+    let index = SPEED_STEPS
+        .iter()
+        .position(|speed| (*speed - current).abs() < 0.001)
+        .unwrap_or(3);
+    let next = (index as i32 + delta.signum()).clamp(0, SPEED_STEPS.len() as i32 - 1);
+    SPEED_STEPS[next as usize]
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum View {
     Empty,
@@ -187,6 +221,23 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_mode_cycles_off_file_playlist() {
+        assert_eq!(LoopMode::default(), LoopMode::Off);
+        assert_eq!(LoopMode::Off.next(), LoopMode::File);
+        assert_eq!(LoopMode::File.next(), LoopMode::Playlist);
+        assert_eq!(LoopMode::Playlist.next(), LoopMode::Off);
+    }
+
+    #[test]
+    fn speed_steps_stay_inside_the_presets() {
+        assert_eq!(speed_step(1.0, 1), 1.25);
+        assert_eq!(speed_step(1.0, -1), 0.75);
+        assert_eq!(speed_step(0.25, -1), 0.25);
+        assert_eq!(speed_step(4.0, 1), 4.0);
+        assert_eq!(speed_step(1.13, 1), 1.25);
+    }
 
     #[test]
     fn no_file_gives_empty_view() {

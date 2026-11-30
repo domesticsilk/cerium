@@ -88,12 +88,23 @@ pub fn handle_open_files(
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
     TogglePlay,
+    Stop,
     SeekBack,
     SeekForward,
+    SeekFineBack,
+    SeekFineForward,
+    SeekStart,
+    SeekEnd,
     VolumeUp,
     VolumeDown,
     ToggleMute,
     ToggleFullscreen,
+    Loop,
+    SpeedUp,
+    SpeedDown,
+    SpeedReset,
+    FrameStep,
+    FrameBack,
     Back,
     Quit,
     OpenFile,
@@ -103,17 +114,33 @@ pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Act
     if modifiers.ctrl && !modifiers.alt && !modifiers.shift && key == egui::Key::O {
         return Some(Action::OpenFile);
     }
-    if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.command {
+    if modifiers.ctrl || modifiers.alt || modifiers.command {
         return None;
+    }
+    if modifiers.shift {
+        return match key {
+            egui::Key::ArrowLeft => Some(Action::SeekFineBack),
+            egui::Key::ArrowRight => Some(Action::SeekFineForward),
+            _ => None,
+        };
     }
     match key {
         egui::Key::Space => Some(Action::TogglePlay),
+        egui::Key::S => Some(Action::Stop),
         egui::Key::ArrowLeft => Some(Action::SeekBack),
         egui::Key::ArrowRight => Some(Action::SeekForward),
+        egui::Key::Home => Some(Action::SeekStart),
+        egui::Key::End => Some(Action::SeekEnd),
         egui::Key::ArrowUp => Some(Action::VolumeUp),
         egui::Key::ArrowDown => Some(Action::VolumeDown),
         egui::Key::M => Some(Action::ToggleMute),
         egui::Key::F => Some(Action::ToggleFullscreen),
+        egui::Key::L => Some(Action::Loop),
+        egui::Key::CloseBracket => Some(Action::SpeedUp),
+        egui::Key::OpenBracket => Some(Action::SpeedDown),
+        egui::Key::Backspace => Some(Action::SpeedReset),
+        egui::Key::Period => Some(Action::FrameStep),
+        egui::Key::Comma => Some(Action::FrameBack),
         egui::Key::Escape => Some(Action::Back),
         egui::Key::Q => Some(Action::Quit),
         _ => None,
@@ -218,6 +245,42 @@ mod tests {
         let mut state = PlaybackState::default();
         handle_open_files(Vec::new(), &mut player, &mut playlist, &mut state).unwrap();
         assert_eq!(playlist.current(), Some(std::path::Path::new("old.mkv")));
+    }
+
+    #[test]
+    fn action_for_key_maps_transport_additions() {
+        assert_eq!(
+            action_for_key(egui::Key::S, &egui::Modifiers::NONE),
+            Some(Action::Stop)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::L, &egui::Modifiers::NONE),
+            Some(Action::Loop)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::Period, &egui::Modifiers::NONE),
+            Some(Action::FrameStep)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::Comma, &egui::Modifiers::NONE),
+            Some(Action::FrameBack)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::CloseBracket, &egui::Modifiers::NONE),
+            Some(Action::SpeedUp)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::Home, &egui::Modifiers::NONE),
+            Some(Action::SeekStart)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::ArrowLeft, &egui::Modifiers::SHIFT),
+            Some(Action::SeekFineBack)
+        );
+        assert_eq!(
+            action_for_key(egui::Key::ArrowRight, &egui::Modifiers::SHIFT),
+            Some(Action::SeekFineForward)
+        );
     }
 
     #[test]

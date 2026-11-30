@@ -14,13 +14,17 @@ use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use pakhsh::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use pakhsh::settings::{store, Settings};
-use pakhsh::state::{CeriumError, Phase, PlaybackState};
+use pakhsh::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
 enum Command {
     TogglePlay,
+    Stop,
     Seek(f64),
     Volume(f64),
+    Speed(f64),
+    Loop(LoopMode),
+    FrameStep(bool),
     Fullscreen,
     Select(usize),
     Remove(usize),
@@ -234,6 +238,14 @@ impl PakhshApp {
             on_volume: Box::new({
                 let q = queue.clone();
                 move |volume| q.push(Command::Volume(volume))
+            }),
+            on_speed: Box::new({
+                let q = queue.clone();
+                move |speed| q.push(Command::Speed(speed))
+            }),
+            on_loop: Box::new({
+                let q = queue.clone();
+                move |mode| q.push(Command::Loop(mode))
             }),
             on_fullscreen: Box::new({
                 let q = queue.clone();
@@ -587,10 +599,35 @@ impl PakhshApp {
             };
             match command {
                 Command::TogglePlay => {
-                    session.with_player(|player| player.toggle_pause());
+                    if self.state.phase == Phase::Empty {
+                        if let Some(path) = self.playlist.current().map(PathBuf::from) {
+                            self.resume_at = self.resume_target(&path);
+                            let result =
+                                session.with_player(|player| player.load(&path, &mut self.state));
+                            if let Some(Err(error)) = result {
+                                self.state.report_open_error(error);
+                            }
+                        }
+                    } else {
+                        session.with_player(|player| player.toggle_pause());
+                    }
+                }
+                Command::Stop => {
+                    session.with_player(|player| player.stop_playback(&mut self.state));
                 }
                 Command::Seek(seconds) => {
                     session.with_player(|player| player.seek_to(seconds));
+                }
+                Command::Speed(speed) => {
+                    self.state.speed = speed;
+                    session.with_player(|player| player.set_speed(speed));
+                }
+                Command::Loop(mode) => {
+                    self.state.loop_mode = mode;
+                    session.with_player(|player| player.set_loop(mode));
+                }
+                Command::FrameStep(forward) => {
+                    session.with_player(|player| player.frame_step(forward));
                 }
                 Command::Volume(volume) => {
                     let limit = self.settings.audio.volume_limit;
@@ -762,22 +799,50 @@ impl eframe::App for PakhshApp {
                     ..
                 } = event
                 {
+                    let seek_step = self.settings.playback.seek_step_seconds as f64;
+                    let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
+                    let volume_step = self.settings.playback.volume_step as f64;
                     match action_for_key(*key, modifiers) {
                         Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
-                        Some(Action::SeekBack) => {
-                            self.queue.push(Command::Seek(self.state.position - 5.0))
+                        Some(Action::Stop) => self.queue.push(Command::Stop),
+                        Some(Action::SeekBack) => self
+                            .queue
+                            .push(Command::Seek(self.state.position - seek_step)),
+                        Some(Action::SeekForward) => self
+                            .queue
+                            .push(Command::Seek(self.state.position + seek_step)),
+                        Some(Action::SeekFineBack) => self
+                            .queue
+                            .push(Command::Seek(self.state.position - fine_step)),
+                        Some(Action::SeekFineForward) => self
+                            .queue
+                            .push(Command::Seek(self.state.position + fine_step)),
+                        Some(Action::SeekStart) => self.queue.push(Command::Seek(0.0)),
+                        Some(Action::SeekEnd) => {
+                            if self.state.duration > 0.0 {
+                                self.queue.push(Command::Seek(self.state.duration));
+                            }
                         }
-                        Some(Action::SeekForward) => {
-                            self.queue.push(Command::Seek(self.state.position + 5.0))
-                        }
-                        Some(Action::VolumeUp) => {
-                            self.queue.push(Command::Volume(self.state.volume + 5.0))
-                        }
-                        Some(Action::VolumeDown) => {
-                            self.queue.push(Command::Volume(self.state.volume - 5.0))
-                        }
+                        Some(Action::VolumeUp) => self
+                            .queue
+                            .push(Command::Volume(self.state.volume + volume_step)),
+                        Some(Action::VolumeDown) => self
+                            .queue
+                            .push(Command::Volume(self.state.volume - volume_step)),
                         Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                         Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
+                        Some(Action::Loop) => {
+                            self.queue.push(Command::Loop(self.state.loop_mode.next()))
+                        }
+                        Some(Action::SpeedUp) => self
+                            .queue
+                            .push(Command::Speed(speed_step(self.state.speed, 1))),
+                        Some(Action::SpeedDown) => self
+                            .queue
+                            .push(Command::Speed(speed_step(self.state.speed, -1))),
+                        Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
+                        Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
+                        Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
                         Some(Action::Back) => {
                             if egui::Popup::is_any_open(&ctx) {
                                 egui::Popup::close_all(&ctx);

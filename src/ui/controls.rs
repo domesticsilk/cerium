@@ -4,7 +4,7 @@ use egui::{
 
 use super::{theme, UiCallbacks};
 use crate::playlist::Playlist;
-use crate::state::PlaybackState;
+use crate::state::{LoopMode, PlaybackState, SPEED_STEPS};
 use crate::time::clock;
 
 pub fn fade(color: Color32, opacity: f32) -> Color32 {
@@ -204,7 +204,112 @@ pub fn bottom_bar(
         edge -= 14.0;
     }
 
+    let loop_slot = slot(ui, "loop", egui::pos2(edge - 16.0, row_y));
+    edge -= 32.0;
+    draw_slot(ui, &loop_slot, opacity);
+    if loop_slot.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let loop_active = state.loop_mode != LoopMode::Off;
+    draw_loop(
+        &painter,
+        loop_slot.rect.center(),
+        loop_active,
+        state.loop_mode == LoopMode::File,
+        fade(
+            if loop_active {
+                theme::accent()
+            } else {
+                theme::foreground()
+            },
+            opacity,
+        ),
+    );
+    loop_popup(ui, &loop_slot, state, callbacks);
+    loop_slot.on_hover_text(match state.loop_mode {
+        LoopMode::Off => "Loop: off",
+        LoopMode::File => "Loop: file",
+        LoopMode::Playlist => "Loop: playlist",
+    });
+    edge -= 14.0;
+
+    let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
+    let speed = ui.interact(speed_rect, ui.scope_id().with("speed"), Sense::click());
+    if speed.hovered() {
+        ui.painter()
+            .rect_filled(speed.rect, 7.0, fade(theme::raised(), opacity));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().text(
+        speed.rect.center(),
+        Align2::CENTER_CENTER,
+        format_speed(state.speed),
+        theme::mono(11.5),
+        fade(theme::foreground(), opacity),
+    );
+    speed_popup(ui, &speed, state, callbacks);
+    speed.on_hover_text("Playback speed");
+    edge -= 40.0;
+
     volume(ui, edge, row_y, state, opacity, callbacks);
+}
+
+pub fn format_speed(speed: f64) -> String {
+    let mut text = format!("{speed:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    format!("{text}×")
+}
+
+fn speed_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.set_min_width(120.0);
+        for speed in SPEED_STEPS {
+            if menu_row(
+                ui,
+                &format_speed(speed),
+                (state.speed - speed).abs() < 0.001,
+            ) {
+                (callbacks.on_speed)(speed);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if menu_row(ui, "Reset", (state.speed - 1.0).abs() < 0.001) {
+            (callbacks.on_speed)(1.0);
+            ui.close();
+        }
+    });
+}
+
+fn loop_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.set_min_width(150.0);
+        for (mode, label) in [
+            (LoopMode::Off, "Off"),
+            (LoopMode::File, "Loop file"),
+            (LoopMode::Playlist, "Loop playlist"),
+        ] {
+            if menu_row(ui, label, state.loop_mode == mode) {
+                (callbacks.on_loop)(mode);
+                ui.close();
+            }
+        }
+    });
 }
 
 fn seek_bar(
@@ -611,6 +716,25 @@ fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
+fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    painter.add(Shape::line(arc(center, 7.0, -2.6, 2.2), stroke));
+    let end = center + Vec2::new(2.2f32.cos() * 7.0, 2.2f32.sin() * 7.0);
+    painter.line_segment([end, end + Vec2::new(-1.5, -3.4)], stroke);
+    painter.line_segment([end, end + Vec2::new(3.4, -1.6)], stroke);
+    if file {
+        painter.text(
+            center + Vec2::new(7.0, 6.0),
+            Align2::CENTER_CENTER,
+            "1",
+            theme::mono(9.0),
+            color,
+        );
+    } else if active {
+        painter.circle_filled(center + Vec2::new(7.0, 7.0), 2.0, color);
+    }
+}
+
 fn draw_more(painter: &Painter, center: Pos2, color: Color32) {
     for offset in [-5.0, 0.0, 5.0] {
         painter.circle_filled(center + Vec2::new(offset, 0.0), 1.5, color);
@@ -660,6 +784,14 @@ mod tests {
         let rect = Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 10.0));
         assert_eq!(preview_time(60.0, rect, 120.0), 60.0);
         assert_eq!(preview_time(0.0, rect, 120.0), 0.0);
+    }
+
+    #[test]
+    fn speed_labels_are_short_and_exact() {
+        assert_eq!(format_speed(1.0), "1×");
+        assert_eq!(format_speed(1.25), "1.25×");
+        assert_eq!(format_speed(0.5), "0.5×");
+        assert_eq!(format_speed(0.25), "0.25×");
     }
 
     #[test]

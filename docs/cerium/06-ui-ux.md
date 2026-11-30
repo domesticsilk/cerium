@@ -201,9 +201,10 @@ Left to right:
 5. Volume — icon button; slider appears on hover/focus and in a popover at narrow widths.
 6. Subtitles — `CC` icon with a dot when a subtitle track is active; opens a menu.
 7. Audio — speaker-waveform icon; opens track menu.
-8. Speed — text button `1×`, `1.25×`; opens a presets menu.
-9. Playlist — list icon; toggles the panel; a count badge when > 1.
-10. Fullscreen — expand icon; `Esc` exits.
+8. Loop — repeat icon; small `1` for file loop, a dot for playlist; opens Off/File/Playlist.
+9. Speed — text button `1×`, `1.25×`; opens a presets menu.
+10. Playlist — list icon; toggles the panel; a count badge when > 1.
+11. Fullscreen — expand icon; `Esc` exits.
 
 The center play button is separate: a 64 px circular button at the centre of the video, shown
 only when paused or ended, with a 0.35 scrim behind the icon and a gentle fade. It is not shown
@@ -239,7 +240,7 @@ centre button is the same action with a larger target.
 - Track menus: “No subtitles” / “No audio” first where applicable, then tracks grouped by
   language with a check on the active one. Labels come from mpv metadata; a missing title shows
   `Track 2 · eng · AAC 5.1`, not `2: `.
-- Speed menu: 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4; current checked; “Reset” at the bottom.
+- Speed menu: 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4; current checked; “Reset” at the bottom.
 - Playlist panel: 320 px wide, full height below the title bar, `surface`; header with count and
   clear; rows with index, title, duration, playing bar; hover reveals remove. Empty state explains
   how to add files. It is not a modal and does not pause the video.

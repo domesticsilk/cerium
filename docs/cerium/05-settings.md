@@ -266,8 +266,10 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | Action | Default | Scope |
 | --- | --- | --- |
 | `play_pause` | `Space` | global |
+| `stop` | `S` | global |
 | `seek_back` / `seek_forward` | `Left` / `Right` | global |
 | `seek_fine_back` / `seek_fine_forward` | `Shift+Left` / `Shift+Right` | global |
+| `seek_start` / `seek_end` | `Home` / `End` | global |
 | `volume_down` / `volume_up` | `Down` / `Up` | global |
 | `mute` | `M` | global |
 | `fullscreen` | `F` | global |
@@ -279,6 +281,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `open` | `Ctrl+O` | global |
 | `next` / `previous` | `PageDown` / `PageUp` | global |
 | `frame_step` / `frame_back` | `.` / `,` | global |
+| `loop` | `L` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |
 | `subtitles_toggle` | `V` | global |

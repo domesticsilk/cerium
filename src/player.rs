@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
-use crate::state::{CeriumError, Phase, PlaybackState};
+use crate::state::{CeriumError, LoopMode, Phase, PlaybackState};
 
 pub type PlayerError = libmpv2::Error;
 
@@ -68,6 +68,7 @@ impl Player {
             init.set_option("input-default-bindings", "no")?;
             init.set_option("force-window", "no")?;
             init.set_option("hwdec", "auto-safe")?;
+            init.set_option("audio-pitch-correction", "yes")?;
             Ok(())
         })?;
         let player = Self {
@@ -90,6 +91,9 @@ impl Player {
             ("eof-reached", libmpv2::Format::Flag),
             ("path", libmpv2::Format::String),
             ("duration", libmpv2::Format::Double),
+            ("speed", libmpv2::Format::Double),
+            ("loop-file", libmpv2::Format::Flag),
+            ("loop-playlist", libmpv2::Format::Flag),
             ("track-list/count", libmpv2::Format::Int64),
             ("aid", libmpv2::Format::Int64),
             ("sid", libmpv2::Format::Int64),
@@ -137,6 +141,7 @@ impl Player {
         state.path = Some(path.to_path_buf());
         state.position = 0.0;
         state.duration = 0.0;
+        state.speed = 1.0;
         state.playing = false;
         state.error = None;
         state.notice = None;
@@ -145,6 +150,8 @@ impl Player {
         state.has_video = false;
         state.audio_id = None;
         state.subtitle_id = None;
+        // Speed is session state and resets per file (PLY-05); loop survives.
+        let _ = self.mpv.set_property("speed", 1.0);
         self.eof = false;
         self.tracks_dirty = false;
         self.last_time_poll = None;
@@ -206,6 +213,50 @@ impl Player {
     pub fn toggle_mute(&mut self) {
         let muted: bool = self.mpv.get_property("mute").unwrap_or(false);
         let _ = self.mpv.set_property("mute", !muted);
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        if speed.is_finite() {
+            let _ = self.mpv.set_property("speed", speed.clamp(0.25, 4.0));
+        }
+    }
+
+    /// Step one frame and hold on it; frame stepping is a paused action.
+    pub fn frame_step(&mut self, forward: bool) {
+        let _ = self.mpv.set_property("pause", true);
+        let command = if forward {
+            "frame-step"
+        } else {
+            "frame-back-step"
+        };
+        if let Err(error) = self.mpv.command(command, &[]) {
+            log::debug!("{command} failed: {error}");
+        }
+    }
+
+    /// Stop means rewind and hold, not unload: the playlist and the file stay.
+    pub fn stop_playback(&mut self, state: &mut PlaybackState) {
+        if state.path.is_none() {
+            return;
+        }
+        let _ = self.mpv.command("seek", &["0", "absolute"]);
+        let _ = self.mpv.set_property("pause", true);
+        state.position = 0.0;
+        state.playing = false;
+        self.eof = false;
+        if state.phase == Phase::Ended {
+            state.phase = Phase::Ready;
+        }
+    }
+
+    pub fn set_loop(&mut self, mode: LoopMode) {
+        let (file, playlist) = match mode {
+            LoopMode::Off => ("no", "no"),
+            LoopMode::File => ("inf", "no"),
+            LoopMode::Playlist => ("no", "inf"),
+        };
+        let _ = self.mpv.set_property("loop-file", file);
+        let _ = self.mpv.set_property("loop-playlist", playlist);
     }
 
     pub fn drain_events(&mut self, state: &mut PlaybackState) {
@@ -277,6 +328,25 @@ impl Player {
             ("mute", Value::Flag(muted)) => state.muted = muted,
             ("path", Value::Str(path)) => state.path = Some(path.into()),
             ("duration", Value::Double(duration)) => state.duration = duration,
+            ("speed", Value::Double(speed)) => state.speed = speed,
+            ("loop-file", Value::Flag(active)) => {
+                state.loop_mode = if active {
+                    LoopMode::File
+                } else if state.loop_mode == LoopMode::File {
+                    LoopMode::Off
+                } else {
+                    state.loop_mode
+                };
+            }
+            ("loop-playlist", Value::Flag(active)) => {
+                state.loop_mode = if active {
+                    LoopMode::Playlist
+                } else if state.loop_mode == LoopMode::Playlist {
+                    LoopMode::Off
+                } else {
+                    state.loop_mode
+                };
+            }
             ("track-list/count", Value::Int64(_)) => self.tracks_dirty = true,
             ("aid", Value::Int64(id)) => state.audio_id = Some(id),
             ("aid", Value::None) => state.audio_id = None,
@@ -501,6 +571,101 @@ mod tests {
         );
         player.set_volume(-4.0, VolumeLimit::Extended);
         assert_eq!(player.handle().get_property::<f64>("volume").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn speed_clamps_and_resets_when_a_file_loads() {
+        let mut player = Player::new().unwrap();
+        player.set_speed(9.0);
+        assert_eq!(player.handle().get_property::<f64>("speed").unwrap(), 4.0);
+        player.set_speed(0.1);
+        assert_eq!(player.handle().get_property::<f64>("speed").unwrap(), 0.25);
+
+        player.set_speed(1.5);
+        let wav = silent_wav();
+        let mut state = PlaybackState::default();
+        player.load(&wav, &mut state).unwrap();
+        assert_eq!(player.handle().get_property::<f64>("speed").unwrap(), 1.0);
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn frame_step_pauses_before_stepping() {
+        let mut player = Player::new().unwrap();
+        player.handle_mut().set_property("pause", false).unwrap();
+        player.frame_step(true);
+        assert!(player.handle().get_property::<bool>("pause").unwrap());
+    }
+
+    #[test]
+    fn stop_playback_rewinds_and_pauses_without_unloading() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            path: Some(std::path::PathBuf::from("/media/a.mkv")),
+            position: 42.0,
+            duration: 100.0,
+            playing: true,
+            ..Default::default()
+        };
+        player.stop_playback(&mut state);
+        assert_eq!(state.phase, Phase::Ready);
+        assert_eq!(state.path.as_deref(), Some(Path::new("/media/a.mkv")));
+        assert_eq!(state.position, 0.0);
+        assert!(!state.playing);
+        assert!(player.handle().get_property::<bool>("pause").unwrap());
+    }
+
+    #[test]
+    fn loop_modes_set_the_matching_properties() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState::default();
+
+        player.set_loop(LoopMode::File);
+        assert_eq!(
+            player.handle().get_property::<String>("loop-file").unwrap(),
+            "inf"
+        );
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("loop-playlist")
+                .unwrap(),
+            "no"
+        );
+
+        player.set_loop(LoopMode::Playlist);
+        assert_eq!(
+            player.handle().get_property::<String>("loop-file").unwrap(),
+            "no"
+        );
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("loop-playlist")
+                .unwrap(),
+            "inf"
+        );
+
+        player.set_loop(LoopMode::Off);
+        assert_eq!(
+            player.handle().get_property::<String>("loop-file").unwrap(),
+            "no"
+        );
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("loop-playlist")
+                .unwrap(),
+            "no"
+        );
+
+        player.apply_property("loop-file", Value::Flag(true), &mut state);
+        player.apply_property("loop-playlist", Value::Flag(false), &mut state);
+        assert_eq!(state.loop_mode, LoopMode::File);
+        player.apply_property("loop-file", Value::Flag(false), &mut state);
+        player.apply_property("loop-playlist", Value::Flag(true), &mut state);
+        assert_eq!(state.loop_mode, LoopMode::Playlist);
     }
 
     #[test]
