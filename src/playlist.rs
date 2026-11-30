@@ -18,6 +18,11 @@ impl Playlist {
         }
     }
 
+    pub fn replace(&mut self, paths: Vec<PathBuf>) {
+        self.files = paths;
+        self.current = if self.files.is_empty() { None } else { Some(0) };
+    }
+
     pub fn remove(&mut self, index: usize) -> Option<PathBuf> {
         if index >= self.files.len() {
             return None;
@@ -87,5 +92,26 @@ mod tests {
         p.push(PathBuf::from("b.mkv"));
         assert_eq!(p.remove(0), Some(PathBuf::from("a.mkv")));
         assert_eq!(p.current(), Some(Path::new("b.mkv")));
+    }
+
+    #[test]
+    fn replace_replaces_the_queue_and_selects_the_first() {
+        let mut p = Playlist::new();
+        p.push(PathBuf::from("old.mkv"));
+        p.replace(vec![PathBuf::from("a.mkv"), PathBuf::from("b.mkv")]);
+        assert_eq!(
+            p.entries(),
+            &[PathBuf::from("a.mkv"), PathBuf::from("b.mkv")]
+        );
+        assert_eq!(p.current(), Some(Path::new("a.mkv")));
+    }
+
+    #[test]
+    fn replace_with_nothing_clears_the_current() {
+        let mut p = Playlist::new();
+        p.push(PathBuf::from("old.mkv"));
+        p.replace(Vec::new());
+        assert!(p.is_empty());
+        assert_eq!(p.current(), None);
     }
 }

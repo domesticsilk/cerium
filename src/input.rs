@@ -31,6 +31,20 @@ pub fn handle_dropped_files(
     player.load(&first, state)
 }
 
+/// Open picked or command-line files: replace the queue, play the first.
+pub fn handle_open_files(
+    paths: Vec<PathBuf>,
+    player: &mut Player,
+    playlist: &mut Playlist,
+    state: &mut PlaybackState,
+) -> Result<(), crate::state::CeriumError> {
+    let Some(first) = paths.first().cloned() else {
+        return Ok(());
+    };
+    playlist.replace(paths);
+    player.load(&first, state)
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
     TogglePlay,
@@ -42,9 +56,13 @@ pub enum Action {
     ToggleFullscreen,
     Back,
     Quit,
+    OpenFile,
 }
 
 pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Action> {
+    if modifiers.ctrl && !modifiers.alt && !modifiers.shift && key == egui::Key::O {
+        return Some(Action::OpenFile);
+    }
     if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.command {
         return None;
     }
@@ -83,6 +101,45 @@ mod tests {
     fn parse_args_returns_existing_paths() {
         let paths = parse_args(["pakhsh".into(), "a.mkv".into()].into_iter());
         assert_eq!(paths, vec![std::path::PathBuf::from("a.mkv")]);
+    }
+
+    #[test]
+    fn open_files_replaces_the_playlist_and_loads_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.mp4");
+        std::fs::write(&first, b"not decoded by this test").unwrap();
+        let mut player = Player::new().unwrap();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("old.mkv"));
+        let mut state = PlaybackState::default();
+        handle_open_files(
+            vec![first.clone(), PathBuf::from("second.mp4")],
+            &mut player,
+            &mut playlist,
+            &mut state,
+        )
+        .unwrap();
+        assert_eq!(playlist.len(), 2);
+        assert_eq!(playlist.current(), Some(first.as_path()));
+        assert_eq!(state.pending_path.as_deref(), Some(first.as_path()));
+    }
+
+    #[test]
+    fn open_files_with_no_paths_changes_nothing() {
+        let mut player = Player::new().unwrap();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("old.mkv"));
+        let mut state = PlaybackState::default();
+        handle_open_files(Vec::new(), &mut player, &mut playlist, &mut state).unwrap();
+        assert_eq!(playlist.current(), Some(std::path::Path::new("old.mkv")));
+    }
+
+    #[test]
+    fn action_for_key_maps_open_file() {
+        assert_eq!(
+            action_for_key(egui::Key::O, &egui::Modifiers::CTRL),
+            Some(Action::OpenFile)
+        );
     }
 
     #[test]

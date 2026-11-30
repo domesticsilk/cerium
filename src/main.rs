@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 
-use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
+use pakhsh::input::{action_for_key, handle_dropped_files, handle_open_files, parse_args, Action};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
@@ -27,6 +27,7 @@ enum Command {
     Minimize,
     Close,
     CopyDetails,
+    OpenFile,
 }
 
 #[derive(Clone, Default)]
@@ -223,6 +224,10 @@ impl PakhshApp {
                 let q = queue.clone();
                 move || q.push(Command::CopyDetails)
             }),
+            on_open_file: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::OpenFile)
+            }),
         };
 
         Self {
@@ -385,6 +390,16 @@ impl PakhshApp {
                 Command::Track(kind, id) => {
                     session.with_player(|player| player.set_track(&kind, id));
                 }
+                Command::OpenFile => {
+                    if let Some(files) = pick_media_files() {
+                        let result = session.with_player(|player| {
+                            handle_open_files(files, player, &mut self.playlist, &mut self.state)
+                        });
+                        if let Some(Err(error)) = result {
+                            self.state.report_open_error(error);
+                        }
+                    }
+                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
@@ -493,6 +508,7 @@ impl eframe::App for PakhshApp {
                             }
                         }
                         Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Some(Action::OpenFile) => self.queue.push(Command::OpenFile),
                         None => {}
                     }
                 }
@@ -584,6 +600,17 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(PakhshApp::new(cc, started)) as Box<dyn eframe::App>)),
     )
+}
+
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
+    "wav", "m4a", "aac",
+];
+
+fn pick_media_files() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .add_filter("Media", MEDIA_EXTENSIONS)
+        .pick_files()
 }
 
 fn redact_home(path: &std::path::Path) -> String {

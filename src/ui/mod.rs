@@ -27,6 +27,7 @@ pub struct UiCallbacks {
     pub on_minimize: Box<dyn FnMut()>,
     pub on_close: Box<dyn FnMut()>,
     pub on_copy_details: Box<dyn FnMut()>,
+    pub on_open_file: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -408,7 +409,7 @@ pub fn root_ui(
     } else if view == View::Loading {
         loading_state(ui, area, state);
     } else if view == View::Empty {
-        empty_state(ui, area);
+        empty_state(ui, area, callbacks);
     } else {
         error_state(ui, area, state, callbacks);
     }
@@ -512,7 +513,7 @@ fn audio_art(ui: &Ui, area: Rect, title: &str) {
     );
 }
 
-fn empty_state(ui: &Ui, area: Rect) {
+fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks) {
     let center = area.center();
     let painter = ui.painter();
     film(
@@ -534,6 +535,20 @@ fn empty_state(ui: &Ui, area: Rect) {
         theme::sans(12.5),
         theme::secondary(),
     );
+    let button = egui::Button::new(
+        egui::RichText::new("Open file…")
+            .font(theme::semibold(13.0))
+            .color(theme::foreground()),
+    )
+    .fill(theme::raised())
+    .stroke(Stroke::new(1.0, theme::hairline()));
+    let rect = Rect::from_center_size(
+        egui::pos2(center.x, center.y + 58.0),
+        Vec2::new(132.0, 34.0),
+    );
+    if ui.put(rect, button).clicked() {
+        (callbacks.on_open_file)();
+    }
 }
 
 fn loading_state(ui: &Ui, area: Rect, state: &PlaybackState) {
