@@ -42,6 +42,7 @@ implementation phase begins.
 | [10-adr.md](10-adr.md) | Architecture decision records with alternatives |
 | [11-errors.md](11-errors.md) | Error taxonomy, recovery, panic policy, messages |
 | [12-testing.md](12-testing.md) | Test levels, media fixtures, stress, soak, evidence |
+| [evidence/](evidence/) | Dated runtime and performance evidence |
 | [assets/](assets/) | Mark, app icon, light/dark/mono variants, lockups |
 
 ## What needs approval
