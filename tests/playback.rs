@@ -1,0 +1,46 @@
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use pakhsh::player::Player;
+use pakhsh::state::{view_for_state, PlaybackState, View};
+
+fn make_silent_wav(seconds: f64) -> PathBuf {
+    let rate = 8000u32;
+    let samples = (rate as f64 * seconds) as u32;
+    let data_len = samples * 2;
+    let path = std::env::temp_dir().join(format!("pakhsh-test-{}-{}.wav", std::process::id(), samples));
+    let mut file = File::create(&path).expect("temp wav");
+    let header = b"RIFF";
+    file.write_all(header).unwrap();
+    file.write_all(&(36 + data_len).to_le_bytes()).unwrap();
+    file.write_all(b"WAVEfmt ").unwrap();
+    file.write_all(&16u32.to_le_bytes()).unwrap();
+    file.write_all(&1u16.to_le_bytes()).unwrap();
+    file.write_all(&1u16.to_le_bytes()).unwrap();
+    file.write_all(&rate.to_le_bytes()).unwrap();
+    file.write_all(&(rate * 2).to_le_bytes()).unwrap();
+    file.write_all(&2u16.to_le_bytes()).unwrap();
+    file.write_all(&16u16.to_le_bytes()).unwrap();
+    file.write_all(b"data").unwrap();
+    file.write_all(&data_len.to_le_bytes()).unwrap();
+    file.write_all(&vec![0u8; data_len as usize]).unwrap();
+    path
+}
+
+#[test]
+fn audio_only_file_has_duration_and_view() {
+    let wav = make_silent_wav(0.2);
+    let mut player = Player::new().unwrap();
+    player.load(&wav).expect("wav must load");
+    let mut state = PlaybackState::default();
+    player.sync_state(&mut state);
+    assert!(state.duration > 0.0);
+    assert_eq!(view_for_state(&state), View::AudioOnly);
+}
+
+#[test]
+fn load_reports_error_without_panic() {
+    let mut player = Player::new().unwrap();
+    assert!(player.load(Path::new("/does/not/exist.mkv")).is_err());
+}
