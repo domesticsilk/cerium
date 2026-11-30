@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use pakhsh::player::Player;
 use pakhsh::state::{view_for_state, PlaybackState, View};
@@ -34,20 +35,32 @@ fn make_silent_wav(seconds: f64) -> PathBuf {
 
 #[test]
 fn audio_only_file_has_duration_and_view() {
-    let wav = make_silent_wav(0.2);
+    let wav = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
-    player.load(&wav).expect("wav must load");
     let mut state = PlaybackState::default();
-    player.sync_state(&mut state);
-    assert!(state.duration > 0.0);
+    player.load(&wav, &mut state).expect("wav must load");
+    // Loading is asynchronous: wait for the duration property.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.duration <= 0.0 && Instant::now() < deadline {
+        player.drain_events(&mut state);
+        player.sync_state(&mut state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        state.duration > 0.0,
+        "duration never arrived; phase {:?}",
+        state.phase
+    );
     assert_eq!(view_for_state(&state), View::AudioOnly);
 }
 
 #[test]
 fn sync_state_keeps_path_when_mpv_has_none() {
     let mut player = Player::new().unwrap();
-    let mut state = PlaybackState::default();
-    state.path = Some(PathBuf::from("keep-me.mkv"));
+    let mut state = PlaybackState {
+        path: Some(PathBuf::from("keep-me.mkv")),
+        ..Default::default()
+    };
     player.sync_state(&mut state);
     assert_eq!(state.path, Some(PathBuf::from("keep-me.mkv")));
 }
@@ -60,8 +73,9 @@ fn dropped_file_becomes_playlist_current() {
     let wav = make_silent_wav(0.1);
     let mut player = Player::new().unwrap();
     let mut playlist = Playlist::new();
+    let mut state = PlaybackState::default();
     playlist.push(PathBuf::from("old.mkv"));
-    handle_dropped_files(vec![wav.clone()], &mut player, &mut playlist).unwrap();
+    handle_dropped_files(vec![wav.clone()], &mut player, &mut playlist, &mut state).unwrap();
     assert_eq!(playlist.current(), Some(wav.as_path()));
 }
 
@@ -79,5 +93,8 @@ fn set_track_selects_audio_track() {
 #[test]
 fn load_reports_error_without_panic() {
     let mut player = Player::new().unwrap();
-    assert!(player.load(Path::new("/does/not/exist.mkv")).is_err());
+    let mut state = PlaybackState::default();
+    assert!(player
+        .load(Path::new("/does/not/exist.mkv"), &mut state)
+        .is_err());
 }
