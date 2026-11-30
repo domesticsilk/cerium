@@ -1,16 +1,61 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use libmpv2::events::PropertyData;
+
 use crate::state::{Phase, PlaybackError, PlaybackState};
 
 pub type PlayerError = libmpv2::Error;
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+const POSITION_POLL: Duration = Duration::from_millis(100);
+
+struct RawTrack {
+    kind: String,
+    albumart: bool,
+    id: i64,
+    title: String,
+}
+
+struct TrackReport {
+    audio: Vec<String>,
+    subtitles: Vec<String>,
+    has_video: bool,
+}
+
+enum Value {
+    Str(String),
+    Flag(bool),
+    Int64(i64),
+    Double(f64),
+    None,
+}
+
+impl From<PropertyData<'_>> for Value {
+    fn from(change: PropertyData<'_>) -> Self {
+        match change {
+            PropertyData::Str(value) | PropertyData::OsdStr(value) => Value::Str(value.to_string()),
+            PropertyData::Flag(value) => Value::Flag(value),
+            PropertyData::Int64(value) => Value::Int64(value),
+            PropertyData::Double(value) => Value::Double(value),
+            PropertyData::None => Value::None,
+        }
+    }
+}
+
+fn has_real_video(tracks: &[RawTrack]) -> bool {
+    tracks
+        .iter()
+        .any(|track| track.kind == "video" && !track.albumart)
+}
 
 pub struct Player {
     mpv: libmpv2::Mpv,
-    tracks_key: Option<(String, i64)>,
+    paused: bool,
+    eof: bool,
     load_started: Option<Instant>,
+    last_time_poll: Option<Instant>,
+    tracks_dirty: bool,
 }
 
 impl Player {
@@ -24,11 +69,37 @@ impl Player {
             init.set_option("hwdec", "auto-safe")?;
             Ok(())
         })?;
-        Ok(Self {
+        let player = Self {
             mpv,
-            tracks_key: None,
+            paused: false,
+            eof: false,
             load_started: None,
-        })
+            last_time_poll: None,
+            tracks_dirty: false,
+        };
+        player.observe();
+        Ok(player)
+    }
+
+    fn observe(&self) {
+        let properties = [
+            ("pause", libmpv2::Format::Flag),
+            ("volume", libmpv2::Format::Double),
+            ("mute", libmpv2::Format::Flag),
+            ("eof-reached", libmpv2::Format::Flag),
+            ("path", libmpv2::Format::String),
+            ("duration", libmpv2::Format::Double),
+            ("track-list/count", libmpv2::Format::Int64),
+            ("aid", libmpv2::Format::Int64),
+            ("sid", libmpv2::Format::Int64),
+            ("hwdec-current", libmpv2::Format::String),
+            ("hwdec-interop", libmpv2::Format::String),
+        ];
+        for (index, (name, format)) in properties.into_iter().enumerate() {
+            if let Err(error) = self.mpv.observe_property(name, format, index as u64 + 1) {
+                log::warn!("could not observe {name}: {error}");
+            }
+        }
     }
 
     pub fn handle(&self) -> &libmpv2::Mpv {
@@ -63,8 +134,19 @@ impl Player {
         state.phase = Phase::Loading;
         state.pending_path = Some(path.to_path_buf());
         state.path = Some(path.to_path_buf());
+        state.position = 0.0;
+        state.duration = 0.0;
+        state.playing = false;
         state.error = None;
         state.notice = None;
+        state.audio_tracks.clear();
+        state.subtitle_tracks.clear();
+        state.has_video = false;
+        state.audio_id = None;
+        state.subtitle_id = None;
+        self.eof = false;
+        self.tracks_dirty = false;
+        self.last_time_poll = None;
         self.load_started = Some(Instant::now());
         log::debug!("loading {}", path.display());
         Ok(())
@@ -115,8 +197,14 @@ impl Player {
                     };
                     state.fail(error);
                 }
+                Ok(libmpv2::events::Event::PropertyChange { name, change, .. }) => {
+                    let name = name.to_string();
+                    let change = Value::from(change);
+                    self.apply_property(&name, change, state);
+                }
                 Ok(libmpv2::events::Event::FileLoaded) => {
                     self.load_started = None;
+                    self.eof = false;
                     state.phase = Phase::Ready;
                     state.pending_path = None;
                     state.error = None;
@@ -124,11 +212,13 @@ impl Player {
                     if let Ok(path) = self.mpv.get_property::<String>("path") {
                         state.path = Some(path.into());
                     }
+                    self.tracks_dirty = true;
                     let hwdec = self
                         .mpv
                         .get_property::<String>("hwdec-current")
                         .unwrap_or_default();
                     log::debug!("file loaded (hwdec {hwdec:?})");
+                    self.refresh_playing(state);
                 }
                 Ok(libmpv2::events::Event::EndFile(reason)) => {
                     self.load_started = None;
@@ -136,16 +226,53 @@ impl Player {
                         let error = end_file_error(state.phase);
                         log::warn!("file ended with an error: {}", error.message);
                         state.fail(error);
-                    } else if reason == libmpv2::mpv_end_file_reason::Eof {
-                        if state.phase != Phase::Error {
-                            state.phase = Phase::Ended;
-                            state.pending_path = None;
-                        }
+                    } else if reason == libmpv2::mpv_end_file_reason::Eof
+                        && state.phase != Phase::Error
+                    {
+                        self.eof = true;
+                        state.phase = Phase::Ended;
+                        state.playing = false;
+                        state.pending_path = None;
                     }
                 }
                 Ok(_) => {}
             }
         }
+    }
+
+    fn apply_property(&mut self, name: &str, change: Value, state: &mut PlaybackState) {
+        match (name, change) {
+            ("pause", Value::Flag(paused)) => {
+                self.paused = paused;
+                self.refresh_playing(state);
+            }
+            ("eof-reached", Value::Flag(eof)) => {
+                self.eof = eof;
+                self.refresh_playing(state);
+            }
+            ("volume", Value::Double(volume)) => state.volume = volume,
+            ("mute", Value::Flag(muted)) => state.muted = muted,
+            ("path", Value::Str(path)) => state.path = Some(path.into()),
+            ("duration", Value::Double(duration)) => state.duration = duration,
+            ("track-list/count", Value::Int64(_)) => self.tracks_dirty = true,
+            ("aid", Value::Int64(id)) => state.audio_id = Some(id),
+            ("aid", Value::None) => state.audio_id = None,
+            ("sid", Value::Int64(id)) => state.subtitle_id = Some(id),
+            ("sid", Value::None) => state.subtitle_id = None,
+            ("hwdec-current", Value::Str(value)) => {
+                state.hwdec = Some(value);
+            }
+            ("hwdec-interop", Value::Str(value)) => {
+                state.hwdec_interop = Some(value);
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_playing(&self, state: &mut PlaybackState) {
+        // Ended stays playable: seeking back clears eof and resumes the file.
+        state.playing =
+            matches!(state.phase, Phase::Ready | Phase::Ended) && !self.paused && !self.eof;
     }
 
     pub fn sync_state(&mut self, state: &mut PlaybackState) {
@@ -159,66 +286,77 @@ impl Player {
                 }
             }
         }
-        let path = self.mpv.get_property::<String>("path").ok();
-        if let Some(path) = &path {
-            state.path = Some(std::path::PathBuf::from(path));
+        if self.tracks_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
+            self.tracks_dirty = false;
+            let tracks = self.track_lists();
+            state.audio_tracks = tracks.audio;
+            state.subtitle_tracks = tracks.subtitles;
+            state.has_video = tracks.has_video;
+            log::debug!(
+                "tracks: video={} audio={} subtitles={}",
+                tracks.has_video,
+                state.audio_tracks.len(),
+                state.subtitle_tracks.len()
+            );
         }
-        state.position = self.mpv.get_property("time-pos").unwrap_or(0.0);
-        state.duration = self.mpv.get_property("duration").unwrap_or(0.0);
-        let eof = self
-            .mpv
-            .get_property::<bool>("eof-reached")
-            .unwrap_or(false);
-        let paused = self.mpv.get_property::<bool>("pause").unwrap_or(true);
-        state.playing = state.phase == Phase::Ready && !paused && !eof;
-        state.volume = self.mpv.get_property("volume").unwrap_or(100.0);
-        state.muted = self.mpv.get_property("mute").unwrap_or(false);
-        // Track queries are the expensive part, so rebuild only when the file
-        // or track count changes.
-        let count: i64 = self.mpv.get_property("track-list/count").unwrap_or(0);
-        let key = path.map(|path| (path, count));
-        if key.is_some() && key != self.tracks_key {
-            self.tracks_key = key;
-            let (audio, subtitles) = self.track_lists();
-            state.audio_tracks = audio;
-            state.subtitle_tracks = subtitles;
+        let now = Instant::now();
+        let due = matches!(state.phase, Phase::Ready | Phase::Ended)
+            && self
+                .last_time_poll
+                .is_none_or(|last| now.duration_since(last) >= POSITION_POLL);
+        if due {
+            self.last_time_poll = Some(now);
+            if let Ok(position) = self.mpv.get_property::<f64>("time-pos") {
+                state.position = position;
+            }
         }
-        state.audio_id = self.mpv.get_property::<i64>("aid").ok();
-        state.subtitle_id = self.mpv.get_property::<i64>("sid").ok();
-        state.hwdec = self.mpv.get_property::<String>("hwdec-current").ok();
-        state.hwdec_interop = self.mpv.get_property::<String>("hwdec-interop").ok();
     }
 
-    pub fn track_lists(&self) -> (Vec<String>, Vec<String>) {
+    fn track_lists(&self) -> TrackReport {
         let count: i64 = self.mpv.get_property("track-list/count").unwrap_or(0);
+        let raw: Vec<RawTrack> = (0..count)
+            .map(|index| {
+                let prefix = format!("track-list/{index}");
+                RawTrack {
+                    kind: self
+                        .mpv
+                        .get_property(&format!("{prefix}/type"))
+                        .unwrap_or_default(),
+                    albumart: self
+                        .mpv
+                        .get_property(&format!("{prefix}/albumart"))
+                        .unwrap_or(false),
+                    id: self
+                        .mpv
+                        .get_property(&format!("{prefix}/id"))
+                        .unwrap_or_default(),
+                    title: self
+                        .mpv
+                        .get_property(&format!("{prefix}/title"))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        let has_video = has_real_video(&raw);
         let mut audio = Vec::new();
         let mut subtitles = Vec::new();
-        for index in 0..count {
-            let prefix = format!("track-list/{index}");
-            let kind: String = self
-                .mpv
-                .get_property(&format!("{prefix}/type"))
-                .unwrap_or_default();
-            let id: i64 = self
-                .mpv
-                .get_property(&format!("{prefix}/id"))
-                .unwrap_or_default();
-            let title: String = self
-                .mpv
-                .get_property(&format!("{prefix}/title"))
-                .unwrap_or_default();
-            let label = if title.is_empty() {
-                id.to_string()
+        for track in raw {
+            let label = if track.title.is_empty() {
+                track.id.to_string()
             } else {
-                format!("{id}: {title}")
+                format!("{}: {}", track.id, track.title)
             };
-            match kind.as_str() {
+            match track.kind.as_str() {
                 "audio" => audio.push(label),
                 "sub" => subtitles.push(label),
                 _ => {}
             }
         }
-        (audio, subtitles)
+        TrackReport {
+            audio,
+            subtitles,
+            has_video,
+        }
     }
 
     pub fn set_track(&mut self, kind: &str, id: i64) {
@@ -330,6 +468,74 @@ mod tests {
         assert_eq!(end_file_error(Phase::Loading).kind, ErrorKind::Unsupported);
         assert_eq!(end_file_error(Phase::Ready).kind, ErrorKind::Decode);
         assert_eq!(end_file_error(Phase::Ended).kind, ErrorKind::Decode);
+    }
+
+    fn raw(kind: &str, albumart: bool) -> RawTrack {
+        RawTrack {
+            kind: kind.to_string(),
+            albumart,
+            id: 1,
+            title: String::new(),
+        }
+    }
+
+    #[test]
+    fn has_real_video_ignores_album_art() {
+        assert!(has_real_video(&[raw("video", false)]));
+        assert!(!has_real_video(&[raw("audio", false)]));
+        assert!(!has_real_video(&[raw("video", true), raw("audio", false)]));
+        assert!(!has_real_video(&[]));
+    }
+
+    #[test]
+    fn paused_and_eof_properties_gate_playing() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState::default();
+        state.phase = Phase::Ready;
+        player.apply_property("pause", Value::Flag(false), &mut state);
+        assert!(state.playing);
+        player.apply_property("pause", Value::Flag(true), &mut state);
+        assert!(!state.playing);
+        player.apply_property("pause", Value::Flag(false), &mut state);
+        player.apply_property("eof-reached", Value::Flag(true), &mut state);
+        assert!(!state.playing);
+        state.phase = Phase::Ended;
+        player.apply_property("eof-reached", Value::Flag(false), &mut state);
+        assert!(state.playing);
+    }
+
+    #[test]
+    fn discrete_properties_reach_state_without_polling() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState::default();
+        player.apply_property("volume", Value::Double(55.0), &mut state);
+        player.apply_property("mute", Value::Flag(true), &mut state);
+        player.apply_property("duration", Value::Double(123.5), &mut state);
+        player.apply_property("aid", Value::Int64(2), &mut state);
+        player.apply_property("sid", Value::None, &mut state);
+        player.apply_property("track-list/count", Value::Int64(3), &mut state);
+        assert_eq!(state.volume, 55.0);
+        assert!(state.muted);
+        assert_eq!(state.duration, 123.5);
+        assert_eq!(state.audio_id, Some(2));
+        assert_eq!(state.subtitle_id, None);
+        assert!(player.tracks_dirty);
+    }
+
+    #[test]
+    fn position_poll_is_throttled_to_ten_hertz() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState::default();
+        state.phase = Phase::Ready;
+        let recent = Instant::now();
+        player.last_time_poll = Some(recent);
+        player.sync_state(&mut state);
+        assert_eq!(player.last_time_poll, Some(recent));
+
+        let stale = Instant::now() - POSITION_POLL - Duration::from_millis(1);
+        player.last_time_poll = Some(stale);
+        player.sync_state(&mut state);
+        assert_ne!(player.last_time_poll, Some(stale));
     }
 
     #[test]

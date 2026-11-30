@@ -83,6 +83,7 @@ pub struct PlaybackState {
     pub notice: Option<String>,
     pub audio_tracks: Vec<String>,
     pub subtitle_tracks: Vec<String>,
+    pub has_video: bool,
     pub audio_id: Option<i64>,
     pub subtitle_id: Option<i64>,
     pub hwdec: Option<String>,
@@ -92,6 +93,7 @@ pub struct PlaybackState {
 impl PlaybackState {
     pub fn fail(&mut self, error: PlaybackError) {
         self.phase = Phase::Error;
+        self.playing = false;
         self.pending_path = None;
         self.error = Some(error);
     }
@@ -123,18 +125,13 @@ pub fn view_for_state(state: &PlaybackState) -> View {
     if state.phase == Phase::Loading {
         return View::Loading;
     }
-    let Some(path) = state.path.as_ref() else {
+    if state.path.is_none() {
         return View::Empty;
-    };
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if ["wav", "mp3", "flac", "aac", "ogg", "m4a", "opus"].contains(&ext.as_str()) {
-        View::AudioOnly
-    } else {
+    }
+    if state.has_video {
         View::Video
+    } else {
+        View::AudioOnly
     }
 }
 
@@ -163,10 +160,24 @@ mod tests {
     }
 
     #[test]
+    fn view_follows_track_types_not_the_extension() {
+        let mut state = PlaybackState::default();
+        state.phase = Phase::Ready;
+        state.path = Some(PathBuf::from("song.mp3"));
+        state.has_video = true;
+        assert_eq!(view_for_state(&state), View::Video);
+
+        state.path = Some(PathBuf::from("clip.mkv"));
+        state.has_video = false;
+        assert_eq!(view_for_state(&state), View::AudioOnly);
+    }
+
+    #[test]
     fn open_error_keeps_ready_playback() {
         let mut state = PlaybackState::default();
         state.phase = Phase::Ready;
         state.path = Some(PathBuf::from("clip.mkv"));
+        state.has_video = true;
         state.report_open_error(PlaybackError::file_not_found());
         assert_eq!(view_for_state(&state), View::Video);
         assert!(state.notice.is_some());

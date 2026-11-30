@@ -9,7 +9,7 @@ use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
-use pakhsh::state::PlaybackState;
+use pakhsh::state::{Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
 enum Command {
@@ -74,11 +74,6 @@ impl PakhshApp {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
                     let ctx = cc.egui_ctx.clone();
-                    let _ = player.handle_mut().observe_property(
-                        "time-pos",
-                        libmpv2::Format::Double,
-                        1,
-                    );
                     let wake_ctx = ctx.clone();
                     player
                         .handle_mut()
@@ -328,11 +323,13 @@ impl eframe::App for PakhshApp {
         }
         self.auto_advance();
         self.apply_commands(&ctx);
-        if self.state.phase == pakhsh::state::Phase::Loading {
+        if self.state.phase == Phase::Loading {
             // The load timeout is checked in sync_state; keep ticking even when
             // mpv is stuck probing and sends no wakeup.
-            log::trace!("loading repaint tick");
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else if self.state.playing {
+            // Position is polled at 10 Hz; other properties arrive as events.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
         let window_title = self
