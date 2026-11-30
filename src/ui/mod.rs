@@ -8,7 +8,7 @@ use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2
 
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
-use crate::state::{view_for_state, Phase, PlaybackState, View};
+use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
 
 use controls::{fade, short};
 
@@ -22,6 +22,7 @@ pub struct UiCallbacks {
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: Box<dyn FnMut(&str, i64)>,
     pub on_maximize: Box<dyn FnMut()>,
+    pub on_copy_details: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -192,7 +193,7 @@ pub fn root_ui(
     } else if view == View::Empty {
         empty_state(ui, area);
     } else {
-        error_state(ui, area, state);
+        error_state(ui, area, state, callbacks);
     }
 
     if matches!(view, View::Video | View::AudioOnly) {
@@ -361,18 +362,45 @@ fn notice_chip(ui: &Ui, area: Rect, notice: &str) {
     );
 }
 
-fn error_state(ui: &Ui, area: Rect, state: &PlaybackState) {
+fn error_title(kind: Option<ErrorKind>) -> &'static str {
+    match kind {
+        Some(ErrorKind::EngineInit) => "Cerium couldn't start",
+        Some(ErrorKind::RenderInit) => "Video renderer unavailable",
+        _ => "Couldn't play this file",
+    }
+}
+
+fn error_details(state: &PlaybackState) -> String {
+    let mut lines = Vec::new();
+    if let Some(error) = &state.error {
+        lines.push(format!("kind: {:?}", error.kind));
+        if let Some(detail) = &error.detail {
+            lines.push(detail.clone());
+        }
+    }
+    if let Some(path) = &state.path {
+        lines.push(format!("file: {}", path.display()));
+    }
+    if lines.is_empty() {
+        "No technical detail available.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn error_state(ui: &mut Ui, area: Rect, state: &PlaybackState, callbacks: &mut UiCallbacks) {
     let center = area.center();
-    let painter = ui.painter();
+    let kind = state.error.as_ref().map(|error| error.kind);
+    let painter = ui.painter().clone();
     alert(
-        painter,
+        &painter,
         egui::pos2(center.x, center.y - 78.0),
         theme::secondary(),
     );
     painter.text(
         egui::pos2(center.x, center.y - 26.0),
         Align2::CENTER_CENTER,
-        "Couldn't play this file",
+        error_title(kind),
         theme::semibold(16.0),
         theme::foreground(),
     );
@@ -381,27 +409,105 @@ fn error_state(ui: &Ui, area: Rect, state: &PlaybackState) {
         .as_ref()
         .map(|error| error.message.as_str())
         .unwrap_or("The file could not be opened.");
+    let width = (area.width() - 120.0).clamp(220.0, 520.0);
     let galley = painter.layout(
         message.to_string(),
         theme::sans(12.0),
         theme::secondary(),
-        (area.width() - 120.0).clamp(220.0, 520.0),
+        width,
     );
+    let message_top = center.y - 2.0;
     painter.galley(
         egui::pos2(
             area.left() + (area.width() - galley.size().x) / 2.0,
-            center.y - 2.0,
+            message_top,
         ),
         galley.clone(),
         theme::secondary(),
     );
-    painter.text(
-        egui::pos2(center.x, center.y + 12.0 + galley.size().y + 12.0),
-        Align2::CENTER_CENTER,
-        "Drop another file to try again.",
-        theme::sans(11.5),
-        theme::tertiary(),
+
+    let startup = matches!(kind, Some(ErrorKind::EngineInit | ErrorKind::RenderInit));
+    let buttons_y = message_top + galley.size().y + 24.0;
+    let gap = 8.0;
+    let copy_width = 112.0;
+    let details_width = 84.0;
+    let quit_width = if startup { 64.0 } else { 0.0 };
+    let count = if startup { 3.0 } else { 2.0 };
+    let total = copy_width + details_width + quit_width + gap * (count - 1.0);
+    let mut x = center.x - total / 2.0;
+    let button_height = 30.0;
+
+    let copy_rect = Rect::from_min_size(
+        egui::pos2(x, buttons_y),
+        Vec2::new(copy_width, button_height),
     );
+    if ui
+        .put(copy_rect, egui::Button::new("Copy details"))
+        .clicked()
+    {
+        (callbacks.on_copy_details)();
+    }
+    x += copy_width + gap;
+
+    let details_id = Id::new("cerium_error_details");
+    let mut open = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(details_id).unwrap_or(false));
+    let details_rect = Rect::from_min_size(
+        egui::pos2(x, buttons_y),
+        Vec2::new(details_width, button_height),
+    );
+    if ui.put(details_rect, egui::Button::new("Details")).clicked() {
+        open = !open;
+        ui.ctx().data_mut(|data| data.insert_temp(details_id, open));
+    }
+    x += details_width + gap;
+
+    if startup {
+        let quit_rect = Rect::from_min_size(
+            egui::pos2(x, buttons_y),
+            Vec2::new(quit_width, button_height),
+        );
+        if ui.put(quit_rect, egui::Button::new("Quit")).clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    let panel_width = width.min(560.0);
+    let panel_rect = Rect::from_min_size(
+        egui::pos2(
+            center.x - panel_width / 2.0,
+            buttons_y + button_height + 18.0,
+        ),
+        Vec2::new(panel_width, 112.0),
+    );
+    if open {
+        ui.painter().rect_filled(panel_rect, 8.0, theme::surface());
+        ui.put(
+            panel_rect.shrink(10.0),
+            egui::Label::new(
+                egui::RichText::new(error_details(state))
+                    .font(theme::mono(10.5))
+                    .color(theme::secondary()),
+            )
+            .wrap(),
+        );
+    }
+
+    if !startup {
+        let hint_y = if open {
+            panel_rect.bottom() + 16.0
+        } else {
+            buttons_y + button_height + 22.0
+        };
+        painter.text(
+            egui::pos2(center.x, hint_y),
+            Align2::CENTER_CENTER,
+            "Drop another file to try again.",
+            theme::sans(11.5),
+            theme::tertiary(),
+        );
+    }
 }
 
 fn drop_overlay(ui: &Ui, area: Rect, files: usize) {
@@ -547,9 +653,9 @@ fn alert(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 
 #[cfg(test)]
 mod tests {
-    use super::lerp_opacity;
     use super::theme::accent;
-    use crate::state::{view_for_state, PlaybackState, View};
+    use super::{error_details, error_title, lerp_opacity};
+    use crate::state::{view_for_state, ErrorKind, PlaybackState, View};
     use std::path::PathBuf;
 
     #[test]
@@ -560,6 +666,32 @@ mod tests {
             "fade must be gradual, got {faded}"
         );
         assert_eq!(lerp_opacity(0.5, 0.5, 0.1), 0.5);
+    }
+
+    #[test]
+    fn error_titles_follow_the_error_kind() {
+        assert_eq!(
+            error_title(Some(ErrorKind::EngineInit)),
+            "Cerium couldn't start"
+        );
+        assert_eq!(
+            error_title(Some(ErrorKind::RenderInit)),
+            "Video renderer unavailable"
+        );
+        assert_eq!(
+            error_title(Some(ErrorKind::Decode)),
+            "Couldn't play this file"
+        );
+        assert_eq!(error_title(None), "Couldn't play this file");
+    }
+
+    #[test]
+    fn error_details_include_the_engine_string() {
+        let mut state = PlaybackState::default();
+        state.fail(crate::state::CeriumError::engine_init("mpv: bad option"));
+        let details = error_details(&state);
+        assert!(details.contains("EngineInit"));
+        assert!(details.contains("mpv: bad option"));
     }
 
     #[test]

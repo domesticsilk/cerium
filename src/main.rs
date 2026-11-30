@@ -9,7 +9,7 @@ use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
-use pakhsh::state::{Phase, PlaybackState};
+use pakhsh::state::{CeriumError, Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
 enum Command {
@@ -22,6 +22,7 @@ enum Command {
     Mute,
     Track(String, i64),
     Maximize,
+    CopyDetails,
 }
 
 #[derive(Clone, Default)]
@@ -48,6 +49,8 @@ struct PakhshApp {
     maximized: bool,
     advanced: bool,
     window_title: String,
+    gl_info: String,
+    display: DisplayKind,
 }
 
 impl PakhshApp {
@@ -62,8 +65,24 @@ impl PakhshApp {
         }
 
         let mut state = PlaybackState::default();
-        let mut startup_error = None;
+        let mut startup_error: Option<CeriumError> = None;
         let has_gl = cc.gl.is_some();
+        let gl_info = cc
+            .gl
+            .as_ref()
+            .map(|gl| {
+                use eframe::glow::HasContext;
+                // SAFETY: eframe hands the app creator a current GL context.
+                unsafe {
+                    format!(
+                        "{} | {} | {}",
+                        gl.get_parameter_string(eframe::glow::VENDOR),
+                        gl.get_parameter_string(eframe::glow::RENDERER),
+                        gl.get_parameter_string(eframe::glow::VERSION)
+                    )
+                }
+            })
+            .unwrap_or_else(|| "unavailable".to_string());
         let proc = cc.get_proc_address.clone();
         let display = cc
             .display_handle()
@@ -84,23 +103,20 @@ impl PakhshApp {
                             Some(session)
                         }
                         Err(error) => {
-                            startup_error = Some(format!(
-                                "Cerium could not create the video renderer. {error}"
-                            ));
+                            startup_error = Some(CeriumError::render_init(error));
                             None
                         }
                     }
                 }
                 Err(error) => {
-                    startup_error = Some(format!(
-                        "Cerium could not start its playback engine. {error}"
-                    ));
+                    startup_error = Some(CeriumError::engine_init(error));
                     None
                 }
             },
             _ => {
-                startup_error =
-                    Some("Cerium could not create an OpenGL context for this window.".to_string());
+                startup_error = Some(CeriumError::render_init(
+                    "This window has no OpenGL context.",
+                ));
                 None
             }
         };
@@ -114,11 +130,9 @@ impl PakhshApp {
                 }
             }
         }
-        if let Some(error) = &startup_error {
-            state.fail(pakhsh::state::PlaybackError::new(
-                pakhsh::state::ErrorKind::Engine,
-                error.clone(),
-            ));
+        if let Some(error) = startup_error {
+            log::error!("startup failed: {}", error.message);
+            state.fail(error);
         }
 
         let queue = CommandQueue::default();
@@ -159,6 +173,10 @@ impl PakhshApp {
                 let q = queue.clone();
                 move || q.push(Command::Maximize)
             }),
+            on_copy_details: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::CopyDetails)
+            }),
         };
 
         Self {
@@ -172,14 +190,74 @@ impl PakhshApp {
             maximized: false,
             advanced: false,
             window_title: "pakhsh".to_string(),
+            gl_info,
+            display,
         }
     }
 
+    fn diagnostics(&self, ctx: &egui::Context) -> String {
+        let mut lines = vec![
+            format!(
+                "Cerium {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                }
+            ),
+            format!("OS: {} {}", std::env::consts::OS, std::env::consts::ARCH),
+            format!(
+                "Display: {} @ {:.2}x",
+                self.display.label(),
+                ctx.pixels_per_point()
+            ),
+            format!("GL: {}", self.gl_info),
+        ];
+        if let Some(session) = &self.session {
+            session.with_player(|player| {
+                let mpv = player.version();
+                let ffmpeg = player
+                    .handle()
+                    .get_property::<String>("ffmpeg-version")
+                    .unwrap_or_default();
+                let drops: i64 = player
+                    .handle()
+                    .get_property("frame-drop-count")
+                    .unwrap_or(0);
+                lines.push(format!("mpv: {mpv}"));
+                lines.push(format!("FFmpeg: {ffmpeg}"));
+                lines.push(format!("Dropped frames: {drops}"));
+            });
+        }
+        lines.push(format!(
+            "Hardware decoding: {} ({})",
+            self.state.hwdec.as_deref().unwrap_or("unknown"),
+            self.state.hwdec_interop.as_deref().unwrap_or("none")
+        ));
+        if let Some(path) = &self.state.path {
+            lines.push(format!("File: {}", redact_home(path)));
+        }
+        if let Some(error) = &self.state.error {
+            lines.push(format!("Error: {:?}: {}", error.kind, error.message));
+            if let Some(detail) = &error.detail {
+                lines.push(format!("Detail: {detail}"));
+            }
+        }
+        lines.join("\n")
+    }
+
     fn apply_commands(&mut self, ctx: &egui::Context) {
-        let Some(session) = &self.session else {
-            return;
-        };
         for command in self.queue.drain() {
+            if matches!(command, Command::CopyDetails) {
+                let text = self.diagnostics(ctx);
+                log::debug!("diagnostics copied ({} bytes)", text.len());
+                ctx.copy_text(text);
+                continue;
+            }
+            let Some(session) = &self.session else {
+                continue;
+            };
             match command {
                 Command::TogglePlay => {
                     session.with_player(|player| player.toggle_pause());
@@ -217,6 +295,7 @@ impl PakhshApp {
                         self.advanced = false;
                     }
                 }
+                Command::CopyDetails => {}
             }
         }
     }
@@ -380,4 +459,38 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(PakhshApp::new(cc)) as Box<dyn eframe::App>)),
     )
+}
+
+fn redact_home(path: &std::path::Path) -> String {
+    redact_with(path, std::env::var("HOME").ok().as_deref())
+}
+
+fn redact_with(path: &std::path::Path, home: Option<&str>) -> String {
+    let text = path.display().to_string();
+    match home {
+        Some(home) if !home.is_empty() && text.starts_with(home) => {
+            format!("~{}", &text[home.len()..])
+        }
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_redact_the_home_directory() {
+        assert_eq!(
+            redact_with(
+                std::path::Path::new("/home/ana/video/clip.mkv"),
+                Some("/home/ana")
+            ),
+            "~/video/clip.mkv"
+        );
+        assert_eq!(
+            redact_with(std::path::Path::new("/media/clip.mkv"), Some("/home/ana")),
+            "/media/clip.mkv"
+        );
+    }
 }

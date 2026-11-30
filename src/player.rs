@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use libmpv2::events::PropertyData;
 
-use crate::state::{Phase, PlaybackError, PlaybackState};
+use crate::state::{CeriumError, Phase, PlaybackState};
 
 pub type PlayerError = libmpv2::Error;
 
@@ -118,10 +118,10 @@ impl Player {
         self.mpv.get_property(&format!("options/{name}")).ok()
     }
 
-    pub fn load(&mut self, path: &Path, state: &mut PlaybackState) -> Result<(), PlaybackError> {
+    pub fn load(&mut self, path: &Path, state: &mut PlaybackState) -> Result<(), CeriumError> {
         let metadata = std::fs::metadata(path).map_err(open_error)?;
         if !metadata.is_file() {
-            return Err(PlaybackError::new(
+            return Err(CeriumError::new(
                 crate::state::ErrorKind::Unsupported,
                 "That path is not a file.",
             ));
@@ -129,7 +129,7 @@ impl Player {
         let name = path.to_string_lossy();
         self.mpv
             .command("loadfile", &[&name, "replace"])
-            .map_err(PlaybackError::engine)?;
+            .map_err(CeriumError::engine)?;
 
         state.phase = Phase::Loading;
         state.pending_path = Some(path.to_path_buf());
@@ -191,9 +191,9 @@ impl Player {
                 Err(error) => {
                     log::warn!("mpv event error: {error}");
                     let error = if state.phase == Phase::Loading {
-                        PlaybackError::unsupported()
+                        CeriumError::unsupported()
                     } else {
-                        PlaybackError::engine(error)
+                        CeriumError::engine(error)
                     };
                     state.fail(error);
                 }
@@ -280,7 +280,7 @@ impl Player {
             if let Some(started) = self.load_started {
                 if started.elapsed() >= LOAD_TIMEOUT {
                     self.load_started = None;
-                    let error = PlaybackError::load_timeout();
+                    let error = CeriumError::load_timeout();
                     log::warn!("{}", error.message);
                     state.fail(error);
                 }
@@ -370,22 +370,22 @@ impl Player {
     }
 }
 
-fn open_error(error: std::io::Error) -> PlaybackError {
+fn open_error(error: std::io::Error) -> CeriumError {
     match error.kind() {
-        std::io::ErrorKind::NotFound => PlaybackError::file_not_found(),
-        std::io::ErrorKind::PermissionDenied => PlaybackError::permission(),
-        _ => PlaybackError::new(
+        std::io::ErrorKind::NotFound => CeriumError::file_not_found(),
+        std::io::ErrorKind::PermissionDenied => CeriumError::permission(),
+        _ => CeriumError::new(
             crate::state::ErrorKind::Unsupported,
             "Cerium could not open this file.",
         ),
     }
 }
 
-fn end_file_error(phase: Phase) -> PlaybackError {
+fn end_file_error(phase: Phase) -> CeriumError {
     if phase == Phase::Loading {
-        PlaybackError::unsupported()
+        CeriumError::unsupported()
     } else {
-        PlaybackError::decode()
+        CeriumError::decode()
     }
 }
 

@@ -19,20 +19,29 @@ pub enum ErrorKind {
     Decode,
     LoadTimeout,
     Engine,
+    EngineInit,
+    RenderInit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaybackError {
+pub struct CeriumError {
     pub kind: ErrorKind,
     pub message: String,
+    pub detail: Option<String>,
 }
 
-impl PlaybackError {
+impl CeriumError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
+            detail: None,
         }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn file_not_found() -> Self {
@@ -62,10 +71,24 @@ impl PlaybackError {
     }
 
     pub fn engine(detail: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Engine, "Cerium could not start playback.")
+            .with_detail(detail.to_string())
+    }
+
+    pub fn engine_init(detail: impl fmt::Display) -> Self {
         Self::new(
-            ErrorKind::Engine,
-            format!("Cerium could not start playback. {detail}"),
+            ErrorKind::EngineInit,
+            "Cerium could not start its playback engine.",
         )
+        .with_detail(detail.to_string())
+    }
+
+    pub fn render_init(detail: impl fmt::Display) -> Self {
+        Self::new(
+            ErrorKind::RenderInit,
+            "Cerium could not create the video renderer.",
+        )
+        .with_detail(detail.to_string())
     }
 }
 
@@ -79,7 +102,7 @@ pub struct PlaybackState {
     pub duration: f64,
     pub volume: f64,
     pub muted: bool,
-    pub error: Option<PlaybackError>,
+    pub error: Option<CeriumError>,
     pub notice: Option<String>,
     pub audio_tracks: Vec<String>,
     pub subtitle_tracks: Vec<String>,
@@ -91,7 +114,7 @@ pub struct PlaybackState {
 }
 
 impl PlaybackState {
-    pub fn fail(&mut self, error: PlaybackError) {
+    pub fn fail(&mut self, error: CeriumError) {
         self.phase = Phase::Error;
         self.playing = false;
         self.pending_path = None;
@@ -100,7 +123,7 @@ impl PlaybackState {
 
     /// A failed open while something is still playing stays a notice; the
     /// picture and the engine state survive.
-    pub fn report_open_error(&mut self, error: PlaybackError) {
+    pub fn report_open_error(&mut self, error: CeriumError) {
         if matches!(self.phase, Phase::Ready | Phase::Ended) && self.path.is_some() {
             self.notice = Some(error.message);
         } else {
@@ -147,7 +170,7 @@ mod tests {
     #[test]
     fn error_gives_error_view() {
         let mut state = PlaybackState::default();
-        state.fail(PlaybackError::decode());
+        state.fail(CeriumError::decode());
         assert_eq!(view_for_state(&state), View::Error);
     }
 
@@ -157,6 +180,22 @@ mod tests {
         state.phase = Phase::Loading;
         state.pending_path = Some(PathBuf::from("clip.mkv"));
         assert_eq!(view_for_state(&state), View::Loading);
+    }
+
+    #[test]
+    fn engine_details_stay_out_of_the_primary_message() {
+        let error = CeriumError::engine_init("mpv: option not found");
+        assert_eq!(error.kind, ErrorKind::EngineInit);
+        assert_eq!(error.message, "Cerium could not start its playback engine.");
+        assert_eq!(error.detail.as_deref(), Some("mpv: option not found"));
+    }
+
+    #[test]
+    fn render_init_has_its_own_kind_and_detail() {
+        let error = CeriumError::render_init("no GL context");
+        assert_eq!(error.kind, ErrorKind::RenderInit);
+        assert_eq!(error.message, "Cerium could not create the video renderer.");
+        assert_eq!(error.detail.as_deref(), Some("no GL context"));
     }
 
     #[test]
@@ -178,7 +217,7 @@ mod tests {
         state.phase = Phase::Ready;
         state.path = Some(PathBuf::from("clip.mkv"));
         state.has_video = true;
-        state.report_open_error(PlaybackError::file_not_found());
+        state.report_open_error(CeriumError::file_not_found());
         assert_eq!(view_for_state(&state), View::Video);
         assert!(state.notice.is_some());
         assert!(state.error.is_none());
@@ -187,7 +226,7 @@ mod tests {
     #[test]
     fn open_error_without_playback_fails() {
         let mut state = PlaybackState::default();
-        state.report_open_error(PlaybackError::file_not_found());
+        state.report_open_error(CeriumError::file_not_found());
         assert_eq!(view_for_state(&state), View::Error);
     }
 }

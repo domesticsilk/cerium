@@ -15,9 +15,9 @@ pub fn handle_dropped_files(
     player: &mut Player,
     playlist: &mut Playlist,
     state: &mut PlaybackState,
-) -> Result<(), crate::state::PlaybackError> {
+) -> Result<(), crate::state::CeriumError> {
     let first = paths.first().cloned().ok_or_else(|| {
-        crate::state::PlaybackError::new(
+        crate::state::CeriumError::new(
             crate::state::ErrorKind::Unsupported,
             "No files were dropped.",
         )
