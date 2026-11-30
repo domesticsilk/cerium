@@ -51,6 +51,10 @@ impl Playlist {
             .map(PathBuf::as_path)
     }
 
+    pub fn index(&self) -> usize {
+        self.current.unwrap_or(0)
+    }
+
     pub fn advance(&mut self) -> Option<PathBuf> {
         let next = self.current.and_then(|c| c.checked_add(1))?;
         let path = self.files.get(next)?.clone();

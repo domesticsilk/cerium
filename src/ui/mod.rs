@@ -1,6 +1,7 @@
 pub mod controls;
 pub mod theme;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,9 @@ use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2
 
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
+use crate::session::RecentFile;
 use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
+use crate::time::clock;
 
 use controls::{fade, short};
 
@@ -28,6 +31,8 @@ pub struct UiCallbacks {
     pub on_close: Box<dyn FnMut()>,
     pub on_copy_details: Box<dyn FnMut()>,
     pub on_open_file: Box<dyn FnMut()>,
+    pub on_recent: Box<dyn FnMut(usize)>,
+    pub on_clear_history: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -311,6 +316,7 @@ pub fn root_ui(
     callbacks: &mut UiCallbacks,
     render: Option<&Arc<RenderSession>>,
     fullscreen: bool,
+    recents: &[RecentFile],
 ) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
@@ -409,7 +415,7 @@ pub fn root_ui(
     } else if view == View::Loading {
         loading_state(ui, area, state);
     } else if view == View::Empty {
-        empty_state(ui, area, callbacks);
+        empty_state(ui, area, callbacks, recents);
     } else {
         error_state(ui, area, state, callbacks);
     }
@@ -513,23 +519,24 @@ fn audio_art(ui: &Ui, area: Rect, title: &str) {
     );
 }
 
-fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks) {
+fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[RecentFile]) {
     let center = area.center();
+    let lift = if recents.is_empty() { 0.0 } else { 70.0 };
     let painter = ui.painter();
     film(
         painter,
-        egui::pos2(center.x, center.y - 74.0),
+        egui::pos2(center.x, center.y - 74.0 - lift),
         theme::tertiary(),
     );
     painter.text(
-        egui::pos2(center.x, center.y - 12.0),
+        egui::pos2(center.x, center.y - 12.0 - lift),
         Align2::CENTER_CENTER,
         "Drop a video to play",
         theme::semibold(16.0),
         theme::foreground(),
     );
     painter.text(
-        egui::pos2(center.x, center.y + 13.0),
+        egui::pos2(center.x, center.y + 13.0 - lift),
         Align2::CENTER_CENTER,
         "or pass a file path on the command line",
         theme::sans(12.5),
@@ -543,11 +550,55 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks) {
     .fill(theme::raised())
     .stroke(Stroke::new(1.0, theme::hairline()));
     let rect = Rect::from_center_size(
-        egui::pos2(center.x, center.y + 58.0),
+        egui::pos2(center.x, center.y + 58.0 - lift),
         Vec2::new(132.0, 34.0),
     );
     if ui.put(rect, button).clicked() {
         (callbacks.on_open_file)();
+    }
+
+    for (index, recent) in recents.iter().take(5).enumerate() {
+        let name = Path::new(&recent.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&recent.path);
+        let label = match recent.duration {
+            Some(duration) if duration > 0.0 => {
+                format!("{}   {}", short(name, 42), clock(duration))
+            }
+            _ => short(name, 48),
+        };
+        let rect = Rect::from_center_size(
+            egui::pos2(center.x, center.y + 100.0 - lift + index as f32 * 22.0),
+            Vec2::new(380.0, 20.0),
+        );
+        let row = egui::Button::new(
+            egui::RichText::new(label)
+                .font(theme::sans(12.0))
+                .color(theme::secondary()),
+        )
+        .frame(false);
+        if ui.put(rect, row).clicked() {
+            (callbacks.on_recent)(index);
+        }
+    }
+    if !recents.is_empty() {
+        let rect = Rect::from_center_size(
+            egui::pos2(
+                center.x,
+                center.y + 100.0 - lift + recents.len().min(5) as f32 * 22.0 + 8.0,
+            ),
+            Vec2::new(96.0, 18.0),
+        );
+        let clear = egui::Button::new(
+            egui::RichText::new("Clear history")
+                .font(theme::sans(11.0))
+                .color(theme::tertiary()),
+        )
+        .frame(false);
+        if ui.put(rect, clear).clicked() {
+            (callbacks.on_clear_history)();
+        }
     }
 }
 

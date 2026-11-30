@@ -20,6 +20,7 @@ pub struct Session {
     pub playlist: Vec<String>,
     pub playlist_index: usize,
     pub window: Option<WindowGeometry>,
+    pub last_dir: Option<String>,
 }
 
 impl Default for Session {
@@ -31,6 +32,7 @@ impl Default for Session {
             playlist: Vec::new(),
             playlist_index: 0,
             window: None,
+            last_dir: None,
         }
     }
 }
@@ -42,21 +44,19 @@ pub struct RecentFile {
     pub size: u64,
     /// Modification time in seconds since the Unix epoch, when available.
     pub modified: Option<u64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
 }
 
 impl RecentFile {
     pub fn from_path(path: &Path) -> io::Result<Self> {
         let canonical = std::fs::canonicalize(path)?;
         let metadata = std::fs::metadata(&canonical)?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs());
         Ok(Self {
             path: canonical.to_string_lossy().into_owned(),
             size: metadata.len(),
-            modified,
+            modified: modified_secs(&metadata),
+            duration: None,
         })
     }
 }
@@ -66,6 +66,16 @@ pub struct ResumeEntry {
     pub position: f64,
     pub size: u64,
     pub modified: Option<u64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+}
+
+fn modified_secs(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +107,83 @@ impl Session {
         session.schema_version = SESSION_SCHEMA_VERSION;
         let text = toml::to_string_pretty(&session).map_err(io::Error::other)?;
         write_atomic(path, text.as_bytes())
+    }
+
+    pub fn record_recent(
+        &mut self,
+        path: &Path,
+        duration: Option<f64>,
+        limit: usize,
+    ) -> io::Result<()> {
+        let mut recent = RecentFile::from_path(path)?;
+        recent.duration = duration;
+        self.recent.retain(|entry| entry.path != recent.path);
+        self.recent.insert(0, recent);
+        self.recent.truncate(limit);
+        Ok(())
+    }
+
+    /// Remember where playback stopped. Very short files, the start and the
+    /// last five seconds are not worth resuming, so they clear the entry.
+    pub fn update_resume(&mut self, path: &Path, position: f64, duration: f64, min_seconds: u32) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return;
+        };
+        let key = canonical.to_string_lossy().into_owned();
+        let Ok(metadata) = std::fs::metadata(&canonical) else {
+            self.resume.remove(&key);
+            return;
+        };
+        let long_enough = min_seconds == 0 || duration >= f64::from(min_seconds);
+        let worth_resuming =
+            duration > 0.0 && position > 0.0 && long_enough && position < duration - 5.0;
+        if !worth_resuming {
+            self.resume.remove(&key);
+            return;
+        }
+        self.resume.insert(
+            key,
+            ResumeEntry {
+                position,
+                size: metadata.len(),
+                modified: modified_secs(&metadata),
+                duration: Some(duration),
+            },
+        );
+    }
+
+    /// The saved position, only when the file still has the same size and
+    /// modification time.
+    pub fn resume_position(&self, path: &Path) -> Option<f64> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let entry = self.resume.get(canonical.to_string_lossy().as_ref())?;
+        let metadata = std::fs::metadata(&canonical).ok()?;
+        if entry.size != metadata.len() || entry.modified != modified_secs(&metadata) {
+            return None;
+        }
+        if entry
+            .duration
+            .is_some_and(|duration| entry.position >= duration - 5.0)
+        {
+            return None;
+        }
+        Some(entry.position)
+    }
+
+    pub fn set_last_dir(&mut self, path: &Path) {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        if dir.is_dir() {
+            self.last_dir = Some(dir.to_string_lossy().into_owned());
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.recent.clear();
+        self.resume.clear();
     }
 }
 
@@ -135,6 +222,7 @@ mod tests {
             path: "/media/clip.mkv".to_string(),
             size: 1234,
             modified: Some(99),
+            duration: Some(90.0),
         });
         session.resume.insert(
             "/media/clip.mkv".to_string(),
@@ -142,6 +230,7 @@ mod tests {
                 position: 64.5,
                 size: 1234,
                 modified: Some(99),
+                duration: Some(90.0),
             },
         );
         session.playlist = vec!["/media/clip.mkv".to_string()];
@@ -189,6 +278,127 @@ mod tests {
         );
         assert_eq!(recent.size, 10);
         assert!(recent.modified.is_some());
+    }
+
+    fn file(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn canonical(path: &Path) -> String {
+        std::fs::canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn recents_move_a_reopened_file_to_the_front_and_respect_the_limit() {
+        let dir = tempdir().unwrap();
+        let a = file(dir.path(), "a.mkv", b"a");
+        let b = file(dir.path(), "b.mkv", b"b");
+        let c = file(dir.path(), "c.mkv", b"c");
+        let mut session = Session::default();
+        session.record_recent(&a, Some(10.0), 2).unwrap();
+        session.record_recent(&b, Some(20.0), 2).unwrap();
+        session.record_recent(&a, Some(11.0), 2).unwrap();
+        assert_eq!(session.recent.len(), 2);
+        assert_eq!(session.recent[0].path, canonical(&a));
+        assert_eq!(session.recent[0].duration, Some(11.0));
+        assert_eq!(session.recent[1].path, canonical(&b));
+
+        session.record_recent(&c, None, 2).unwrap();
+        assert_eq!(session.recent.len(), 2);
+        assert_eq!(session.recent[0].path, canonical(&c));
+        assert_eq!(session.recent[0].duration, None);
+    }
+
+    #[test]
+    fn record_recent_ignores_a_missing_file() {
+        let dir = tempdir().unwrap();
+        let mut session = Session::default();
+        assert!(session
+            .record_recent(&dir.path().join("gone.mkv"), None, 5)
+            .is_err());
+        assert!(session.recent.is_empty());
+    }
+
+    #[test]
+    fn resume_is_stored_for_a_long_file_away_from_the_end() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.update_resume(&path, 20.0, 90.0, 60);
+        assert_eq!(session.resume_position(&path), Some(20.0));
+    }
+
+    #[test]
+    fn resume_is_refused_for_short_files_positions_at_the_end_and_the_start() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.update_resume(&path, 20.0, 30.0, 60);
+        assert_eq!(session.resume_position(&path), None);
+        session.update_resume(&path, 88.0, 90.0, 60);
+        assert_eq!(session.resume_position(&path), None);
+        session.update_resume(&path, 0.0, 90.0, 60);
+        assert_eq!(session.resume_position(&path), None);
+        session.update_resume(&path, 20.0, 90.0, 0);
+        assert_eq!(session.resume_position(&path), Some(20.0));
+    }
+
+    #[test]
+    fn resume_is_refused_when_the_file_changed() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.update_resume(&path, 20.0, 90.0, 60);
+        std::fs::write(&path, b"0123456789-changed").unwrap();
+        assert_eq!(session.resume_position(&path), None);
+    }
+
+    #[test]
+    fn clear_history_keeps_the_playlist_and_last_folder() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.record_recent(&path, Some(90.0), 5).unwrap();
+        session.update_resume(&path, 20.0, 90.0, 60);
+        session.playlist = vec![path.to_string_lossy().into_owned()];
+        session.set_last_dir(&path);
+        session.clear_history();
+        assert!(session.recent.is_empty());
+        assert!(session.resume.is_empty());
+        assert_eq!(session.playlist.len(), 1);
+        assert!(session.last_dir.is_some());
+    }
+
+    #[test]
+    fn last_dir_is_the_parent_of_the_opened_file() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"x");
+        let mut session = Session::default();
+        session.set_last_dir(&path);
+        assert_eq!(
+            session.last_dir.as_deref(),
+            Some(dir.path().to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn an_old_session_without_new_fields_still_loads() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[[recent]]\npath = \"/media/old.mkv\"\nsize = 4\n",
+        )
+        .unwrap();
+        let session = Session::load(&path);
+        assert_eq!(session.recent[0].path, "/media/old.mkv");
+        assert_eq!(session.recent[0].duration, None);
+        assert_eq!(session.last_dir, None);
     }
 
     #[test]

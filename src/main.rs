@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use pakhsh::input::{
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
 use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
+use pakhsh::session::{SaveDebounce, Session};
 use pakhsh::settings::{store, Settings};
 use pakhsh::state::{CeriumError, Phase, PlaybackState};
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
@@ -30,6 +31,8 @@ enum Command {
     Close,
     CopyDetails,
     OpenFile,
+    OpenRecent(usize),
+    ClearHistory,
 }
 
 #[derive(Clone, Default)]
@@ -59,6 +62,14 @@ struct PakhshApp {
     display: DisplayKind,
     settings: Settings,
     settings_warnings: Vec<String>,
+    session_store: Session,
+    resume_at: Option<f64>,
+    session_debounce: SaveDebounce,
+    settings_debounce: SaveDebounce,
+    last_resume_update: Instant,
+    last_resume_save: Instant,
+    last_recent: Option<(PathBuf, Option<f64>)>,
+    last_playing: bool,
     started: Instant,
     frames: u64,
     last_stats: Instant,
@@ -86,6 +97,15 @@ impl PakhshApp {
         }
         let settings_warnings = loaded.warnings;
         let settings = loaded.settings;
+        let session_store = Session::load(&store::session_path());
+        let resume_at = if allow_resume && settings.playback.resume {
+            playlist
+                .current()
+                .and_then(|path| session_store.resume_position(path))
+        } else {
+            None
+        };
+        let now = Instant::now();
         let mut startup_error: Option<CeriumError> = None;
         let has_gl = cc.gl.is_some();
         let gl_info = cc
@@ -229,6 +249,14 @@ impl PakhshApp {
                 let q = queue.clone();
                 move || q.push(Command::OpenFile)
             }),
+            on_recent: Box::new({
+                let q = queue.clone();
+                move |index| q.push(Command::OpenRecent(index))
+            }),
+            on_clear_history: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::ClearHistory)
+            }),
         };
 
         Self {
@@ -245,12 +273,136 @@ impl PakhshApp {
             display,
             settings,
             settings_warnings,
+            session_store,
+            resume_at,
+            session_debounce: SaveDebounce::default(),
+            settings_debounce: SaveDebounce::default(),
+            last_resume_update: now,
+            last_resume_save: now,
+            last_recent: None,
+            last_playing: false,
             started,
             frames: 0,
             last_stats: started,
             last_stats_frames: 0,
             logged_playback: false,
             allow_resume,
+        }
+    }
+
+    fn resume_target(&self, path: &Path) -> Option<f64> {
+        if self.allow_resume && self.settings.playback.resume {
+            self.session_store.resume_position(path)
+        } else {
+            None
+        }
+    }
+
+    fn open_files(&mut self, paths: Vec<PathBuf>) {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        self.session_store.set_last_dir(&first);
+        self.resume_at = self.resume_target(&first);
+        let Some(session) = &self.session else {
+            return;
+        };
+        let result = session.with_player(|player| {
+            handle_open_files(paths, player, &mut self.playlist, &mut self.state)
+        });
+        if let Some(Err(error)) = result {
+            self.state.report_open_error(error);
+        }
+        self.sync_playlist();
+    }
+
+    fn sync_playlist(&mut self) {
+        self.session_store.playlist = self
+            .playlist
+            .entries()
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.session_store.playlist_index = self.playlist.index();
+        self.session_debounce.mark(Instant::now());
+    }
+
+    fn track_session(&mut self) {
+        if !matches!(self.state.phase, Phase::Ready | Phase::Ended) {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(target) = self.resume_at.take() {
+            let seekable = self.state.duration <= 0.0 || target < self.state.duration - 1.0;
+            if seekable {
+                log::info!("resuming at {target:.1} s");
+                if let Some(session) = &self.session {
+                    session.with_player(|player| player.seek_to(target));
+                }
+            }
+            // The first poll still reports position 0, and saving that would
+            // erase the resume point; wait out the update interval.
+            self.last_resume_update = now;
+            return;
+        }
+        let Some(path) = self.state.path.clone() else {
+            return;
+        };
+        if self.last_playing != self.state.playing {
+            self.last_playing = self.state.playing;
+            self.session_store.update_resume(
+                &path,
+                self.state.position,
+                self.state.duration,
+                self.settings.playback.resume_min_seconds,
+            );
+            self.session_debounce.mark(now);
+        }
+        let duration = (self.state.duration > 0.0).then_some(self.state.duration);
+        let recent_changed = match &self.last_recent {
+            Some((last_path, last_duration)) => last_path != &path || *last_duration != duration,
+            None => true,
+        };
+        if recent_changed {
+            if let Err(error) = self.session_store.record_recent(
+                &path,
+                duration,
+                self.settings.history.recent_limit,
+            ) {
+                log::debug!("could not record recent {}: {error}", path.display());
+            } else {
+                self.last_recent = Some((path.clone(), duration));
+                self.session_debounce.mark(now);
+            }
+        }
+        if now.duration_since(self.last_resume_update) >= Duration::from_secs(2) {
+            self.last_resume_update = now;
+            self.session_store.update_resume(
+                &path,
+                self.state.position,
+                self.state.duration,
+                self.settings.playback.resume_min_seconds,
+            );
+            if now.duration_since(self.last_resume_save) >= Duration::from_secs(10) {
+                self.last_resume_save = now;
+                self.session_debounce.mark(now);
+            }
+        }
+    }
+
+    fn flush_saves(&mut self) {
+        let now = Instant::now();
+        if self.session_debounce.ready(now) {
+            if let Err(error) = self.session_store.save(&store::session_path()) {
+                log::warn!("could not save session: {error}");
+            }
+            self.session_debounce.clear();
+        }
+        if self.settings_debounce.ready(now) {
+            if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
+                log::warn!("could not save settings: {error}");
+            }
+            self.settings_debounce.clear();
         }
     }
 
@@ -368,6 +520,37 @@ impl PakhshApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     continue;
                 }
+                Command::OpenFile => {
+                    let dir = self.session_store.last_dir.clone();
+                    if let Some(files) = pick_media_files(dir.as_deref()) {
+                        self.open_files(files);
+                    }
+                    continue;
+                }
+                Command::OpenRecent(index) => {
+                    let index = *index;
+                    let Some(recent) = self.session_store.recent.get(index).cloned() else {
+                        continue;
+                    };
+                    let path = PathBuf::from(&recent.path);
+                    if path.is_file() {
+                        self.open_files(vec![path]);
+                    } else {
+                        let name = Path::new(&recent.path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("That file");
+                        self.session_store.recent.remove(index);
+                        self.state.notice = Some(format!("{name} is no longer there."));
+                        self.session_debounce.mark(Instant::now());
+                    }
+                    continue;
+                }
+                Command::ClearHistory => {
+                    self.session_store.clear_history();
+                    self.session_debounce.mark(Instant::now());
+                    continue;
+                }
                 _ => {}
             }
             let Some(session) = &self.session else {
@@ -385,6 +568,7 @@ impl PakhshApp {
                 }
                 Command::Remove(index) => {
                     self.playlist.remove(index);
+                    self.sync_playlist();
                 }
                 Command::Mute => {
                     session.with_player(|player| player.toggle_mute());
@@ -395,25 +579,17 @@ impl PakhshApp {
                 Command::Track(kind, id) => {
                     session.with_player(|player| player.set_track(&kind, id));
                 }
-                Command::OpenFile => {
-                    if let Some(files) = pick_media_files() {
-                        let result = session.with_player(|player| {
-                            handle_open_files(files, player, &mut self.playlist, &mut self.state)
-                        });
-                        if let Some(Err(error)) = result {
-                            self.state.report_open_error(error);
-                        }
-                    }
-                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
+                        self.resume_at = self.resume_target(&path);
                         let result =
                             session.with_player(|player| player.load(&path, &mut self.state));
                         if let Some(Err(error)) = result {
                             self.state.report_open_error(error);
                         }
                         self.advanced = false;
+                        self.sync_playlist();
                     }
                 }
                 _ => {}
@@ -433,10 +609,12 @@ impl PakhshApp {
             return;
         };
         if let Some(next) = self.playlist.advance() {
+            self.resume_at = self.resume_target(&next);
             let result = session.with_player(|player| player.load(&next, &mut self.state));
             if let Some(Err(error)) = result {
                 self.state.report_open_error(error);
             }
+            self.sync_playlist();
         }
     }
 }
@@ -529,6 +707,7 @@ impl eframe::App for PakhshApp {
                 .collect()
         });
         if !dropped.is_empty() {
+            let mut opened = false;
             if let Some(session) = &self.session {
                 let result = session.with_player(|player| {
                     handle_dropped_files(dropped, player, &mut self.playlist, &mut self.state)
@@ -536,6 +715,10 @@ impl eframe::App for PakhshApp {
                 if let Some(Err(error)) = result {
                     self.state.report_open_error(error);
                 }
+                opened = true;
+            }
+            if opened {
+                self.sync_playlist();
             }
         }
 
@@ -545,8 +728,10 @@ impl eframe::App for PakhshApp {
                 player.sync_state(&mut self.state);
             });
         }
+        self.track_session();
         self.auto_advance();
         self.apply_commands(&ctx);
+        self.flush_saves();
         if self.state.phase == Phase::Loading {
             // The load timeout is checked in sync_state; keep ticking even when
             // mpv is stuck probing and sends no wakeup.
@@ -576,10 +761,17 @@ impl eframe::App for PakhshApp {
             &mut self.callbacks,
             self.session.as_ref(),
             self.fullscreen,
+            &self.session_store.recent,
         );
     }
 
     fn on_exit(&mut self, gl: Option<&egui_glow::glow::Context>) {
+        if let Err(error) = self.session_store.save(&store::session_path()) {
+            log::warn!("could not save session: {error}");
+        }
+        if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
+            log::warn!("could not save settings: {error}");
+        }
         if let Some(session) = self.session.take() {
             session.shutdown(gl);
         }
@@ -627,10 +819,12 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "wav", "m4a", "aac",
 ];
 
-fn pick_media_files() -> Option<Vec<PathBuf>> {
-    rfd::FileDialog::new()
-        .add_filter("Media", MEDIA_EXTENSIONS)
-        .pick_files()
+fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {
+    let mut dialog = rfd::FileDialog::new().add_filter("Media", MEDIA_EXTENSIONS);
+    if let Some(dir) = dir {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_files()
 }
 
 fn redact_home(path: &std::path::Path) -> String {

@@ -33,6 +33,7 @@ impl Default for Settings {
 #[serde(default)]
 pub struct PlaybackSettings {
     pub resume: bool,
+    pub resume_min_seconds: u32,
     pub autoplay_next: bool,
     pub keep_open: bool,
 }
@@ -41,6 +42,7 @@ impl Default for PlaybackSettings {
     fn default() -> Self {
         Self {
             resume: true,
+            resume_min_seconds: 60,
             autoplay_next: true,
             keep_open: true,
         }
@@ -191,6 +193,15 @@ impl Settings {
         }
         self.subtitles.position = position;
 
+        let resume_min_seconds = self.playback.resume_min_seconds.min(3_600);
+        if resume_min_seconds != self.playback.resume_min_seconds {
+            warnings.push(format!(
+                "playback.resume_min_seconds {} clamped to {resume_min_seconds}",
+                self.playback.resume_min_seconds
+            ));
+        }
+        self.playback.resume_min_seconds = resume_min_seconds;
+
         let recent_limit = self.history.recent_limit.min(50);
         if recent_limit != self.history.recent_limit {
             warnings.push(format!(
@@ -220,7 +231,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
     for (key, child) in table {
         let known: &[&str] = match key.as_str() {
             "schema_version" => continue,
-            "playback" => &["resume", "autoplay_next", "keep_open"],
+            "playback" => &["resume", "resume_min_seconds", "autoplay_next", "keep_open"],
             "video" => &["hwdec"],
             "audio" => &["volume", "mute"],
             "subtitles" => &["auto", "scale", "position"],
@@ -266,6 +277,17 @@ mod tests {
     fn hwdec_off_speaks_mpv() {
         // mpv rejects "off"; "no" is its disabled value.
         assert_eq!(Hwdec::Off.as_str(), "no");
+    }
+
+    #[test]
+    fn resume_minimum_is_clamped_and_defaults_to_a_minute() {
+        let settings = Settings::default();
+        assert_eq!(settings.playback.resume_min_seconds, 60);
+        let mut settings = Settings::default();
+        settings.playback.resume_min_seconds = 9_000;
+        let warnings = settings.clamp();
+        assert_eq!(settings.playback.resume_min_seconds, 3_600);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
