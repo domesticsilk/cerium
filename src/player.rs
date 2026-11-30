@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
-use crate::state::{CeriumError, Chapter, LoopMode, Phase, PlaybackState};
+use crate::state::{CeriumError, Chapter, LoopMode, Phase, PlaybackState, TrackInfo};
 
 pub type PlayerError = libmpv2::Error;
 
@@ -16,11 +16,15 @@ struct RawTrack {
     albumart: bool,
     id: i64,
     title: String,
+    lang: String,
+    codec: String,
+    channels: i64,
+    external: bool,
 }
 
 struct TrackReport {
-    audio: Vec<String>,
-    subtitles: Vec<String>,
+    audio: Vec<TrackInfo>,
+    subtitles: Vec<TrackInfo>,
     has_video: bool,
 }
 
@@ -485,6 +489,22 @@ impl Player {
                         .mpv
                         .get_property(&format!("{prefix}/title"))
                         .unwrap_or_default(),
+                    lang: self
+                        .mpv
+                        .get_property(&format!("{prefix}/lang"))
+                        .unwrap_or_default(),
+                    codec: self
+                        .mpv
+                        .get_property(&format!("{prefix}/codec"))
+                        .unwrap_or_default(),
+                    channels: self
+                        .mpv
+                        .get_property(&format!("{prefix}/demux-channel-count"))
+                        .unwrap_or(0),
+                    external: self
+                        .mpv
+                        .get_property(&format!("{prefix}/external"))
+                        .unwrap_or(false),
                 }
             })
             .collect();
@@ -492,14 +512,17 @@ impl Player {
         let mut audio = Vec::new();
         let mut subtitles = Vec::new();
         for track in raw {
-            let label = if track.title.is_empty() {
-                track.id.to_string()
-            } else {
-                format!("{}: {}", track.id, track.title)
+            let info = TrackInfo {
+                id: track.id,
+                title: track.title,
+                lang: track.lang,
+                codec: track.codec,
+                channels: track.channels,
+                external: track.external,
             };
             match track.kind.as_str() {
-                "audio" => audio.push(label),
-                "sub" => subtitles.push(label),
+                "audio" => audio.push(info),
+                "sub" => subtitles.push(info),
                 _ => {}
             }
         }
@@ -512,12 +535,18 @@ impl Player {
 
     pub fn set_track(&mut self, kind: &str, id: i64) {
         let property = if kind == "sub" { "sid" } else { "aid" };
-        let value = if kind == "sub" && id == 0 {
+        let value = if id == 0 {
             "no".to_string()
         } else {
             id.to_string()
         };
         let _ = self.mpv.set_property(property, value);
+    }
+
+    /// Language preferences apply to the next file mpv loads.
+    pub fn set_languages(&mut self, audio: &str, subtitles: &str) {
+        let _ = self.mpv.set_property("alang", audio);
+        let _ = self.mpv.set_property("slang", subtitles);
     }
 }
 
@@ -742,8 +771,22 @@ mod tests {
             position: 42.0,
             duration: 100.0,
             playing: true,
-            audio_tracks: vec!["audio".to_string()],
-            subtitle_tracks: vec!["subs".to_string()],
+            audio_tracks: vec![TrackInfo {
+                id: 1,
+                title: "audio".into(),
+                lang: String::new(),
+                codec: String::new(),
+                channels: 0,
+                external: false,
+            }],
+            subtitle_tracks: vec![TrackInfo {
+                id: 1,
+                title: "subs".into(),
+                lang: String::new(),
+                codec: String::new(),
+                channels: 0,
+                external: false,
+            }],
             has_video: true,
             ..Default::default()
         };
@@ -772,6 +815,10 @@ mod tests {
             albumart,
             id: 1,
             title: String::new(),
+            lang: String::new(),
+            codec: String::new(),
+            channels: 0,
+            external: false,
         }
     }
 

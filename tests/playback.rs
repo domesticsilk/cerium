@@ -91,6 +91,15 @@ fn set_track_selects_audio_track() {
 }
 
 #[test]
+fn set_track_zero_disables_audio_and_subtitles() {
+    let mut player = Player::new().unwrap();
+    player.set_track("audio", 0);
+    assert!(!player.handle().get_property::<bool>("aid").unwrap_or(true));
+    player.set_track("sub", 0);
+    assert!(!player.handle().get_property::<bool>("sid").unwrap_or(true));
+}
+
+#[test]
 fn load_reports_error_without_panic() {
     let mut player = Player::new().unwrap();
     let mut state = PlaybackState::default();

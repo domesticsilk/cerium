@@ -111,6 +111,55 @@ impl Chapter {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackInfo {
+    pub id: i64,
+    pub title: String,
+    pub lang: String,
+    pub codec: String,
+    pub channels: i64,
+    pub external: bool,
+}
+
+impl TrackInfo {
+    /// Everything the menu shows comes from mpv's track metadata.
+    pub fn label(&self) -> String {
+        let mut parts = vec![if self.title.trim().is_empty() {
+            format!("Track {}", self.id)
+        } else {
+            self.title.trim().to_string()
+        }];
+        if !self.lang.trim().is_empty() {
+            parts.push(self.lang.trim().to_string());
+        }
+        let mut format = self.codec.trim().to_uppercase();
+        if let Some(layout) = channel_layout(self.channels) {
+            if !format.is_empty() {
+                format.push(' ');
+            }
+            format.push_str(&layout);
+        }
+        if !format.is_empty() {
+            parts.push(format);
+        }
+        if self.external {
+            parts.push("external".to_string());
+        }
+        parts.join(" · ")
+    }
+}
+
+fn channel_layout(channels: i64) -> Option<String> {
+    match channels {
+        1 => Some("mono".to_string()),
+        2 => Some("stereo".to_string()),
+        6 => Some("5.1".to_string()),
+        8 => Some("7.1".to_string()),
+        count if count > 0 => Some(format!("{count} ch")),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
@@ -128,8 +177,8 @@ pub struct PlaybackState {
     pub muted: bool,
     pub error: Option<CeriumError>,
     pub notice: Option<String>,
-    pub audio_tracks: Vec<String>,
-    pub subtitle_tracks: Vec<String>,
+    pub audio_tracks: Vec<TrackInfo>,
+    pub subtitle_tracks: Vec<TrackInfo>,
     pub has_video: bool,
     pub audio_id: Option<i64>,
     pub subtitle_id: Option<i64>,
@@ -258,6 +307,39 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_labels_use_metadata_without_guessing() {
+        let audio = TrackInfo {
+            id: 2,
+            title: String::new(),
+            lang: "eng".into(),
+            codec: "aac".into(),
+            channels: 6,
+            external: false,
+        };
+        assert_eq!(audio.label(), "Track 2 · eng · AAC 5.1");
+
+        let subtitle = TrackInfo {
+            id: 1,
+            title: "English".into(),
+            lang: "eng".into(),
+            codec: "subrip".into(),
+            channels: 0,
+            external: true,
+        };
+        assert_eq!(subtitle.label(), "English · eng · SUBRIP · external");
+
+        let mono = TrackInfo {
+            id: 3,
+            title: "Commentary".into(),
+            lang: String::new(),
+            codec: "opus".into(),
+            channels: 1,
+            external: false,
+        };
+        assert_eq!(mono.label(), "Commentary · OPUS mono");
+    }
 
     #[test]
     fn chapter_at_maps_seconds_to_the_current_chapter() {

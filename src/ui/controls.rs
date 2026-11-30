@@ -213,22 +213,24 @@ pub fn bottom_bar(
         edge -= 14.0;
     }
 
-    if has_tracks(state) {
-        let tracks = slot(ui, "tracks", egui::pos2(edge - 16.0, row_y));
-        edge -= 32.0;
-        draw_slot(ui, &tracks, opacity);
-        draw_more(
-            &painter,
-            tracks.rect.center(),
-            fade(theme::foreground(), opacity),
-        );
-        if tracks.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        track_popup(ui, &tracks, state, callbacks);
-        tracks.on_hover_text("Audio and subtitles");
-        edge -= 14.0;
+    let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
+    let speed = ui.interact(speed_rect, ui.scope_id().with("speed"), Sense::click());
+    if speed.hovered() {
+        ui.painter()
+            .rect_filled(speed.rect, 7.0, fade(theme::raised(), opacity));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    ui.painter().text(
+        speed.rect.center(),
+        Align2::CENTER_CENTER,
+        format_speed(state.speed),
+        theme::mono(11.5),
+        fade(theme::foreground(), opacity),
+    );
+    speed_popup(ui, &speed, state, callbacks);
+    speed.on_hover_text("Playback speed");
+    edge -= 40.0;
+    edge -= 14.0;
 
     let loop_slot = slot(ui, "loop", egui::pos2(edge - 16.0, row_y));
     edge -= 32.0;
@@ -259,23 +261,43 @@ pub fn bottom_bar(
     });
     edge -= 14.0;
 
-    let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
-    let speed = ui.interact(speed_rect, ui.scope_id().with("speed"), Sense::click());
-    if speed.hovered() {
-        ui.painter()
-            .rect_filled(speed.rect, 7.0, fade(theme::raised(), opacity));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    if !state.audio_tracks.is_empty() {
+        let audio = slot(ui, "audio-track", egui::pos2(edge - 16.0, row_y));
+        edge -= 32.0;
+        draw_slot(ui, &audio, opacity);
+        draw_waveform(
+            &painter,
+            audio.rect.center(),
+            fade(theme::foreground(), opacity),
+        );
+        if audio.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        audio_popup(ui, &audio, state, callbacks);
+        audio.on_hover_text("Audio track");
+        edge -= 14.0;
     }
-    ui.painter().text(
-        speed.rect.center(),
-        Align2::CENTER_CENTER,
-        format_speed(state.speed),
-        theme::mono(11.5),
-        fade(theme::foreground(), opacity),
-    );
-    speed_popup(ui, &speed, state, callbacks);
-    speed.on_hover_text("Playback speed");
-    edge -= 40.0;
+
+    if !state.subtitle_tracks.is_empty() {
+        let subtitles = slot(ui, "subtitles", egui::pos2(edge - 16.0, row_y));
+        edge -= 32.0;
+        draw_slot(ui, &subtitles, opacity);
+        let color = fade(theme::foreground(), opacity);
+        draw_cc(&painter, subtitles.rect.center(), color);
+        if state.subtitle_id.is_some() {
+            painter.circle_filled(
+                subtitles.rect.center() + Vec2::new(7.0, 7.0),
+                2.0,
+                fade(theme::accent(), opacity),
+            );
+        }
+        if subtitles.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        subtitle_popup(ui, &subtitles, state, callbacks);
+        subtitles.on_hover_text("Subtitles");
+        edge -= 14.0;
+    }
 
     volume(ui, edge, row_y, state, opacity, callbacks);
 }
@@ -298,7 +320,7 @@ fn speed_popup(
     callbacks: &mut UiCallbacks,
 ) {
     egui::Popup::menu(response).show(|ui| {
-        ui.set_min_width(120.0);
+        ui.set_width(140.0);
         for speed in SPEED_STEPS {
             if menu_row(
                 ui,
@@ -324,7 +346,7 @@ fn loop_popup(
     callbacks: &mut UiCallbacks,
 ) {
     egui::Popup::menu(response).show(|ui| {
-        ui.set_min_width(150.0);
+        ui.set_width(180.0);
         for (mode, label) in [
             (LoopMode::Off, "Off"),
             (LoopMode::File, "Loop file"),
@@ -531,8 +553,48 @@ fn volume(
     }
 }
 
-fn has_tracks(state: &PlaybackState) -> bool {
-    state.audio_tracks.len() > 1 || !state.subtitle_tracks.is_empty()
+fn audio_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.set_width(260.0);
+        section(ui, "Audio");
+        if menu_row(ui, "No audio", state.audio_id.is_none()) {
+            (callbacks.on_track)("audio", 0);
+            ui.close();
+        }
+        for track in &state.audio_tracks {
+            if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
+                (callbacks.on_track)("audio", track.id);
+                ui.close();
+            }
+        }
+    });
+}
+
+fn subtitle_popup(
+    _ui: &mut Ui,
+    response: &Response,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::menu(response).show(|ui| {
+        ui.set_width(260.0);
+        section(ui, "Subtitles");
+        if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
+            (callbacks.on_track)("sub", 0);
+            ui.close();
+        }
+        for track in &state.subtitle_tracks {
+            if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
+                (callbacks.on_track)("sub", track.id);
+                ui.close();
+            }
+        }
+    });
 }
 
 fn slot(ui: &mut Ui, id: &str, center: Pos2) -> Response {
@@ -551,44 +613,6 @@ fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
             fade(Color32::from_white_alpha(24), opacity),
         );
     }
-}
-
-fn track_popup(
-    _ui: &mut Ui,
-    response: &Response,
-    state: &PlaybackState,
-    callbacks: &mut UiCallbacks,
-) {
-    egui::Popup::menu(response).show(|ui| {
-        ui.set_min_width(220.0);
-        if state.audio_tracks.len() > 1 {
-            section(ui, "Audio");
-            for entry in &state.audio_tracks {
-                let (id, name) = split_track(entry);
-                if menu_row(ui, name, state.audio_id == Some(id)) {
-                    (callbacks.on_track)("audio", id);
-                    ui.close();
-                }
-            }
-        }
-        if !state.subtitle_tracks.is_empty() {
-            if state.audio_tracks.len() > 1 {
-                ui.add_space(6.0);
-            }
-            section(ui, "Subtitles");
-            if menu_row(ui, "Off", state.subtitle_id.is_none()) {
-                (callbacks.on_track)("sub", 0);
-                ui.close();
-            }
-            for entry in &state.subtitle_tracks {
-                let (id, name) = split_track(entry);
-                if menu_row(ui, name, state.subtitle_id == Some(id)) {
-                    (callbacks.on_track)("sub", id);
-                    ui.close();
-                }
-            }
-        }
-    });
 }
 
 fn playlist_popup(
@@ -678,7 +702,7 @@ fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     ui.painter().text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
-        short(label, 28),
+        short(label, 38),
         theme::sans(12.0),
         if selected {
             theme::foreground()
@@ -687,11 +711,6 @@ fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
         },
     );
     response.clicked()
-}
-
-fn split_track(entry: &str) -> (i64, &str) {
-    let (id, name) = entry.split_once(':').unwrap_or(("0", entry));
-    (id.trim().parse().unwrap_or(0), name.trim())
 }
 
 pub fn short(text: &str, max: usize) -> String {
@@ -796,6 +815,24 @@ fn draw_speaker(painter: &Painter, center: Pos2, muted: bool, color: Color32) {
     }
 }
 
+fn draw_waveform(painter: &Painter, center: Pos2, color: Color32) {
+    for (offset, height) in [
+        (-6.0, 6.0),
+        (-3.0, 12.0),
+        (0.0, 8.0),
+        (3.0, 14.0),
+        (6.0, 6.0),
+    ] {
+        painter.line_segment(
+            [
+                center + Vec2::new(offset, -height / 2.0),
+                center + Vec2::new(offset, height / 2.0),
+            ],
+            Stroke::new(1.5, color),
+        );
+    }
+}
+
 fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5, color);
     let p = 7.0;
@@ -826,10 +863,8 @@ fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: C
     }
 }
 
-fn draw_more(painter: &Painter, center: Pos2, color: Color32) {
-    for offset in [-5.0, 0.0, 5.0] {
-        painter.circle_filled(center + Vec2::new(offset, 0.0), 1.5, color);
-    }
+fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {
+    painter.text(center, Align2::CENTER_CENTER, "CC", theme::mono(9.5), color);
 }
 
 fn draw_list(painter: &Painter, center: Pos2, color: Color32) {

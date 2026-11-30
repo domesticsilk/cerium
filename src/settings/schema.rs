@@ -39,6 +39,8 @@ pub struct PlaybackSettings {
     pub autoplay_next: bool,
     pub keep_open: bool,
     pub chapter_skip: bool,
+    pub audio_language: String,
+    pub subtitle_language: String,
     pub seek_step_seconds: u32,
     pub seek_step_fine_seconds: u32,
     pub volume_step: u32,
@@ -52,6 +54,8 @@ impl Default for PlaybackSettings {
             autoplay_next: true,
             keep_open: true,
             chapter_skip: true,
+            audio_language: String::new(),
+            subtitle_language: String::new(),
             seek_step_seconds: 5,
             seek_step_fine_seconds: 1,
             volume_step: 5,
@@ -272,6 +276,17 @@ impl Settings {
         }
         self.playback.resume_min_seconds = resume_min_seconds;
 
+        for (name, value) in [
+            ("audio_language", &mut self.playback.audio_language),
+            ("subtitle_language", &mut self.playback.subtitle_language),
+        ] {
+            let normalized = normalize_language_list(value);
+            if normalized != *value {
+                warnings.push(format!("playback.{name} normalized to {normalized:?}"));
+                *value = normalized;
+            }
+        }
+
         let seek_step = self.playback.seek_step_seconds.clamp(1, 60);
         if seek_step != self.playback.seek_step_seconds {
             warnings.push(format!(
@@ -319,6 +334,17 @@ fn clamp_float(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
     }
 }
 
+/// `alang`/`slang` want a comma list without blanks; cap it at the documented 64 chars.
+fn normalize_language_list(value: &str) -> String {
+    let joined = value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    joined.chars().take(64).collect()
+}
+
 /// Keys that are not part of the schema, as `section.name`, sorted.
 pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
     let Some(table) = value.as_table() else {
@@ -334,6 +360,8 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "autoplay_next",
                 "keep_open",
                 "chapter_skip",
+                "audio_language",
+                "subtitle_language",
                 "seek_step_seconds",
                 "seek_step_fine_seconds",
                 "volume_step",
@@ -455,6 +483,22 @@ mod tests {
         let text = toml::to_string_pretty(&settings).unwrap();
         let loaded: Settings = toml::from_str(&text).unwrap();
         assert_eq!(loaded.playback, settings.playback);
+    }
+
+    #[test]
+    fn language_lists_are_trimmed_and_bounded() {
+        let mut settings = Settings::default();
+        settings.playback.audio_language = " eng, en ,, ".into();
+        settings.playback.subtitle_language = "x".repeat(70);
+        let warnings = settings.clamp();
+        assert_eq!(settings.playback.audio_language, "eng,en");
+        assert_eq!(settings.playback.subtitle_language.chars().count(), 64);
+        assert_eq!(warnings.len(), 2);
+
+        let mut settings = Settings::default();
+        settings.playback.audio_language = "eng,en".into();
+        settings.playback.subtitle_language = "eng".into();
+        assert!(settings.clamp().is_empty());
     }
 
     #[test]

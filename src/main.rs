@@ -177,6 +177,10 @@ impl PakhshApp {
                     let _ = player
                         .handle_mut()
                         .set_property("sub-auto", settings.subtitles.auto.as_str());
+                    player.set_languages(
+                        &settings.playback.audio_language,
+                        &settings.playback.subtitle_language,
+                    );
                     let _ = player
                         .handle_mut()
                         .set_property("sub-scale", settings.subtitles.scale);
