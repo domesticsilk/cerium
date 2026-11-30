@@ -1,0 +1,327 @@
+# Cerium — settings schema
+
+**Status:** proposed, for approval.
+**Principle:** a setting exists only if it is typed, validated, persisted, applied through a known
+path, documented, and has a defined behaviour when the engine or platform cannot honour it.
+
+Three levels:
+
+- **Standard** — what a person changes without reading documentation. Short, stable, no engine
+  jargon.
+- **Expert** — playback, audio, subtitles and window behaviour for users who know what they want.
+- **Advanced** — curated engine and diagnostic controls. Not a raw mpv option editor. Every row
+  still has a type, a range and a validation path.
+
+Advanced is deliberately not “every mpv option”. A curated list plus a read-only effective-value
+inspector is more honest and less dangerous than a text box that can set `vo=null`.
+
+## 1. Storage
+
+| Item | Decision |
+| --- | --- |
+| Preferences | `$XDG_CONFIG_HOME/cerium/settings.toml` (default `~/.config/cerium/settings.toml`) |
+| Session state | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, playlist, window) |
+| Cache | `$XDG_CACHE_HOME/cerium/` (empty in 1.0; reserved) |
+| Screenshots | `$XDG_PICTURES_DIR/Cerium/` when screenshots arrive (P2) |
+| Format | TOML, `schema_version = 1`, typed tables, no free-form values |
+| Permissions | `0600` file, `0700` directory |
+| Writes | Debounced 300 ms, atomic: temp file in the same directory, fsync, rename; previous file kept as `.bak` |
+| Load failure | Defaults + a visible warning + the bad file preserved; never a crash |
+| Unknown keys | Ignored with a warning in diagnostics; dropped on the next save |
+| Out of range | Clamped to the nearest valid value with a warning; the effective value is shown |
+| Invalid enum | Default for that key, not the whole file |
+| Size limit | 1 MiB; larger files are rejected as corrupt |
+
+The settings file contains preferences only. Playback position, recent files and the playlist are
+state and live in `session.toml`. Losing state is annoying; losing settings is not acceptable, so
+they have different write paths and different corruption handling.
+
+### Example
+
+```toml
+schema_version = 1
+
+[playback]
+resume = true
+resume_min_seconds = 60
+autoplay_next = true
+seek_step_seconds = 5
+seek_step_fine_seconds = 1
+
+[video]
+hwdec = "auto-safe"
+deinterlace = "auto"
+
+[audio]
+device = "auto"
+volume_limit = 100
+replaygain = "no"
+
+[subtitles]
+auto = "exact"
+scale = 1.0
+position = 95
+background_opacity = 70
+
+[interface]
+scale = 1.0
+reduced_motion = false
+chrome_timeout_ms = 2200
+
+[advanced]
+log_level = "warn"
+decoder_threads = 0
+
+[shortcuts]
+play_pause = ["Space"]
+fullscreen = ["F"]
+```
+
+## 2. Type system
+
+Every entry in the registry has:
+
+| Field | Meaning |
+| --- | --- |
+| `key` | Stable identifier, `section.name`; never renamed without a migration |
+| `type` | `bool`, `int {min,max,step}`, `float {min,max,step,unit}`, `enum [values]`, `string {max}`, `path`, `keymap`, `list` |
+| `default` | The value used on first run and after reset |
+| `level` | Standard, Expert, Advanced |
+| `apply` | `live`, `next-file`, `restart` |
+| `map` | `app` (UI-only) or `mpv:<property or option>` or `command:<name>` |
+| `support` | How to decide whether the row is usable (mpv option present, platform, device present) |
+| `label`, `help` | UI strings; the help text states the consequence, not marketing |
+| `restart_note` | Shown when apply is restart |
+| `validate` | Pure function from raw value to typed value or a typed error |
+
+The registry is the single source for the settings UI, the docs table below, reset behaviour and
+tests. A row cannot be drawn unless it has an entry; a test asserts that every UI row has a
+registry key and every registry key round-trips through TOML.
+
+## 3. Apply modes
+
+| Mode | Behaviour | UI |
+| --- | --- | --- |
+| `live` | Set the property/command now. On failure, read back the effective value, revert the control, show a toast with detail. | Saves immediately; no Apply button. |
+| `next-file` | Store the value; apply when the next file is loaded (or when the current file is reloaded for options that require a video reinit). | Badge “Next file”; the row shows the stored value with a note. |
+| `restart` | Store the value; the engine reads it at startup. | Banner “Takes effect when Cerium restarts”; never a silent no-op. |
+
+No setting uses an “Apply” button. Live values autosave. Restart-only values are rare and
+explicitly labelled. A setting whose apply path is unknown is not shipped.
+
+## 4. Standard settings
+
+| Key | Type | Default | Apply | Mapping | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `playback.resume` | bool | `true` | live | app + `start` position | Resume files longer than the minimum; a changed file is ignored. |
+| `playback.resume_min_seconds` | int 0–3600 | `60` | live | app | 0 resumes everything, including very short clips. |
+| `playback.autoplay_next` | bool | `true` | live | app | At end, advance the playlist. Off: keep the last frame, offer replay. |
+| `playback.seek_step_seconds` | int 1–60 | `5` | live | app | Left/Right arrow. |
+| `video.hwdec` | enum `auto-safe`, `off`, `auto`, `vaapi`, `nvdec`, `vulkan` | `auto-safe` | next-file | `hwdec` | Curated list filtered by what mpv reports for this machine; `auto-safe` never enables unsafe decoders. |
+| `audio.device` | enum from `audio-device-list` + `auto` | `auto` | live | `audio-device` | The list is live; a removed device falls back to `auto` with a message. |
+| `audio.volume_limit` | enum `100`, `130` | `100` | live | `volume-max` + app clamp | 130 unlocks the UI above 100%; mpv’s own default is 130. |
+| `subtitles.auto` | enum `no`, `exact`, `fuzzy`, `all` | `exact` | next-file | `sub-auto` | External subtitle auto-load. |
+| `subtitles.scale` | float 0.5–2.0 | `1.0` | live | `sub-scale` | 100% is mpv’s subtitle scale. |
+| `interface.scale` | float 0.75–2.0 | `1.0` | live | `egui::Context::set_zoom_factor` | Interface zoom, not video zoom. |
+| `interface.reduced_motion` | bool | `false` | live | app | Disables chrome fades and non-essential motion. |
+| `playlist.restore` | bool | `true` | live | app | Restore queue and index on launch. |
+| `history.recent_limit` | int 0–50 | `15` | live | app | 0 disables the recent list; clearing history is a separate action. |
+
+Twelve rows. If a proposed Standard row needs an explanation longer than its help text, it belongs
+in Expert.
+
+## 5. Expert settings
+
+### Playback
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `playback.seek_step_fine_seconds` | int 1–10 | `1` | live | app (Shift+arrow) |
+| `playback.volume_step` | int 1–20 | `5` | live | app |
+| `playback.chapter_skip` | bool | `true` | live | app (PageUp/PageDown) |
+| `playback.audio_language` | string (max 64, comma list) | `""` | next-file | `alang` |
+| `playback.subtitle_language` | string (max 64, comma list) | `""` | next-file | `slang` |
+| `playback.pause_on_open` | bool | `false` | live | `pause` after load |
+| `playback.keep_open` | bool | `true` | live | `keep-open` (`yes`/`no`) | Last frame stays at end; autoplay still decides whether to advance. |
+
+### Video
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `video.deinterlace` | enum `auto`, `yes`, `no` | `auto` | live | `deinterlace` |
+| `video.sync` | enum `audio`, `display-resample`, `display-tempo`, `desync` | `audio` | next-file | `video-sync` |
+| `video.interpolation` | bool | `false` | next-file | `interpolation` |
+| `video.scaler` | enum `auto`, `lanczos`, `spline36`, `bicubic`, `bilinear` | `auto` | live | `scale`; `auto` leaves mpv’s 0.42 default (lanczos) in place |
+| `video.deband` | bool | `false` | live | `deband` |
+| `video.dither` | enum `fruit`, `ordered`, `error-diffusion`, `no` | `fruit` | live | `dither` |
+| `video.dither_depth` | enum `auto`, `8`, `10` | `auto` | live | `dither-depth` |
+
+`auto` in `video.scaler` means “do not set a scaler”; it is not a fake preset. A real quality
+preset would silently change several options, which is exactly the kind of hidden behaviour this
+product avoids.
+
+### Audio
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `audio.replaygain` | enum `no`, `track`, `album` | `no` | next-file | `replaygain` |
+| `audio.replaygain_preamp` | float −15–15 dB | `0` | live | `replaygain-preamp` |
+| `audio.replaygain_clip` | bool | `false` | live | `replaygain-clip` |
+| `audio.pitch_correction` | bool | `true` | live | `audio-pitch-correction` |
+| `audio.normalize_downmix` | bool | `false` | next-file | `audio-normalize-downmix` |
+
+### Subtitles
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `subtitles.position` | int 0–100 | `95` | live | `sub-pos` |
+| `subtitles.background_opacity` | int 0–100 | `70` | live | alpha of `sub-back-color` |
+| `subtitles.outline_size` | float 0–5 | `1.65` | live | `sub-outline-size` |
+| `subtitles.font_size` | float 10–90 | `38` | live | `sub-font-size` (mpv points; Expert users see the engine unit) |
+| `subtitles.bold` | bool | `false` | live | `sub-bold` |
+| `subtitles.italic` | bool | `false` | live | `sub-italic` |
+| `subtitles.external_paths` | list of paths (max 8) | `[]` | next-file | `sub-file-paths` |
+
+The default background is 70% black; `0` means fully transparent. The colour itself is not
+exposed in 1.0. Subtitle delay is a session control, not a persisted setting; persistence is P2.
+
+### Interface and window
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `interface.chrome_timeout_ms` | int 500–10000 | `2200` | live | app |
+| `interface.show_playlist_on_start` | bool | `false` | live | app; only if the playlist is non-empty |
+| `window.remember_geometry` | bool | `true` | live | app |
+| `window.center_on_open` | bool | `false` | live | X11 only where the compositor allows it |
+| `playlist.autoplay_delay_ms` | int 0–5000 | `0` | live | app | Gap before the next item; 0 is immediate. |
+
+## 6. Advanced settings
+
+| Key | Type | Default | Apply | Mapping | Warning |
+| --- | --- | --- | --- | --- | --- |
+| `advanced.log_level` | enum `error`, `warn`, `info`, `debug`, `trace` | `warn` | live | app logger + `msg-level` | Trace is for a bug report; it is not a performance mode. |
+| `advanced.decoder_threads` | int 0–32 | `0` | next-file | `vd-lavc-threads` | 0 lets FFmpeg choose. |
+| `advanced.audio_buffer` | float 0.05–2.0 s | `0.2` | next-file | `audio-buffer` | Larger buffers increase latency and memory; no effect on file sync. |
+| `advanced.audio_exclusive` | bool | `false` | next-file | `audio-exclusive` | Bypasses the sound server; other apps may lose audio. |
+| `advanced.audio_channels` | enum `auto-safe`, `stereo`, `5.1`, `7.1` | `auto-safe` | next-file | `audio-channels` | Only values mpv accepts on this build; invalid maps fall back with a message. |
+| `advanced.reset_settings` | action | — | live | app | Confirmation required; does not delete media or history. |
+| `advanced.open_config_folder` | action | — | live | app | Opens the directory in the system file manager. |
+
+Read-only diagnostics on the same page:
+
+- mpv version, FFmpeg version, libmpv API version, libplacebo version.
+- Renderer, GL version/device, display server, scale factor, monitor.
+- Current and requested hwdec, interop, video codec/format, fps, dropped frames.
+- Effective values of every setting, copyable as text.
+- “Copy diagnostics” and “Reset settings” are the only actions.
+
+There is no raw key/value editor, no custom `mpv.conf` include, and no arbitrary command box in
+1.0. Both would bypass validation and make every bug report ambiguous.
+
+## 7. Deliberately not exposed in 1.0
+
+| Not exposed | Why | Revisit |
+| --- | --- | --- |
+| Theme / light mode | The 1.0 interface is dark by design; a light theme is a full design review, not a toggle. | P2 |
+| UI language | Only English ships; a language selector with one option is fake. | When a second translation exists |
+| HDR / tone mapping / ICC | The render path does not yet handle HDR output or ICC profiles end to end. | P2 after investigation |
+| `gpu-api`, `gpu-context` | The libmpv render API here is OpenGL; wrong values break video. Debug builds may log them. | Only as a diagnostic, never a normal setting |
+| Advanced render control, frame timing, `report_swap` | Not needed without a dedicated render thread; risk of deadlock. | P2/ADR-006 |
+| Cache size, demuxer buffers | Local files do not benefit enough; a memory footgun. | P2 if network playback appears |
+| Raw mpv options / include files | Unvalidated state, unreproducible bugs. | Never as a normal UI; a debug env var may exist for developers |
+| Playback speed persistence | Surprising across files. Speed is session state. | P2 as “keep speed” opt-in |
+| Always-on-top at startup | It is a session toggle, not a preference. The window remembers it only while running. | P2 if requested |
+| Window position | Wayland compositors own placement; saving it creates a lie. X11 position is saved only when `remember_geometry` is on. | Already covered |
+| Screenshot format/directory | Feature is P2. | P2 |
+| Subtitle font family, colours, ASS override | Basic styling only in 1.0; a full subtitle style editor is P2. | P2 |
+| Telemetry, crash upload | Product refuses it. | Never |
+
+## 8. Unsupported and degraded states
+
+A setting row is never shown as enabled while the engine ignores it. The states:
+
+| State | UI | Behaviour |
+| --- | --- | --- |
+| Option missing in this mpv build | Row hidden; diagnostics lists it as unavailable | App uses its default; no error at startup |
+| Value not accepted by mpv | Control reverts to the effective value; toast with detail | Settings file is corrected on the next save |
+| Device unavailable | Enum marks the stored device “not connected”; falls back to `auto` | A message explains the fallback; the stored choice is kept |
+| Platform not supported | Row disabled with a one-line reason | E.g. X11-only positioning on Wayland |
+| Restart required | Badge + banner | Value stored; old value stays active until restart |
+| Engine initialisation failed | Settings UI unavailable except diagnostics and reset | Error screen explains; reset is offered |
+| Config file unreadable | Defaults in memory; warning on first frame | The file is preserved as `.corrupt-<timestamp>` on the next successful save |
+
+Examples of honest copy:
+
+- “Hardware decoding is unavailable for this file. Cerium is using software decoding.”
+- “The selected audio device is no longer connected. Using the system default.”
+- “Subtitle scale takes effect on the next file in this build.” (Only if that is measured true;
+  otherwise the row is live.)
+- “This build of mpv does not support the selected decoder. Falling back to automatic.”
+
+## 9. Shortcut schema
+
+Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
+`Modifier+…+Key`, with `Ctrl`, `Shift`, `Alt`, `Meta`; keys are egui key names. Defaults:
+
+| Action | Default | Scope |
+| --- | --- | --- |
+| `play_pause` | `Space` | global |
+| `seek_back` / `seek_forward` | `Left` / `Right` | global |
+| `seek_fine_back` / `seek_fine_forward` | `Shift+Left` / `Shift+Right` | global |
+| `volume_down` / `volume_up` | `Down` / `Up` | global |
+| `mute` | `M` | global |
+| `fullscreen` | `F` | global |
+| `exit_fullscreen` | `Esc` | global, reserved |
+| `quit` | `Q`, `Ctrl+Q` | global |
+| `close_window` | `Ctrl+W` | global |
+| `playlist` | `P` | global |
+| `settings` | `Ctrl+,` | global |
+| `open` | `Ctrl+O` | global |
+| `next` / `previous` | `PageDown` / `PageUp` | global |
+| `frame_step` / `frame_back` | `.` / `,` | global |
+| `speed_up` / `speed_down` | `]` / `[` | global |
+| `speed_reset` | `Backspace` | global |
+| `subtitles_toggle` | `V` | global |
+| `audio_next` | `A` | global |
+| `always_on_top` | `T` | global |
+| `media_info` | `I` | global |
+
+Rules:
+
+- `Esc` is reserved for dismissing the current layer (popup → fullscreen → nothing). It cannot be
+  rebound to quit.
+- Duplicate bindings are rejected at capture time with the conflicting action named.
+- A shortcut is inactive while a text field has focus.
+- The editor shows the physical chord as egui reports it; layout-specific display names are not
+  invented.
+- Reset one action, reset a section, reset all. Reset-all requires confirmation.
+- Unknown actions in the file are ignored with a warning; missing actions take defaults.
+
+## 10. Validation and tests
+
+Each typed value gets a unit test for its boundaries and one round-trip through TOML. The settings
+test matrix includes:
+
+- Missing file → defaults.
+- Empty file → defaults.
+- Corrupt TOML → defaults + warning + preserved file.
+- Unknown key → warning, other values intact.
+- Out-of-range int/float → clamp + warning.
+- Invalid enum → that key’s default.
+- Schema version 0/999 → migration path or explicit refusal with defaults.
+- Read-only file/directory → load succeeds from memory, save reports an error visibly.
+- Duplicate shortcut, reserved shortcut → rejected.
+- Every registry key has a default that passes its own validator.
+- Every `live` mapping is exercised against a real player in an integration test where the
+  environment allows it; otherwise the test is marked ignored with a reason, not deleted.
+
+## 11. Migration policy
+
+- `schema_version` is mandatory. A missing version means version 1 for hand-written files, with a
+  warning.
+- Migrations are pure `fn(old: Value) -> Result<Value, Error>` steps, one per version, tested with
+  fixtures.
+- Removed keys are dropped with a warning; renamed keys are migrated explicitly.
+- A file from a newer version is loaded best-effort for known keys and never rewritten
+  automatically; the UI warns that it was written by a newer Cerium.
+- The config directory is never touched by uninstall logic; reset is explicit.
