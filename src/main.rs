@@ -112,15 +112,18 @@ impl PakhshApp {
 
         if let Some(session) = &session {
             if let Some(first) = paths.first() {
-                match session.with_player(|player| player.load(first)) {
-                    Some(Ok(())) => {}
-                    Some(Err(error)) => state.error = Some(error),
-                    None => {}
+                if let Some(Err(error)) =
+                    session.with_player(|player| player.load(first, &mut state))
+                {
+                    state.report_open_error(error);
                 }
             }
         }
         if let Some(error) = &startup_error {
-            state.error = Some(error.clone());
+            state.fail(pakhsh::state::PlaybackError::new(
+                pakhsh::state::ErrorKind::Engine,
+                error.clone(),
+            ));
         }
 
         let queue = CommandQueue::default();
@@ -211,9 +214,10 @@ impl PakhshApp {
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
-                        let result = session.with_player(|player| player.load(&path));
-                        if matches!(result, Some(Ok(()))) {
-                            self.state.error = None;
+                        let result =
+                            session.with_player(|player| player.load(&path, &mut self.state));
+                        if let Some(Err(error)) = result {
+                            self.state.report_open_error(error);
                         }
                         self.advanced = false;
                     }
@@ -234,9 +238,9 @@ impl PakhshApp {
             return;
         };
         if let Some(next) = self.playlist.next() {
-            let result = session.with_player(|player| player.load(&next));
-            if matches!(result, Some(Ok(()))) {
-                self.state.error = None;
+            let result = session.with_player(|player| player.load(&next, &mut self.state));
+            if let Some(Err(error)) = result {
+                self.state.report_open_error(error);
             }
         }
     }
@@ -308,12 +312,10 @@ impl eframe::App for PakhshApp {
         if !dropped.is_empty() {
             if let Some(session) = &self.session {
                 let result = session.with_player(|player| {
-                    handle_dropped_files(dropped, player, &mut self.playlist)
+                    handle_dropped_files(dropped, player, &mut self.playlist, &mut self.state)
                 });
-                match result {
-                    Some(Ok(())) => self.state.error = None,
-                    Some(Err(error)) => self.state.error = Some(error),
-                    None => {}
+                if let Some(Err(error)) = result {
+                    self.state.report_open_error(error);
                 }
             }
         }
@@ -326,6 +328,12 @@ impl eframe::App for PakhshApp {
         }
         self.auto_advance();
         self.apply_commands(&ctx);
+        if self.state.phase == pakhsh::state::Phase::Loading {
+            // The load timeout is checked in sync_state; keep ticking even when
+            // mpv is stuck probing and sends no wakeup.
+            log::trace!("loading repaint tick");
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
 
         let window_title = self
             .state

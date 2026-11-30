@@ -1,5 +1,6 @@
 use crate::player::Player;
 use crate::playlist::Playlist;
+use crate::state::PlaybackState;
 use std::path::PathBuf;
 
 pub fn parse_args(args: impl Iterator<Item = String>) -> Vec<PathBuf> {
@@ -13,18 +14,21 @@ pub fn handle_dropped_files(
     paths: Vec<PathBuf>,
     player: &mut Player,
     playlist: &mut Playlist,
-) -> Result<(), String> {
-    let first = paths
-        .first()
-        .cloned()
-        .ok_or_else(|| "no files dropped".to_string())?;
+    state: &mut PlaybackState,
+) -> Result<(), crate::state::PlaybackError> {
+    let first = paths.first().cloned().ok_or_else(|| {
+        crate::state::PlaybackError::new(
+            crate::state::ErrorKind::Unsupported,
+            "No files were dropped.",
+        )
+    })?;
     for path in paths {
         playlist.push(path);
     }
     if let Some(index) = playlist.entries().iter().position(|p| p == &first) {
         playlist.select(index);
     }
-    player.load(&first)
+    player.load(&first, state)
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

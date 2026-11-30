@@ -8,7 +8,7 @@ use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2
 
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
-use crate::state::{view_for_state, PlaybackState, View};
+use crate::state::{view_for_state, Phase, PlaybackState, View};
 
 use controls::{fade, short};
 
@@ -64,6 +64,7 @@ fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, area: Rect) -> f32
         .unwrap_or(now);
     let idle = now.duration_since(last) > FADE_AFTER;
     let keep = !state.playing
+        || state.phase == Phase::Loading
         || state.path.is_none()
         || state.error.is_some()
         || egui::Popup::is_any_open(ctx)
@@ -186,6 +187,8 @@ pub fn root_ui(
             opacity,
             callbacks,
         );
+    } else if view == View::Loading {
+        loading_state(ui, area, state);
     } else if view == View::Empty {
         empty_state(ui, area);
     } else {
@@ -194,6 +197,12 @@ pub fn root_ui(
 
     if matches!(view, View::Video | View::AudioOnly) {
         controls::bottom_bar(ui, area, state, playlist, opacity, callbacks);
+    }
+
+    if let Some(notice) = &state.notice {
+        if matches!(view, View::Video | View::AudioOnly) {
+            notice_chip(ui, area, notice);
+        }
     }
 
     if !fullscreen {
@@ -230,8 +239,9 @@ pub fn root_ui(
 
 fn title(state: &PlaybackState) -> String {
     state
-        .path
+        .pending_path
         .as_ref()
+        .or(state.path.as_ref())
         .and_then(|p| p.file_stem())
         .and_then(|n| n.to_str())
         .unwrap_or("pakhsh")
@@ -304,6 +314,53 @@ fn empty_state(ui: &Ui, area: Rect) {
     );
 }
 
+fn loading_state(ui: &Ui, area: Rect, state: &PlaybackState) {
+    let center = area.center();
+    let painter = ui.painter();
+    painter.text(
+        egui::pos2(center.x, center.y - 10.0),
+        Align2::CENTER_CENTER,
+        "Opening…",
+        theme::semibold(16.0),
+        theme::foreground(),
+    );
+    let name = state
+        .pending_path
+        .as_ref()
+        .or(state.path.as_ref())
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("the file");
+    painter.text(
+        egui::pos2(center.x, center.y + 16.0),
+        Align2::CENTER_CENTER,
+        short(name, 48),
+        theme::sans(12.0),
+        theme::secondary(),
+    );
+}
+
+fn notice_chip(ui: &Ui, area: Rect, notice: &str) {
+    let painter = ui.painter();
+    let galley = painter.layout(
+        notice.to_string(),
+        theme::sans(11.5),
+        theme::foreground(),
+        (area.width() - 160.0).clamp(200.0, 520.0),
+    );
+    let size = galley.size() + Vec2::new(24.0, 14.0);
+    let rect = Rect::from_center_size(
+        egui::pos2(area.center().x, area.top() + TITLE_BAR + 14.0),
+        size,
+    );
+    painter.rect_filled(rect, 7.0, Color32::from_black_alpha(216));
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        theme::foreground(),
+    );
+}
+
 fn error_state(ui: &Ui, area: Rect, state: &PlaybackState) {
     let center = area.center();
     let painter = ui.painter();
@@ -321,7 +378,8 @@ fn error_state(ui: &Ui, area: Rect, state: &PlaybackState) {
     );
     let message = state
         .error
-        .as_deref()
+        .as_ref()
+        .map(|error| error.message.as_str())
         .unwrap_or("The file could not be opened.");
     let galley = painter.layout(
         message.to_string(),
