@@ -44,6 +44,15 @@ pub fn accent() -> Color32 {
     hex("#0A84FF")
 }
 
+/// Errors and destructive actions only.
+pub fn danger() -> Color32 {
+    hex("#E06C5A")
+}
+
+pub fn danger_soft() -> Color32 {
+    hex("#2B1714")
+}
+
 const SANS: &str = "pakhsh-sans";
 const SEMIBOLD: &str = "pakhsh-semibold";
 const DISPLAY: &str = "pakhsh-display";

@@ -22,13 +22,229 @@ pub struct UiCallbacks {
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: Box<dyn FnMut(&str, i64)>,
     pub on_maximize: Box<dyn FnMut()>,
+    pub on_minimize: Box<dyn FnMut()>,
+    pub on_close: Box<dyn FnMut()>,
     pub on_copy_details: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
 const CORNER: f32 = 12.0;
-const TITLE_BAR: f32 = 64.0;
+const TITLE_BAR: f32 = 40.0;
+const WINDOW_BUTTON: f32 = 40.0;
 const FOOTER: f32 = 118.0;
+const RESIZE_MARGIN: f32 = 8.0;
+
+fn title_drag_rect(area: Rect) -> Rect {
+    let width = (area.width() - WINDOW_BUTTON * 3.0).max(0.0);
+    Rect::from_min_size(area.min, Vec2::new(width, TITLE_BAR))
+}
+
+fn window_button_rect(area: Rect, index: usize) -> Rect {
+    let left = area.right() - WINDOW_BUTTON * (3 - index) as f32;
+    Rect::from_min_size(egui::pos2(left, area.top()), Vec2::splat(WINDOW_BUTTON))
+}
+
+fn video_click_rect(area: Rect) -> Rect {
+    Rect::from_min_max(
+        egui::pos2(area.left(), area.top() + TITLE_BAR),
+        egui::pos2(area.right(), area.bottom() - FOOTER),
+    )
+}
+
+fn resize_direction(pos: egui::Pos2, area: Rect) -> Option<egui::viewport::ResizeDirection> {
+    use egui::viewport::ResizeDirection as D;
+    if !area.contains(pos) {
+        return None;
+    }
+    let west = pos.x < area.left() + RESIZE_MARGIN;
+    let east = pos.x > area.right() - RESIZE_MARGIN;
+    let north = pos.y < area.top() + RESIZE_MARGIN;
+    let south = pos.y > area.bottom() - RESIZE_MARGIN;
+    match (north, south, west, east) {
+        (true, _, true, _) => Some(D::NorthWest),
+        (true, _, _, true) => Some(D::NorthEast),
+        (_, true, true, _) => Some(D::SouthWest),
+        (_, true, _, true) => Some(D::SouthEast),
+        (true, _, _, _) => Some(D::North),
+        (_, true, _, _) => Some(D::South),
+        (_, _, true, _) => Some(D::West),
+        (_, _, _, true) => Some(D::East),
+        _ => None,
+    }
+}
+
+fn resize_cursor(direction: egui::viewport::ResizeDirection) -> egui::CursorIcon {
+    use egui::viewport::ResizeDirection as D;
+    use egui::CursorIcon as C;
+    match direction {
+        D::North | D::South => C::ResizeVertical,
+        D::East | D::West => C::ResizeHorizontal,
+        D::NorthEast | D::SouthWest => C::ResizeNeSw,
+        D::NorthWest | D::SouthEast => C::ResizeNwSe,
+    }
+}
+
+fn resize_zones(area: Rect) -> [(egui::viewport::ResizeDirection, Rect); 8] {
+    use egui::viewport::ResizeDirection as D;
+    let m = RESIZE_MARGIN;
+    let (l, r, t, b) = (area.left(), area.right(), area.top(), area.bottom());
+    let corner = Vec2::splat(m);
+    [
+        (
+            D::North,
+            Rect::from_min_size(egui::pos2(l + m, t), Vec2::new(area.width() - 2.0 * m, m)),
+        ),
+        (
+            D::South,
+            Rect::from_min_size(
+                egui::pos2(l + m, b - m),
+                Vec2::new(area.width() - 2.0 * m, m),
+            ),
+        ),
+        (
+            D::West,
+            Rect::from_min_size(egui::pos2(l, t + m), Vec2::new(m, area.height() - 2.0 * m)),
+        ),
+        (
+            D::East,
+            Rect::from_min_size(
+                egui::pos2(r - m, t + m),
+                Vec2::new(m, area.height() - 2.0 * m),
+            ),
+        ),
+        (D::NorthWest, Rect::from_min_size(egui::pos2(l, t), corner)),
+        (
+            D::NorthEast,
+            Rect::from_min_size(egui::pos2(r - m, t), corner),
+        ),
+        (
+            D::SouthWest,
+            Rect::from_min_size(egui::pos2(l, b - m), corner),
+        ),
+        (
+            D::SouthEast,
+            Rect::from_min_size(egui::pos2(r - m, b - m), corner),
+        ),
+    ]
+}
+
+fn handle_resize(ui: &Ui, area: Rect, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    for (direction, zone) in resize_zones(area) {
+        let response = ui.interact(
+            zone,
+            ui.scope_id().with(("resize", direction as u8)),
+            Sense::click(),
+        );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(resize_cursor(direction));
+        }
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        if response.is_pointer_button_down_on() && pressed {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+fn draw_window_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    index: usize,
+    maximized: bool,
+    color: Color32,
+) {
+    let center = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    let segment = |a: egui::Pos2, b: egui::Pos2| painter.line_segment([a, b], stroke);
+    match index {
+        0 => {
+            segment(
+                egui::pos2(center.x - 6.0, center.y + 3.0),
+                egui::pos2(center.x + 6.0, center.y + 3.0),
+            );
+        }
+        1 if maximized => {
+            painter.rect_stroke(
+                Rect::from_min_size(egui::pos2(center.x - 6.0, center.y - 6.0), Vec2::splat(9.0)),
+                1.0,
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                Rect::from_min_size(egui::pos2(center.x - 3.0, center.y - 3.0), Vec2::splat(9.0)),
+                1.0,
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
+        1 => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(11.0)),
+                1.0,
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
+        _ => {
+            let d = 5.0;
+            segment(
+                egui::pos2(center.x - d, center.y - d),
+                egui::pos2(center.x + d, center.y + d),
+            );
+            segment(
+                egui::pos2(center.x + d, center.y - d),
+                egui::pos2(center.x - d, center.y + d),
+            );
+        }
+    }
+}
+
+fn window_buttons(
+    ui: &mut Ui,
+    area: Rect,
+    maximized: bool,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) {
+    if opacity < 0.05 {
+        return;
+    }
+    let painter = ui.painter().clone();
+    for (index, slot) in [
+        (0usize, &mut callbacks.on_minimize),
+        (1, &mut callbacks.on_maximize),
+        (2, &mut callbacks.on_close),
+    ] {
+        let rect = window_button_rect(area, index);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("window-button", index)),
+            Sense::click(),
+        );
+        let close = index == 2;
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let background = if close {
+                theme::danger_soft()
+            } else {
+                theme::raised()
+            };
+            painter.rect_filled(rect, 0.0, fade(background, opacity));
+        }
+        let color = if close && response.hovered() {
+            theme::danger()
+        } else {
+            theme::foreground()
+        };
+        draw_window_icon(&painter, rect, index, maximized, fade(color, opacity));
+        if response.clicked() {
+            (**slot)();
+        }
+    }
+}
 
 #[allow(deprecated)]
 fn last_input_id() -> Id {
@@ -148,8 +364,8 @@ pub fn root_ui(
     let title = short(&title(state), 64);
     if view == View::Empty {
         ui.painter().text(
-            egui::pos2(area.left() + 24.0, area.top() + 22.0),
-            Align2::LEFT_TOP,
+            egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
+            Align2::LEFT_CENTER,
             &title,
             theme::semibold(12.5),
             fade(theme::tertiary(), 0.9),
@@ -157,7 +373,7 @@ pub fn root_ui(
     } else if opacity > 0.01 {
         shadowed_text(
             ui.painter(),
-            egui::pos2(area.left() + 24.0, area.top() + 22.0),
+            egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
             &title,
             theme::semibold(12.5),
             fade(theme::foreground(), 0.86 * opacity),
@@ -166,10 +382,7 @@ pub fn root_ui(
     }
 
     if view == View::Video {
-        let clickable = Rect::from_min_max(
-            egui::pos2(area.left(), area.top() + TITLE_BAR),
-            egui::pos2(area.right(), area.bottom() - FOOTER),
-        );
+        let clickable = video_click_rect(area);
         let click = ui.interact(clickable, ui.scope_id().with("video-click"), Sense::click());
         let center_clicked =
             controls::center_transport(ui, area.center(), state.playing, opacity, callbacks);
@@ -207,9 +420,8 @@ pub fn root_ui(
     }
 
     if !fullscreen {
-        let header = Rect::from_min_size(area.min, Vec2::new(area.width(), TITLE_BAR));
         let drag = ui.interact(
-            header,
+            title_drag_rect(area),
             ui.scope_id().with("title-bar"),
             Sense::click_and_drag(),
         );
@@ -225,6 +437,8 @@ pub fn root_ui(
         if drag.double_clicked() {
             (callbacks.on_maximize)();
         }
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        window_buttons(ui, area, maximized, opacity, callbacks);
     }
 
     if !fullscreen {
@@ -236,6 +450,9 @@ pub fn root_ui(
             StrokeKind::Inside,
         );
     }
+
+    let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    handle_resize(ui, area, !maximized);
 }
 
 fn title(state: &PlaybackState) -> String {
@@ -654,7 +871,10 @@ fn alert(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::theme::accent;
-    use super::{error_details, error_title, lerp_opacity};
+    use super::{
+        error_details, error_title, lerp_opacity, resize_direction, title_drag_rect,
+        video_click_rect, window_button_rect, TITLE_BAR,
+    };
     use crate::state::{view_for_state, ErrorKind, PlaybackState, View};
     use std::path::PathBuf;
 
@@ -692,6 +912,50 @@ mod tests {
         let details = error_details(&state);
         assert!(details.contains("EngineInit"));
         assert!(details.contains("mpv: bad option"));
+    }
+
+    fn window_area() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0))
+    }
+
+    #[test]
+    fn resize_hit_test_covers_eight_edges_and_corners() {
+        use egui::viewport::ResizeDirection as D;
+        let area = window_area();
+        let cases = [
+            (egui::pos2(4.0, 360.0), D::West),
+            (egui::pos2(1276.0, 360.0), D::East),
+            (egui::pos2(640.0, 4.0), D::North),
+            (egui::pos2(640.0, 716.0), D::South),
+            (egui::pos2(4.0, 4.0), D::NorthWest),
+            (egui::pos2(1276.0, 4.0), D::NorthEast),
+            (egui::pos2(4.0, 716.0), D::SouthWest),
+            (egui::pos2(1276.0, 716.0), D::SouthEast),
+        ];
+        for (pos, expected) in cases {
+            assert_eq!(resize_direction(pos, area), Some(expected), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn resize_hit_test_leaves_a_dead_zone_inside() {
+        let area = window_area();
+        assert_eq!(resize_direction(egui::pos2(640.0, 360.0), area), None);
+        assert_eq!(resize_direction(egui::pos2(20.0, 360.0), area), None);
+        assert_eq!(resize_direction(egui::pos2(640.0, 12.0), area), None);
+    }
+
+    #[test]
+    fn window_buttons_never_overlap_the_video_or_the_drag_area() {
+        let area = window_area();
+        let video = video_click_rect(area);
+        let drag = title_drag_rect(area);
+        for index in 0..3 {
+            let button = window_button_rect(area, index);
+            assert!(button.bottom() <= video.top(), "button {index}");
+            assert!(button.left() >= drag.right(), "button {index}");
+            assert!(button.bottom() <= area.top() + TITLE_BAR);
+        }
     }
 
     #[test]

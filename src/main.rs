@@ -22,6 +22,8 @@ enum Command {
     Mute,
     Track(String, i64),
     Maximize,
+    Minimize,
+    Close,
     CopyDetails,
 }
 
@@ -46,7 +48,6 @@ struct PakhshApp {
     queue: CommandQueue,
     fullscreen: bool,
     sent_fullscreen: bool,
-    maximized: bool,
     advanced: bool,
     window_title: String,
     gl_info: String,
@@ -173,6 +174,14 @@ impl PakhshApp {
                 let q = queue.clone();
                 move || q.push(Command::Maximize)
             }),
+            on_minimize: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Minimize)
+            }),
+            on_close: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Close)
+            }),
             on_copy_details: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::CopyDetails)
@@ -187,7 +196,6 @@ impl PakhshApp {
             queue,
             fullscreen: false,
             sent_fullscreen: false,
-            maximized: false,
             advanced: false,
             window_title: "pakhsh".to_string(),
             gl_info,
@@ -249,11 +257,27 @@ impl PakhshApp {
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
         for command in self.queue.drain() {
-            if matches!(command, Command::CopyDetails) {
-                let text = self.diagnostics(ctx);
-                log::debug!("diagnostics copied ({} bytes)", text.len());
-                ctx.copy_text(text);
-                continue;
+            match &command {
+                Command::CopyDetails => {
+                    let text = self.diagnostics(ctx);
+                    log::debug!("diagnostics copied ({} bytes)", text.len());
+                    ctx.copy_text(text);
+                    continue;
+                }
+                Command::Minimize => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    continue;
+                }
+                Command::Close => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    continue;
+                }
+                Command::Maximize => {
+                    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    continue;
+                }
+                _ => {}
             }
             let Some(session) = &self.session else {
                 continue;
@@ -274,10 +298,6 @@ impl PakhshApp {
                 Command::Mute => {
                     session.with_player(|player| player.toggle_mute());
                 }
-                Command::Maximize => {
-                    self.maximized = !self.maximized;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
-                }
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }
@@ -295,7 +315,7 @@ impl PakhshApp {
                         self.advanced = false;
                     }
                 }
-                Command::CopyDetails => {}
+                _ => {}
             }
         }
     }
