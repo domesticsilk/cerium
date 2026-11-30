@@ -23,6 +23,23 @@ impl Playlist {
         self.current = if self.files.is_empty() { None } else { Some(0) };
     }
 
+    pub fn restore(&mut self, paths: Vec<PathBuf>, index: usize) {
+        self.replace(paths);
+        if !self.files.is_empty() {
+            self.current = Some(index.min(self.files.len() - 1));
+        }
+    }
+
+    /// Remove `index`; when it was selected, return the path that now plays.
+    pub fn remove_selected(&mut self, index: usize) -> Option<PathBuf> {
+        if Some(index) != self.current {
+            self.remove(index);
+            return None;
+        }
+        self.remove(index)?;
+        self.current().map(PathBuf::from)
+    }
+
     pub fn remove(&mut self, index: usize) -> Option<PathBuf> {
         if index >= self.files.len() {
             return None;
@@ -107,6 +124,55 @@ mod tests {
             p.entries(),
             &[PathBuf::from("a.mkv"), PathBuf::from("b.mkv")]
         );
+        assert_eq!(p.current(), Some(Path::new("a.mkv")));
+    }
+
+    #[test]
+    fn restore_keeps_order_and_clamps_the_selected_index() {
+        let mut p = Playlist::new();
+        p.restore(
+            vec![
+                PathBuf::from("a.mkv"),
+                PathBuf::from("b.mkv"),
+                PathBuf::from("c.mkv"),
+            ],
+            1,
+        );
+        assert_eq!(
+            p.entries(),
+            &[
+                PathBuf::from("a.mkv"),
+                PathBuf::from("b.mkv"),
+                PathBuf::from("c.mkv")
+            ]
+        );
+        assert_eq!(p.current(), Some(Path::new("b.mkv")));
+
+        p.restore(vec![PathBuf::from("a.mkv")], 99);
+        assert_eq!(p.index(), 0);
+        assert_eq!(p.current(), Some(Path::new("a.mkv")));
+
+        p.restore(Vec::new(), 3);
+        assert!(p.is_empty());
+        assert_eq!(p.current(), None);
+        assert_eq!(p.index(), 0);
+    }
+
+    #[test]
+    fn removing_the_selected_item_returns_the_next_one() {
+        let mut p = Playlist::new();
+        p.restore(vec![PathBuf::from("a.mkv"), PathBuf::from("b.mkv")], 0);
+        assert_eq!(p.remove_selected(0), Some(PathBuf::from("b.mkv")));
+        assert_eq!(p.current(), Some(Path::new("b.mkv")));
+        assert_eq!(p.remove_selected(0), None);
+        assert_eq!(p.current(), None);
+
+        p.restore(vec![PathBuf::from("a.mkv"), PathBuf::from("b.mkv")], 0);
+        assert_eq!(p.remove_selected(1), None);
+        assert_eq!(p.current(), Some(Path::new("a.mkv")));
+
+        p.restore(vec![PathBuf::from("a.mkv"), PathBuf::from("b.mkv")], 1);
+        assert_eq!(p.remove_selected(1), Some(PathBuf::from("a.mkv")));
         assert_eq!(p.current(), Some(Path::new("a.mkv")));
     }
 

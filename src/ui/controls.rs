@@ -170,7 +170,7 @@ pub fn bottom_bar(
     fullscreen.on_hover_text("Fullscreen");
 
     edge -= 14.0;
-    if playlist.len() > 1 {
+    if !playlist.is_empty() {
         let queue = slot(ui, "queue", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
         draw_slot(ui, &queue, opacity);
@@ -182,9 +182,7 @@ pub fn bottom_bar(
         if queue.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if queue.clicked() {
-            playlist_popup(ui, &queue, playlist, callbacks);
-        }
+        playlist_popup(ui, &queue, playlist, callbacks);
         queue.on_hover_text("Playlist");
         edge -= 14.0;
     }
@@ -201,9 +199,7 @@ pub fn bottom_bar(
         if tracks.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if tracks.clicked() {
-            track_popup(ui, &tracks, state, callbacks);
-        }
+        track_popup(ui, &tracks, state, callbacks);
         tracks.on_hover_text("Audio and subtitles");
         edge -= 14.0;
     }

@@ -100,6 +100,27 @@ impl PakhshApp {
         let settings_warnings = loaded.warnings;
         let settings = loaded.settings;
         let session_store = Session::load(&store::session_path());
+        if playlist.is_empty() && settings.playlist.restore {
+            let stored = session_store.playlist_paths();
+            let mut survivors = Vec::new();
+            let mut selected = None;
+            for (position, path) in stored.iter().enumerate() {
+                if path.is_file() {
+                    if position == session_store.playlist_index {
+                        selected = Some(survivors.len());
+                    }
+                    survivors.push(path.clone());
+                }
+            }
+            if !survivors.is_empty() {
+                let index = selected.unwrap_or(0);
+                log::info!(
+                    "restored playlist: {} items, index {index}",
+                    survivors.len()
+                );
+                playlist.restore(survivors, index);
+            }
+        }
         let resume_at = if allow_resume && settings.playback.resume {
             playlist
                 .current()
@@ -262,7 +283,7 @@ impl PakhshApp {
         };
         let geometry = session_store.window.clone();
 
-        Self {
+        let mut app = Self {
             session,
             state,
             playlist,
@@ -292,7 +313,11 @@ impl PakhshApp {
             last_stats_frames: 0,
             logged_playback: false,
             allow_resume,
+        };
+        if !app.playlist.is_empty() {
+            app.sync_playlist();
         }
+        app
     }
 
     fn resume_target(&self, path: &Path) -> Option<f64> {
@@ -318,17 +343,13 @@ impl PakhshApp {
         if let Some(Err(error)) = result {
             self.state.report_open_error(error);
         }
+        self.advanced = false;
         self.sync_playlist();
     }
 
     fn sync_playlist(&mut self) {
-        self.session_store.playlist = self
-            .playlist
-            .entries()
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-        self.session_store.playlist_index = self.playlist.index();
+        self.session_store
+            .set_playlist(self.playlist.entries(), self.playlist.index());
         self.session_debounce.mark(Instant::now());
     }
 
@@ -572,7 +593,32 @@ impl PakhshApp {
                     session.with_player(|player| player.set_volume(volume));
                 }
                 Command::Remove(index) => {
-                    self.playlist.remove(index);
+                    if index == self.playlist.index() {
+                        match self.playlist.remove_selected(index) {
+                            Some(path) => {
+                                self.resume_at = self.resume_target(&path);
+                                if let Some(session) = &self.session {
+                                    let result = session
+                                        .with_player(|player| player.load(&path, &mut self.state));
+                                    if let Some(Err(error)) = result {
+                                        self.state.report_open_error(error);
+                                    }
+                                }
+                                self.advanced = false;
+                                self.last_recent = None;
+                            }
+                            None => {
+                                self.resume_at = None;
+                                self.last_recent = None;
+                                self.last_playing = false;
+                                if let Some(session) = &self.session {
+                                    session.with_player(|player| player.stop(&mut self.state));
+                                }
+                            }
+                        }
+                    } else {
+                        self.playlist.remove(index);
+                    }
                     self.sync_playlist();
                 }
                 Command::Mute => {
@@ -619,6 +665,8 @@ impl PakhshApp {
             if let Some(Err(error)) = result {
                 self.state.report_open_error(error);
             }
+            // The new file rewinds position; allow the next end to advance too.
+            self.advanced = false;
             self.sync_playlist();
         }
     }
@@ -750,6 +798,7 @@ impl eframe::App for PakhshApp {
                 opened = true;
             }
             if opened {
+                self.advanced = false;
                 self.sync_playlist();
             }
         }

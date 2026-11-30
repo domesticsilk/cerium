@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,18 @@ impl Session {
             Ok(session) if session.schema_version <= SESSION_SCHEMA_VERSION => session,
             _ => Self::default(),
         }
+    }
+
+    pub fn set_playlist(&mut self, paths: &[PathBuf], index: usize) {
+        self.playlist = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.playlist_index = index;
+    }
+
+    pub fn playlist_paths(&self) -> Vec<PathBuf> {
+        self.playlist.iter().map(PathBuf::from).collect()
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -440,6 +452,25 @@ mod tests {
         assert_eq!(session.recent[0].path, "/media/old.mkv");
         assert_eq!(session.recent[0].duration, None);
         assert_eq!(session.last_dir, None);
+    }
+
+    #[test]
+    fn playlist_paths_round_trip_with_their_index() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        let mut session = Session::default();
+        session.set_playlist(
+            &[PathBuf::from("/media/a.mkv"), PathBuf::from("/media/b.mkv")],
+            1,
+        );
+        assert_eq!(
+            session.playlist_paths(),
+            vec![PathBuf::from("/media/a.mkv"), PathBuf::from("/media/b.mkv")]
+        );
+        session.save(&path).unwrap();
+        let loaded = Session::load(&path);
+        assert_eq!(loaded.playlist_paths(), session.playlist_paths());
+        assert_eq!(loaded.playlist_index, 1);
     }
 
     #[test]

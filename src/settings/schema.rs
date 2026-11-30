@@ -12,6 +12,7 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub subtitles: SubtitleSettings,
     pub window: WindowSettings,
+    pub playlist: PlaylistSettings,
     pub history: HistorySettings,
 }
 
@@ -24,6 +25,7 @@ impl Default for Settings {
             audio: AudioSettings::default(),
             subtitles: SubtitleSettings::default(),
             window: WindowSettings::default(),
+            playlist: PlaylistSettings::default(),
             history: HistorySettings::default(),
         }
     }
@@ -100,6 +102,18 @@ impl Default for WindowSettings {
         Self {
             remember_geometry: true,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistSettings {
+    pub restore: bool,
+}
+
+impl Default for PlaylistSettings {
+    fn default() -> Self {
+        Self { restore: true }
     }
 }
 
@@ -236,6 +250,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "audio" => &["volume", "mute"],
             "subtitles" => &["auto", "scale", "position"],
             "window" => &["remember_geometry"],
+            "playlist" => &["restore"],
             "history" => &["recent_limit"],
             _ => {
                 unknown.push(key.clone());
@@ -277,6 +292,17 @@ mod tests {
     fn hwdec_off_speaks_mpv() {
         // mpv rejects "off"; "no" is its disabled value.
         assert_eq!(Hwdec::Off.as_str(), "no");
+    }
+
+    #[test]
+    fn playlist_restore_defaults_on_and_round_trips() {
+        let settings = Settings::default();
+        assert!(settings.playlist.restore);
+        let mut settings = Settings::default();
+        settings.playlist.restore = false;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let loaded: Settings = toml::from_str(&text).unwrap();
+        assert!(!loaded.playlist.restore);
     }
 
     #[test]

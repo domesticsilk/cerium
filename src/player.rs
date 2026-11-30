@@ -166,6 +166,28 @@ impl Player {
         let _ = self.mpv.set_property("pause", !paused);
     }
 
+    /// Unload the current file and return to the empty state.
+    pub fn stop(&mut self, state: &mut PlaybackState) {
+        let _ = self.mpv.command("stop", &[]);
+        state.phase = Phase::Empty;
+        state.path = None;
+        state.pending_path = None;
+        state.position = 0.0;
+        state.duration = 0.0;
+        state.playing = false;
+        state.error = None;
+        state.notice = None;
+        state.audio_tracks.clear();
+        state.subtitle_tracks.clear();
+        state.has_video = false;
+        state.audio_id = None;
+        state.subtitle_id = None;
+        self.eof = false;
+        self.tracks_dirty = false;
+        self.last_time_poll = None;
+        self.load_started = None;
+    }
+
     pub fn seek_to(&mut self, seconds: f64) {
         let value = seconds.max(0.0).to_string();
         let _ = self.mpv.command("seek", &[&value, "absolute"]);
@@ -461,6 +483,33 @@ mod tests {
         assert_eq!(state.phase, Phase::Loading);
         assert_eq!(state.pending_path.as_deref(), Some(wav.as_path()));
         let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn stop_clears_the_playback_state() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            path: Some(std::path::PathBuf::from("/media/a.mkv")),
+            pending_path: Some(std::path::PathBuf::from("/media/a.mkv")),
+            position: 42.0,
+            duration: 100.0,
+            playing: true,
+            audio_tracks: vec!["audio".to_string()],
+            subtitle_tracks: vec!["subs".to_string()],
+            has_video: true,
+            ..Default::default()
+        };
+        player.stop(&mut state);
+        assert_eq!(state.phase, Phase::Empty);
+        assert_eq!(state.path, None);
+        assert_eq!(state.pending_path, None);
+        assert_eq!(state.position, 0.0);
+        assert_eq!(state.duration, 0.0);
+        assert!(!state.playing);
+        assert!(state.audio_tracks.is_empty());
+        assert!(state.subtitle_tracks.is_empty());
+        assert!(!state.has_video);
     }
 
     #[test]
