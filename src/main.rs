@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use raw_window_handle::HasDisplayHandle;
 
 use pakhsh::input::{action_for_key, handle_dropped_files, parse_args, Action};
 use pakhsh::player::Player;
 use pakhsh::playlist::Playlist;
-use pakhsh::render::{
-    create as create_render, register_update_callback, set_update_callback, ProcAddress,
-};
+use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use pakhsh::state::PlaybackState;
 use pakhsh::ui::{root_ui, theme, UiCallbacks};
 
@@ -37,10 +38,7 @@ impl CommandQueue {
 }
 
 struct PakhshApp {
-    render: Option<pakhsh::render::MpvRenderContext>,
-    player: Player,
-    gl: Option<std::sync::Arc<egui_glow::glow::Context>>,
-    proc: Option<ProcAddress>,
+    session: Option<Arc<RenderSession>>,
     state: PlaybackState,
     playlist: Playlist,
     callbacks: UiCallbacks,
@@ -49,8 +47,6 @@ struct PakhshApp {
     sent_fullscreen: bool,
     maximized: bool,
     advanced: bool,
-    pending: Option<PathBuf>,
-    primed: bool,
     window_title: String,
 }
 
@@ -58,17 +54,74 @@ impl PakhshApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
-        let mut player = Player::new().expect("libmpv must initialize");
-        register_update_callback(&cc.egui_ctx, &mut player);
 
-        let mut playlist = Playlist::new();
         let paths = parse_args(std::env::args());
+        let mut playlist = Playlist::new();
         if let Some(first) = paths.first() {
             playlist.push(first.clone());
         }
 
         let mut state = PlaybackState::default();
-        player.sync_state(&mut state);
+        let mut startup_error = None;
+        let has_gl = cc.gl.is_some();
+        let proc = cc.get_proc_address.clone();
+        let display = cc
+            .display_handle()
+            .map(|handle| display_kind_from_raw(&handle.as_raw()))
+            .unwrap_or(DisplayKind::None);
+
+        let session = match proc {
+            Some(proc) if has_gl => match Player::new() {
+                Ok(mut player) => {
+                    let ctx = cc.egui_ctx.clone();
+                    let _ = player.handle_mut().observe_property(
+                        "time-pos",
+                        libmpv2::Format::Double,
+                        1,
+                    );
+                    let wake_ctx = ctx.clone();
+                    player
+                        .handle_mut()
+                        .set_wakeup_callback(move || wake_ctx.request_repaint());
+                    match RenderSession::new(player, proc, display) {
+                        Ok(session) => {
+                            session.set_update_callback(ctx);
+                            Some(session)
+                        }
+                        Err(error) => {
+                            startup_error = Some(format!(
+                                "Cerium could not create the video renderer. {error}"
+                            ));
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    startup_error = Some(format!(
+                        "Cerium could not start its playback engine. {error}"
+                    ));
+                    None
+                }
+            },
+            _ => {
+                startup_error =
+                    Some("Cerium could not create an OpenGL context for this window.".to_string());
+                None
+            }
+        };
+
+        if let Some(session) = &session {
+            if let Some(first) = paths.first() {
+                match session.with_player(|player| player.load(first)) {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => state.error = Some(error),
+                    None => {}
+                }
+            }
+        }
+        if let Some(error) = &startup_error {
+            state.error = Some(error.clone());
+        }
 
         let queue = CommandQueue::default();
         let callbacks = UiCallbacks {
@@ -111,10 +164,7 @@ impl PakhshApp {
         };
 
         Self {
-            render: None,
-            player,
-            gl: cc.gl.clone(),
-            proc: cc.get_proc_address.clone(),
+            session,
             state,
             playlist,
             callbacks,
@@ -123,22 +173,31 @@ impl PakhshApp {
             sent_fullscreen: false,
             maximized: false,
             advanced: false,
-            pending: paths.into_iter().next(),
-            primed: false,
             window_title: "pakhsh".to_string(),
         }
     }
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
+        let Some(session) = &self.session else {
+            return;
+        };
         for command in self.queue.drain() {
             match command {
-                Command::TogglePlay => self.player.toggle_pause(),
-                Command::Seek(seconds) => self.player.seek_to(seconds),
-                Command::Volume(volume) => self.player.set_volume(volume),
+                Command::TogglePlay => {
+                    session.with_player(|player| player.toggle_pause());
+                }
+                Command::Seek(seconds) => {
+                    session.with_player(|player| player.seek_to(seconds));
+                }
+                Command::Volume(volume) => {
+                    session.with_player(|player| player.set_volume(volume));
+                }
                 Command::Remove(index) => {
                     self.playlist.remove(index);
                 }
-                Command::Mute => self.player.toggle_mute(),
+                Command::Mute => {
+                    session.with_player(|player| player.toggle_mute());
+                }
                 Command::Maximize => {
                     self.maximized = !self.maximized;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
@@ -146,11 +205,14 @@ impl PakhshApp {
                 Command::Fullscreen => {
                     self.fullscreen = !self.fullscreen;
                 }
-                Command::Track(kind, id) => self.player.set_track(&kind, id),
+                Command::Track(kind, id) => {
+                    session.with_player(|player| player.set_track(&kind, id));
+                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
-                        if self.player.load(&path).is_ok() {
+                        let result = session.with_player(|player| player.load(&path));
+                        if matches!(result, Some(Ok(()))) {
                             self.state.error = None;
                         }
                         self.advanced = false;
@@ -168,8 +230,12 @@ impl PakhshApp {
             return;
         }
         self.advanced = true;
+        let Some(session) = &self.session else {
+            return;
+        };
         if let Some(next) = self.playlist.next() {
-            if self.player.load(&next).is_ok() {
+            let result = session.with_player(|player| player.load(&next));
+            if matches!(result, Some(Ok(()))) {
                 self.state.error = None;
             }
         }
@@ -182,24 +248,8 @@ impl eframe::App for PakhshApp {
         [0.0, 0.0, 0.0, 1.0]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.render.is_none() {
-            let gl = self.gl.clone().or_else(|| frame.gl().cloned());
-            if let (Some(gl), Some(proc)) = (gl, self.proc.clone()) {
-                if let Some(mut context) = create_render(&self.player, gl, proc) {
-                    set_update_callback(&mut context, ctx.clone());
-                    self.render = Some(context);
-                    self.primed = true;
-                    if let Some(path) = self.pending.take() {
-                        match self.player.load(&path) {
-                            Ok(()) => self.state.error = None,
-                            Err(error) => self.state.error = Some(error),
-                        }
-                    }
-                }
-            }
-        }
 
         if self.fullscreen != self.sent_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -229,7 +279,7 @@ impl eframe::App for PakhshApp {
                         Some(Action::VolumeDown) => {
                             self.queue.push(Command::Volume(self.state.volume - 5.0))
                         }
-                        Some(Action::ToggleMute) => self.player.toggle_mute(),
+                        Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                         Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
                         Some(Action::Back) => {
                             if egui::Popup::is_any_open(&ctx) {
@@ -256,14 +306,24 @@ impl eframe::App for PakhshApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            match handle_dropped_files(dropped, &mut self.player, &mut self.playlist) {
-                Ok(()) => self.state.error = None,
-                Err(error) => self.state.error = Some(error),
+            if let Some(session) = &self.session {
+                let result = session.with_player(|player| {
+                    handle_dropped_files(dropped, player, &mut self.playlist)
+                });
+                match result {
+                    Some(Ok(())) => self.state.error = None,
+                    Some(Err(error)) => self.state.error = Some(error),
+                    None => {}
+                }
             }
         }
 
-        self.player.drain_events(&mut self.state);
-        self.player.sync_state(&mut self.state);
+        if let Some(session) = &self.session {
+            session.with_player(|player| {
+                player.drain_events(&mut self.state);
+                player.sync_state(&mut self.state);
+            });
+        }
         self.auto_advance();
         self.apply_commands(&ctx);
 
@@ -285,9 +345,15 @@ impl eframe::App for PakhshApp {
             &self.state,
             &self.playlist,
             &mut self.callbacks,
-            self.render.as_ref(),
+            self.session.as_ref(),
             self.fullscreen,
         );
+    }
+
+    fn on_exit(&mut self, gl: Option<&egui_glow::glow::Context>) {
+        if let Some(session) = self.session.take() {
+            session.shutdown(gl);
+        }
     }
 }
 

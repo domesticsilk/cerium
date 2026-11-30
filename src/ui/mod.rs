@@ -1,12 +1,13 @@
 pub mod controls;
 pub mod theme;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::playlist::Playlist;
-use crate::render::{paint as paint_mpv, MpvRenderContext};
+use crate::render::RenderSession;
 use crate::state::{view_for_state, PlaybackState, View};
 
 use controls::{fade, short};
@@ -85,7 +86,7 @@ pub fn root_ui(
     state: &PlaybackState,
     playlist: &Playlist,
     callbacks: &mut UiCallbacks,
-    render: Option<&MpvRenderContext>,
+    render: Option<&Arc<RenderSession>>,
     fullscreen: bool,
 ) {
     let ctx = ui.ctx().clone();
@@ -101,8 +102,8 @@ pub fn root_ui(
     ui.painter().rect_filled(area, 0.0, theme::background());
 
     if view == View::Video {
-        if let Some(context) = render {
-            ui.painter().add(paint_mpv(context, area));
+        if let Some(session) = render {
+            ui.painter().add(session.paint(area));
         }
     }
 
