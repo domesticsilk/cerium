@@ -176,9 +176,11 @@ mod tests {
 
     #[test]
     fn loading_gives_loading_view() {
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Loading;
-        state.pending_path = Some(PathBuf::from("clip.mkv"));
+        let state = PlaybackState {
+            phase: Phase::Loading,
+            pending_path: Some(PathBuf::from("clip.mkv")),
+            ..Default::default()
+        };
         assert_eq!(view_for_state(&state), View::Loading);
     }
 
@@ -200,10 +202,12 @@ mod tests {
 
     #[test]
     fn view_follows_track_types_not_the_extension() {
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Ready;
-        state.path = Some(PathBuf::from("song.mp3"));
-        state.has_video = true;
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            path: Some(PathBuf::from("song.mp3")),
+            has_video: true,
+            ..Default::default()
+        };
         assert_eq!(view_for_state(&state), View::Video);
 
         state.path = Some(PathBuf::from("clip.mkv"));
@@ -213,10 +217,12 @@ mod tests {
 
     #[test]
     fn open_error_keeps_ready_playback() {
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Ready;
-        state.path = Some(PathBuf::from("clip.mkv"));
-        state.has_video = true;
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            path: Some(PathBuf::from("clip.mkv")),
+            has_video: true,
+            ..Default::default()
+        };
         state.report_open_error(CeriumError::file_not_found());
         assert_eq!(view_for_state(&state), View::Video);
         assert!(state.notice.is_some());

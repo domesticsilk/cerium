@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+#[derive(Default)]
 pub struct Playlist {
     files: Vec<PathBuf>,
     current: Option<usize>,
@@ -7,10 +8,7 @@ pub struct Playlist {
 
 impl Playlist {
     pub fn new() -> Self {
-        Self {
-            files: Vec::new(),
-            current: None,
-        }
+        Self::default()
     }
 
     pub fn push(&mut self, path: PathBuf) {
@@ -48,7 +46,7 @@ impl Playlist {
             .map(PathBuf::as_path)
     }
 
-    pub fn next(&mut self) -> Option<PathBuf> {
+    pub fn advance(&mut self) -> Option<PathBuf> {
         let next = self.current.and_then(|c| c.checked_add(1))?;
         let path = self.files.get(next)?.clone();
         self.current = Some(next);
@@ -57,6 +55,10 @@ impl Playlist {
 
     pub fn len(&self) -> usize {
         self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
     }
 
     pub fn entries(&self) -> &[PathBuf] {
@@ -74,8 +76,8 @@ mod tests {
         let mut p = Playlist::new();
         p.push(PathBuf::from("a.mkv"));
         p.push(PathBuf::from("b.mkv"));
-        assert_eq!(p.next(), Some(PathBuf::from("b.mkv")));
-        assert_eq!(p.next(), None);
+        assert_eq!(p.advance(), Some(PathBuf::from("b.mkv")));
+        assert_eq!(p.advance(), None);
     }
 
     #[test]

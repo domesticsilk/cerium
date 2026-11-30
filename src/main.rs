@@ -370,7 +370,7 @@ impl PakhshApp {
         let Some(session) = &self.session else {
             return;
         };
-        if let Some(next) = self.playlist.next() {
+        if let Some(next) = self.playlist.advance() {
             let result = session.with_player(|player| player.load(&next, &mut self.state));
             if let Some(Err(error)) = result {
                 self.state.report_open_error(error);

@@ -1,0 +1,23 @@
+Cerium — NOTICE
+
+Copyright (c) 2026 the Cerium contributors.
+
+The project licence has not been chosen. This file grants no licence; it records
+the third-party components currently linked or shipped.
+
+Direct dependencies:
+- eframe / egui / egui_glow — MIT OR Apache-2.0
+- libmpv2 — MIT
+- raw-window-handle — MIT OR Apache-2.0
+- log — MIT OR Apache-2.0
+- env_logger — MIT OR Apache-2.0
+- serde — MIT OR Apache-2.0
+- toml — MIT OR Apache-2.0
+
+System libraries (not distributed with this source tree):
+- mpv / libmpv — GPL-2.0-or-later or LGPL-2.1-or-later, depending on the build
+- FFmpeg — LGPL-2.1-or-later, with optional GPL parts depending on the build
+- OpenGL loader and drivers — vendor licences
+
+The final licence review must confirm compatibility with the libmpv build used
+for release. This notice is a placeholder, not legal advice.

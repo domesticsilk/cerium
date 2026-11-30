@@ -99,11 +99,11 @@ pub fn install_fonts(ctx: &egui::Context) {
         .or_default()
         .insert(0, SANS.into());
 
-    let semibold = sf("SF-Pro-Text-Semibold.otf").and_then(|data| {
+    let semibold = sf("SF-Pro-Text-Semibold.otf").map(|data| {
         fonts
             .font_data
             .insert("pakhsh-semibold-font".into(), Arc::new(data));
-        Some("pakhsh-semibold-font")
+        "pakhsh-semibold-font"
     });
     fonts.families.insert(
         FontFamily::Name(SEMIBOLD.into()),
@@ -113,11 +113,11 @@ pub fn install_fonts(ctx: &egui::Context) {
         ],
     );
 
-    let display = sf("SF-Pro-Display-Semibold.otf").and_then(|data| {
+    let display = sf("SF-Pro-Display-Semibold.otf").map(|data| {
         fonts
             .font_data
             .insert("pakhsh-display-font".into(), Arc::new(data));
-        Some("pakhsh-display-font")
+        "pakhsh-display-font"
     });
     fonts.families.insert(
         FontFamily::Name(DISPLAY.into()),
@@ -127,11 +127,11 @@ pub fn install_fonts(ctx: &egui::Context) {
         ],
     );
 
-    let mono = sf("SFWindows/SF-Mono-Regular.otf").and_then(|data| {
+    let mono = sf("SFWindows/SF-Mono-Regular.otf").map(|data| {
         fonts
             .font_data
             .insert("pakhsh-mono-font".into(), Arc::new(data));
-        Some("pakhsh-mono-font")
+        "pakhsh-mono-font"
     });
     fonts.families.insert(
         FontFamily::Name(MONO.into()),

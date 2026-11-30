@@ -490,8 +490,10 @@ mod tests {
     #[test]
     fn paused_and_eof_properties_gate_playing() {
         let mut player = Player::new().unwrap();
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Ready;
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            ..Default::default()
+        };
         player.apply_property("pause", Value::Flag(false), &mut state);
         assert!(state.playing);
         player.apply_property("pause", Value::Flag(true), &mut state);
@@ -525,8 +527,10 @@ mod tests {
     #[test]
     fn position_poll_is_throttled_to_ten_hertz() {
         let mut player = Player::new().unwrap();
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Ready;
+        let mut state = PlaybackState {
+            phase: Phase::Ready,
+            ..Default::default()
+        };
         let recent = Instant::now();
         player.last_time_poll = Some(recent);
         player.sync_state(&mut state);
@@ -541,8 +545,10 @@ mod tests {
     #[test]
     fn loading_that_outlives_the_deadline_fails() {
         let mut player = Player::new().unwrap();
-        let mut state = PlaybackState::default();
-        state.phase = Phase::Loading;
+        let mut state = PlaybackState {
+            phase: Phase::Loading,
+            ..Default::default()
+        };
         player.load_started = Some(Instant::now() - LOAD_TIMEOUT - Duration::from_millis(1));
         player.sync_state(&mut state);
         assert_eq!(state.phase, Phase::Error);

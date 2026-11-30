@@ -12,6 +12,8 @@ use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
 
 use controls::{fade, short};
 
+type TrackCallback = Box<dyn FnMut(&str, i64)>;
+
 pub struct UiCallbacks {
     pub on_toggle_play: Box<dyn FnMut()>,
     pub on_seek: Box<dyn FnMut(f64)>,
@@ -20,7 +22,7 @@ pub struct UiCallbacks {
     pub on_fullscreen: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
-    pub on_track: Box<dyn FnMut(&str, i64)>,
+    pub on_track: TrackCallback,
     pub on_maximize: Box<dyn FnMut()>,
     pub on_minimize: Box<dyn FnMut()>,
     pub on_close: Box<dyn FnMut()>,
@@ -138,13 +140,15 @@ fn handle_resize(ui: &Ui, area: Rect, enabled: bool) {
             ui.scope_id().with(("resize", direction as u8)),
             Sense::click(),
         );
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(resize_cursor(direction));
-        }
         let pressed = ui.input(|input| input.pointer.any_pressed());
         if response.is_pointer_button_down_on() && pressed {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+    if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+        if let Some(direction) = resize_direction(pointer, area) {
+            ui.ctx().set_cursor_icon(resize_cursor(direction));
         }
     }
 }
@@ -666,7 +670,7 @@ fn error_state(ui: &mut Ui, area: Rect, state: &PlaybackState, callbacks: &mut U
     }
     x += copy_width + gap;
 
-    let details_id = Id::new("cerium_error_details");
+    let details_id = ui.scope_id().with("cerium-error-details");
     let mut open = ui
         .ctx()
         .data(|data| data.get_temp::<bool>(details_id).unwrap_or(false));
@@ -795,25 +799,27 @@ fn mask_corners(ui: &Ui, area: Rect) {
         for step in 1..=12 {
             let angle = start + (std::f32::consts::FRAC_PI_2) * step as f32 / 12.0;
             let point = center + Vec2::new(angle.cos() * radius, angle.sin() * radius);
-            let mut mesh = egui::Mesh::default();
-            mesh.vertices = vec![
-                egui::epaint::Vertex {
-                    pos: corner,
-                    uv: egui::epaint::WHITE_UV,
-                    color: theme::background(),
-                },
-                egui::epaint::Vertex {
-                    pos: previous,
-                    uv: egui::epaint::WHITE_UV,
-                    color: theme::background(),
-                },
-                egui::epaint::Vertex {
-                    pos: point,
-                    uv: egui::epaint::WHITE_UV,
-                    color: theme::background(),
-                },
-            ];
-            mesh.indices = vec![0, 1, 2];
+            let mesh = egui::Mesh {
+                indices: vec![0, 1, 2],
+                vertices: vec![
+                    egui::epaint::Vertex {
+                        pos: corner,
+                        uv: egui::epaint::WHITE_UV,
+                        color: theme::background(),
+                    },
+                    egui::epaint::Vertex {
+                        pos: previous,
+                        uv: egui::epaint::WHITE_UV,
+                        color: theme::background(),
+                    },
+                    egui::epaint::Vertex {
+                        pos: point,
+                        uv: egui::epaint::WHITE_UV,
+                        color: theme::background(),
+                    },
+                ],
+                texture_id: Default::default(),
+            };
             ui.painter().add(Shape::mesh(mesh));
             previous = point;
         }
@@ -960,9 +966,11 @@ mod tests {
 
     #[test]
     fn view_for_state_audio_only() {
-        let mut state = PlaybackState::default();
-        state.path = Some(PathBuf::from("song.wav"));
-        state.duration = 120.0;
+        let state = PlaybackState {
+            path: Some(PathBuf::from("song.wav")),
+            duration: 120.0,
+            ..Default::default()
+        };
         assert_eq!(view_for_state(&state), View::AudioOnly);
         assert_eq!(accent(), egui::Color32::from_hex("#0A84FF").unwrap());
     }
