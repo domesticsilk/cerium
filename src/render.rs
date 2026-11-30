@@ -63,6 +63,8 @@ struct Target {
 pub struct RenderStats {
     pub frames: u64,
     pub failures: u64,
+    /// Total wall time spent in paint callbacks, microseconds.
+    pub paint_micros: u64,
     pub last_error: Option<String>,
 }
 
@@ -194,6 +196,7 @@ impl RenderSession {
 
     fn paint_inner(&self, info: &PaintCallbackInfo, painter: &Painter) {
         debug_assert_eq!(std::thread::current().id(), self.thread);
+        let paint_start = Instant::now();
         let viewport = info.viewport_in_pixels();
         let (width, height) = (viewport.width_px, viewport.height_px);
         if width <= 0 || height <= 0 {
@@ -252,6 +255,9 @@ impl RenderSession {
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.color_mask(true, true, true, true);
+        }
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.paint_micros += paint_start.elapsed().as_micros() as u64;
         }
     }
 

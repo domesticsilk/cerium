@@ -129,7 +129,8 @@ impl Hwdec {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AutoSafe => "auto-safe",
-            Self::Off => "off",
+            // The TOML value is "off"; mpv's value for disabled is "no".
+            Self::Off => "no",
             Self::Auto => "auto",
             Self::Vaapi => "vaapi",
             Self::Nvdec => "nvdec",
@@ -259,6 +260,12 @@ mod tests {
         assert_eq!(settings.subtitles.position, 100);
         assert_eq!(settings.history.recent_limit, 50);
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn hwdec_off_speaks_mpv() {
+        // mpv rejects "off"; "no" is its disabled value.
+        assert_eq!(Hwdec::Off.as_str(), "no");
     }
 
     #[test]

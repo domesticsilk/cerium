@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 
@@ -55,10 +56,15 @@ struct PakhshApp {
     display: DisplayKind,
     settings: Settings,
     settings_warnings: Vec<String>,
+    started: Instant,
+    frames: u64,
+    last_stats: Instant,
+    last_stats_frames: u64,
+    logged_playback: bool,
 }
 
 impl PakhshApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, started: Instant) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
 
@@ -233,6 +239,11 @@ impl PakhshApp {
             display,
             settings,
             settings_warnings,
+            started,
+            frames: 0,
+            last_stats: started,
+            last_stats_frames: 0,
+            logged_playback: false,
         }
     }
 
@@ -292,6 +303,37 @@ impl PakhshApp {
             }
         }
         lines.join("\n")
+    }
+
+    fn log_stats(&self, ui_fps: f64) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let render_frames = session.stats().frames;
+        let paint_millis = session.stats().paint_micros / 1000;
+        session.with_player(|player| {
+            let drops: i64 = player
+                .handle()
+                .get_property("frame-drop-count")
+                .unwrap_or(-1);
+            let decoder_drops: i64 = player
+                .handle()
+                .get_property("decoder-frame-drop-count")
+                .unwrap_or(-1);
+            let mistimed: i64 = player
+                .handle()
+                .get_property("mistimed-frame-count")
+                .unwrap_or(-1);
+            let vf_fps: f64 = player
+                .handle()
+                .get_property("estimated-vf-fps")
+                .unwrap_or(0.0);
+            log::info!(
+                "stats: pos {:.1} s, drops {drops} (decoder {decoder_drops}, mistimed {mistimed}), vf-fps {vf_fps:.2}, hwdec {}, ui-fps {ui_fps:.1}, render-frames {render_frames}, paint-ms {paint_millis}",
+                self.state.position,
+                self.state.hwdec.as_deref().unwrap_or("unknown")
+            );
+        });
     }
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
@@ -387,6 +429,29 @@ impl eframe::App for PakhshApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        self.frames += 1;
+        // The second frame means the first one reached the screen.
+        if self.frames == 2 {
+            log::info!(
+                "startup: first frame after {} ms",
+                self.started.elapsed().as_millis()
+            );
+        }
+        if !self.logged_playback && self.state.playing && self.state.position > 0.0 {
+            self.logged_playback = true;
+            log::info!(
+                "playback: first playback after {} ms",
+                self.started.elapsed().as_millis()
+            );
+        }
+        if self.state.playing && self.last_stats.elapsed() >= Duration::from_secs(10) {
+            let elapsed = self.last_stats.elapsed().as_secs_f64();
+            let ui_fps = (self.frames - self.last_stats_frames) as f64 / elapsed;
+            self.last_stats = Instant::now();
+            self.last_stats_frames = self.frames;
+            self.log_stats(ui_fps);
+        }
 
         if self.fullscreen != self.sent_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -501,6 +566,7 @@ impl eframe::App for PakhshApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -516,7 +582,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "pakhsh",
         options,
-        Box::new(|cc| Ok(Box::new(PakhshApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| Ok(Box::new(PakhshApp::new(cc, started)) as Box<dyn eframe::App>)),
     )
 }
 
