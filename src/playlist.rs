@@ -52,6 +52,10 @@ impl Playlist {
     pub fn len(&self) -> usize {
         self.files.len()
     }
+
+    pub fn entries(&self) -> &[PathBuf] {
+        &self.files
+    }
 }
 
 #[cfg(test)]
