@@ -13,6 +13,8 @@ pub struct PlaybackState {
     pub subtitle_tracks: Vec<String>,
     pub audio_id: Option<i64>,
     pub subtitle_id: Option<i64>,
+    pub hwdec: Option<String>,
+    pub hwdec_interop: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

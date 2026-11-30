@@ -98,10 +98,16 @@ unsafe impl Sync for RenderSession {}
 
 impl RenderSession {
     pub fn new(
-        player: Player,
+        mut player: Player,
         proc: ProcAddress,
         display: DisplayKind,
     ) -> Result<Arc<Self>, String> {
+        if display == DisplayKind::None {
+            // Linux hardware decoding needs the X11/Wayland display in the
+            // render context; without it mpv would try and fail per file.
+            log::warn!("no native display handle; hardware decoding disabled");
+            let _ = player.handle_mut().set_property("hwdec", "no");
+        }
         let mut params: Vec<RenderParam<ProcAddress>> = vec![
             RenderParam::ApiType(RenderParamApiType::OpenGl),
             RenderParam::InitParams(OpenGLInitParams {

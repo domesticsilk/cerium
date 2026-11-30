@@ -19,6 +19,7 @@ impl Player {
             init.set_option("osc", "no")?;
             init.set_option("input-default-bindings", "no")?;
             init.set_option("force-window", "no")?;
+            init.set_option("hwdec", "auto-safe")?;
             Ok(())
         })?;
         Ok(Self {
@@ -55,10 +56,15 @@ impl Player {
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline {
             if self.mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0 {
-                return Ok(());
+                break;
             }
             thread::sleep(Duration::from_millis(10));
         }
+        let hwdec = self
+            .mpv
+            .get_property::<String>("hwdec-current")
+            .unwrap_or_default();
+        log::debug!("loaded {} (hwdec {hwdec:?})", path.display());
         Ok(())
     }
 
@@ -136,6 +142,8 @@ impl Player {
         }
         state.audio_id = self.mpv.get_property::<i64>("aid").ok();
         state.subtitle_id = self.mpv.get_property::<i64>("sid").ok();
+        state.hwdec = self.mpv.get_property::<String>("hwdec-current").ok();
+        state.hwdec_interop = self.mpv.get_property::<String>("hwdec-interop").ok();
     }
 
     pub fn track_lists(&self) -> (Vec<String>, Vec<String>) {
@@ -178,5 +186,16 @@ impl Player {
             id.to_string()
         };
         let _ = self.mpv.set_property(property, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_auto_safe_hardware_decoding() {
+        let player = Player::new().expect("mpv must initialize");
+        assert_eq!(player.get_option("hwdec").as_deref(), Some("auto-safe"));
     }
 }
