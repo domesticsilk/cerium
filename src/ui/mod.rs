@@ -468,6 +468,15 @@ pub fn root_ui(
 
     ui.painter().rect_filled(area, 0.0, theme::background());
 
+    // Drag the empty surface of every non-player view to move the frameless
+    // window; buttons added later keep their own clicks and drags.
+    if !fullscreen && !matches!(view, View::Video | View::AudioOnly) {
+        let surface = ui.interact(area, ui.scope_id().with("surface-drag"), Sense::drag());
+        if surface.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
     let keep_frame = keeps_last_frame(state);
     if view == View::Video || keep_frame {
         if let Some(session) = render {
@@ -543,7 +552,14 @@ pub fn root_ui(
 
     if view == View::Video {
         let clickable = video_click_rect(area);
-        let click = ui.interact(clickable, ui.scope_id().with("video-click"), Sense::click());
+        let click = ui.interact(
+            clickable,
+            ui.scope_id().with("video-click"),
+            Sense::click_and_drag(),
+        );
+        if click.drag_started() && !fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         let center_clicked =
             controls::center_transport(ui, stage.center(), state.playing, opacity, callbacks);
         if click.clicked() && !center_clicked {
@@ -554,7 +570,14 @@ pub fn root_ui(
         }
         surface_menu(&click, state, fullscreen, pinned, pin_supported, callbacks);
     } else if view == View::AudioOnly {
-        let background = ui.interact(area, ui.scope_id().with("audio-background"), Sense::click());
+        let background = ui.interact(
+            area,
+            ui.scope_id().with("audio-background"),
+            Sense::click_and_drag(),
+        );
+        if background.drag_started() && !fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         audio_art(ui, stage, &title);
         let transport_y = if stage.height() < 240.0 {
             stage.bottom() - 30.0
@@ -1674,6 +1697,167 @@ mod tests {
         assert_eq!(close.right(), area.right());
         assert_eq!(window_button_rect(area, 0, 4).left(), area.right() - 160.0);
         assert_eq!(window_button_rect(area, 0, 3).left(), area.right() - 120.0);
+    }
+
+    fn root_frame(
+        ctx: &egui::Context,
+        state: &PlaybackState,
+        playlist: &crate::playlist::Playlist,
+        callbacks: &mut super::UiCallbacks,
+        thumbs: &mut crate::thumbs::Thumbnailer,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(window_area()),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    super::root_ui(
+                        ui,
+                        state,
+                        playlist,
+                        callbacks,
+                        None,
+                        false,
+                        false,
+                        true,
+                        &[],
+                        thumbs,
+                        false,
+                    );
+                });
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    fn video_state() -> PlaybackState {
+        PlaybackState {
+            path: Some(PathBuf::from("clip.mkv")),
+            phase: Phase::Ready,
+            has_video: true,
+            duration: 30.0,
+            volume: 70.0,
+            ..Default::default()
+        }
+    }
+
+    fn drag_started(output: &egui::FullOutput) -> bool {
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::StartDrag))
+            })
+    }
+
+    #[test]
+    fn dragging_the_video_moves_the_window() {
+        use crate::playlist::Playlist;
+        use crate::thumbs::Thumbnailer;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        let state = video_state();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("clip.mkv"));
+        let mut callbacks = callbacks();
+        let mut thumbs = Thumbnailer::new();
+        let start = egui::pos2(640.0, 360.0);
+        let modifiers = egui::Modifiers::default();
+
+        root_frame(&ctx, &state, &playlist, &mut callbacks, &mut thumbs, vec![]);
+        root_frame(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+            ],
+        );
+        let output = root_frame(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            vec![egui::Event::PointerMoved(start + egui::vec2(40.0, 20.0))],
+        );
+        assert!(
+            drag_started(&output),
+            "drag on the video must move the window"
+        );
+    }
+
+    #[test]
+    fn clicking_the_video_still_toggles_playback() {
+        use crate::playlist::Playlist;
+        use crate::thumbs::Thumbnailer;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        let state = video_state();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("clip.mkv"));
+        let clicks = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&clicks);
+        let mut callbacks = callbacks();
+        callbacks.on_toggle_play = Box::new(move || counted.set(counted.get() + 1));
+        let mut thumbs = Thumbnailer::new();
+        let start = egui::pos2(640.0, 360.0);
+        let modifiers = egui::Modifiers::default();
+
+        root_frame(&ctx, &state, &playlist, &mut callbacks, &mut thumbs, vec![]);
+        root_frame(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+            ],
+        );
+        let output = root_frame(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            }],
+        );
+        assert!(!drag_started(&output));
+        assert_eq!(clicks.get(), 1, "a plain click must still toggle playback");
     }
 
     fn callbacks() -> super::UiCallbacks {
