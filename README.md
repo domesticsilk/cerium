@@ -153,8 +153,10 @@ implemented. What remains before 1.0:
 - a human usability gate and a screen-reader pass;
 - performance and soak evidence on real GPU hardware, including display pacing.
 
-No release packages are published yet. Linux is the target; network streams, a media library,
-plugins, MPRIS and media keys are deliberately out of 1.0.
+A pre-1.0 x86_64 binary is attached to the
+[v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0); building from source
+is still the recommended path. Linux is the target; network streams, a media library, plugins,
+MPRIS and media keys are deliberately out of 1.0.
 
 ## Test
 
