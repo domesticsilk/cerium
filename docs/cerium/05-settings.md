@@ -22,7 +22,7 @@ inspector is more honest and less dangerous than a text box that can set `vo=nul
 | Preferences | `$XDG_CONFIG_HOME/cerium/settings.toml` (default `~/.config/cerium/settings.toml`) |
 | Session state | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, playlist, window) |
 | Cache | `$XDG_CACHE_HOME/cerium/` (empty in 1.0; reserved) |
-| Screenshots | `$XDG_PICTURES_DIR/Cerium/` when screenshots arrive (P2) |
+| Screenshots | `$XDG_PICTURES_DIR/Cerium/` |
 | Format | TOML, `schema_version = 1`, typed tables, no free-form values |
 | Permissions | `0600` file, `0700` directory |
 | Writes | Debounced 300 ms, atomic: temp file in the same directory, fsync, rename; previous file kept as `.bak` |
@@ -240,7 +240,7 @@ There is no raw key/value editor, no custom `mpv.conf` include, and no arbitrary
 | Playback speed persistence | Surprising across files. Speed is session state. | P2 as “keep speed” opt-in |
 | Always-on-top at startup | It is a session toggle, not a preference. The window remembers it only while running. | P2 if requested |
 | Window position | Wayland compositors own placement; saving it creates a lie. X11 position is saved only when `remember_geometry` is on. | Already covered |
-| Screenshot format/directory | Feature is P2. | P2 |
+| Screenshot format/directory | Current frame saves as PNG to `$XDG_PICTURES_DIR/Cerium/`; neither is a setting. | P2 for format choice |
 | Subtitle font family, colours, ASS override | Basic styling only in 1.0; a full subtitle style editor is P2. | P2 |
 | Telemetry, crash upload | Product refuses it. | Never |
 
@@ -289,9 +289,11 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `chapter_prev` / `chapter_next` | `Ctrl+Left` / `Ctrl+Right` | global, `playback.chapter_skip` |
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
+| `loop_ab_start` / `loop_ab_end` | `Shift+[` / `Shift+]` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |
 | `subtitles_toggle` | `V` | global |
+| `screenshot` | `Ctrl+S` | global |
 | `media_info` | `I` | global |
 
 Only actions Cerium implements appear here; the registry and this table move together. The

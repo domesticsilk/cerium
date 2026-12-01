@@ -18,7 +18,7 @@ binary, window title and documentation are `cerium`.
    loading can block the UI for one second. These are P0 defects.
 3. **Cerium 1.0 is a local player, not a media centre.** Playback, subtitles, audio tracks,
    playlist, recent files, resume, chapters, speed, settings, shortcuts, and a coherent window.
-   No library, network, plugins, light theme, MPRIS, or single-instance behaviour in 1.0.
+   No library, network, plugins, light theme, or single-instance behaviour in 1.0.
 4. **One identity.** The Cerium mark, warm off-white on near-black, a single amber accent, and
    Instrument Sans with IBM Plex Mono for timecode. Amber is reserved for state, not decoration.
 5. **Every control is real.** A setting ships only when it maps to a verified application or

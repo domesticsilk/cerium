@@ -108,6 +108,8 @@ pub enum Action {
     ToggleMute,
     ToggleFullscreen,
     Loop,
+    LoopABStart,
+    LoopABEnd,
     SpeedUp,
     SpeedDown,
     SpeedReset,
@@ -116,6 +118,7 @@ pub enum Action {
     ChapterPrev,
     ChapterNext,
     SubtitlesToggle,
+    Screenshot,
     MediaInfo,
     Settings,
     CloseWindow,
@@ -139,6 +142,8 @@ impl Action {
         Self::ToggleMute,
         Self::ToggleFullscreen,
         Self::Loop,
+        Self::LoopABStart,
+        Self::LoopABEnd,
         Self::SpeedUp,
         Self::SpeedDown,
         Self::SpeedReset,
@@ -147,6 +152,7 @@ impl Action {
         Self::ChapterPrev,
         Self::ChapterNext,
         Self::SubtitlesToggle,
+        Self::Screenshot,
         Self::MediaInfo,
         Self::Settings,
         Self::CloseWindow,
@@ -170,6 +176,8 @@ impl Action {
             Self::ToggleMute => "mute",
             Self::ToggleFullscreen => "fullscreen",
             Self::Loop => "loop",
+            Self::LoopABStart => "loop_ab_start",
+            Self::LoopABEnd => "loop_ab_end",
             Self::SpeedUp => "speed_up",
             Self::SpeedDown => "speed_down",
             Self::SpeedReset => "speed_reset",
@@ -178,6 +186,7 @@ impl Action {
             Self::ChapterPrev => "chapter_prev",
             Self::ChapterNext => "chapter_next",
             Self::SubtitlesToggle => "subtitles_toggle",
+            Self::Screenshot => "screenshot",
             Self::MediaInfo => "media_info",
             Self::Settings => "settings",
             Self::CloseWindow => "close_window",
@@ -202,6 +211,8 @@ impl Action {
             Self::ToggleMute => "Mute",
             Self::ToggleFullscreen => "Fullscreen",
             Self::Loop => "Loop",
+            Self::LoopABStart => "A–B loop: set A",
+            Self::LoopABEnd => "A–B loop: set B",
             Self::SpeedUp => "Faster",
             Self::SpeedDown => "Slower",
             Self::SpeedReset => "Normal speed",
@@ -210,6 +221,7 @@ impl Action {
             Self::ChapterPrev => "Previous chapter",
             Self::ChapterNext => "Next chapter",
             Self::SubtitlesToggle => "Subtitles",
+            Self::Screenshot => "Take screenshot",
             Self::MediaInfo => "Media information",
             Self::Settings => "Settings",
             Self::CloseWindow => "Close window",
@@ -234,6 +246,8 @@ impl Action {
             Self::ToggleMute => &["M"],
             Self::ToggleFullscreen => &["F"],
             Self::Loop => &["L"],
+            Self::LoopABStart => &["Shift+OpenBracket"],
+            Self::LoopABEnd => &["Shift+CloseBracket"],
             Self::SpeedUp => &["CloseBracket"],
             Self::SpeedDown => &["OpenBracket"],
             Self::SpeedReset => &["Backspace"],
@@ -242,6 +256,7 @@ impl Action {
             Self::ChapterPrev => &["Ctrl+Left"],
             Self::ChapterNext => &["Ctrl+Right"],
             Self::SubtitlesToggle => &["V"],
+            Self::Screenshot => &["Ctrl+S"],
             Self::MediaInfo => &["I"],
             Self::Settings => &["Ctrl+Comma"],
             Self::CloseWindow => &["Ctrl+W"],
@@ -431,6 +446,18 @@ impl Keymap {
             .map(|(action, _)| *action)
     }
 
+    /// Prefer the layout key, then the physical key, so shifted punctuation
+    /// (`{`) still matches its unshifted binding (`Shift+[`).
+    pub fn action_for_event(
+        &self,
+        key: egui::Key,
+        physical: Option<egui::Key>,
+        modifiers: &egui::Modifiers,
+    ) -> Option<Action> {
+        self.action_for(key, modifiers)
+            .or_else(|| physical.and_then(|key| self.action_for(key, modifiers)))
+    }
+
     pub fn bindings(&self) -> &[(Action, Vec<Chord>)] {
         &self.bindings
     }
@@ -523,6 +550,27 @@ mod tests {
                 Some(*action)
             );
         }
+    }
+
+    #[test]
+    fn shifted_punctuation_falls_back_to_the_physical_key() {
+        let keymap = Keymap::defaults();
+        assert_eq!(
+            keymap.action_for_event(
+                egui::Key::OpenCurlyBracket,
+                Some(egui::Key::OpenBracket),
+                &egui::Modifiers::SHIFT,
+            ),
+            Some(Action::LoopABStart)
+        );
+        assert_eq!(
+            keymap.action_for_event(
+                egui::Key::CloseCurlyBracket,
+                Some(egui::Key::CloseBracket),
+                &egui::Modifiers::SHIFT,
+            ),
+            Some(Action::LoopABEnd)
+        );
     }
 
     #[test]

@@ -646,6 +646,7 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-bidi",
+ "zbus",
 ]
 
 [[package]]

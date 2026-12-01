@@ -178,12 +178,15 @@ impl Player {
         state.subtitle_tracks.clear();
         state.chapters.clear();
         state.chapter = None;
+        state.loop_a = None;
+        state.loop_b = None;
         state.has_video = false;
         state.has_cover = false;
         state.audio_id = None;
         state.subtitle_id = None;
         // Speed is session state and resets per file (PLY-05); loop survives.
         let _ = self.mpv.set_property("speed", 1.0);
+        self.set_ab_loop(None, None);
         self.eof = false;
         self.tracks_dirty = false;
         self.chapters_dirty = false;
@@ -222,6 +225,8 @@ impl Player {
         state.subtitle_tracks.clear();
         state.chapters.clear();
         state.chapter = None;
+        state.loop_a = None;
+        state.loop_b = None;
         state.has_video = false;
         state.has_cover = false;
         state.audio_id = None;
@@ -306,6 +311,21 @@ impl Player {
         };
         let _ = self.mpv.set_property("loop-file", file);
         let _ = self.mpv.set_property("loop-playlist", playlist);
+    }
+
+    /// `None` disables the corresponding A–B endpoint.
+    pub fn set_ab_loop(&mut self, a: Option<f64>, b: Option<f64>) {
+        let a = a.map_or_else(|| "no".to_string(), |seconds| seconds.to_string());
+        let b = b.map_or_else(|| "no".to_string(), |seconds| seconds.to_string());
+        let _ = self.mpv.set_property("ab-loop-a", a.as_str());
+        let _ = self.mpv.set_property("ab-loop-b", b.as_str());
+    }
+
+    /// Write the current frame, subtitles included, to `path`.
+    pub fn screenshot(&mut self, path: &Path) -> Result<(), PlayerError> {
+        let path = path.to_string_lossy();
+        self.mpv
+            .command("screenshot-to-file", &[path.as_ref(), "subtitles"])
     }
 
     pub fn drain_events(&mut self, state: &mut PlaybackState) {

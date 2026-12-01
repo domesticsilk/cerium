@@ -92,7 +92,7 @@ with `appstreamcli validate --no-net`.
 | Settings | `XDG_CONFIG_HOME` | `~/.config` | `cerium/settings.toml` |
 | State | `XDG_STATE_HOME` | `~/.local/state` | `cerium/session.toml`, crash files |
 | Cache | `XDG_CACHE_HOME` | `~/.cache` | `cerium/` (empty in 1.0) |
-| Pictures | `XDG_PICTURES_DIR` | `~/Pictures` | `Cerium/` screenshots (P2) |
+| Pictures | `XDG_PICTURES_DIR` | `~/Pictures` | `Cerium/` screenshots |
 | Runtime | `XDG_RUNTIME_DIR` | required | Lock/socket if single instance arrives (P2) |
 
 Rules:
@@ -320,7 +320,7 @@ behaviour, fullscreen, monitor hotplug, suspend/resume, audio device switch, err
 - No native window shadow on Linux frameless windows; the hairline is the edge.
 - No window position restore on Wayland.
 - No HDR passthrough, ICC profile handling, or Dolby Vision output.
-- No MPRIS, media keys, single instance, or screensaver inhibit (P2).
+- No single instance or screensaver inhibit (P2). MPRIS is available on the session bus.
 - No Flatpak in 1.0; source/PKGBUILD first.
 - Hardware decoding depends on driver/display-handle support; software fallback is always
   available.

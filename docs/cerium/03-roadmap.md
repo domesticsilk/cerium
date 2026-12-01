@@ -15,7 +15,7 @@ M1  Window & state    window controls, resize, settings/session store, picker, r
 M2  1.0 playback      tracks, subtitles, speed, frame step, loop, chapters, playlist, shortcuts
 M3  1.0 interface     design system, settings UI, about, diagnostics, accessibility, errors
 M4  1.0 release       packaging, desktop/MIME/AppStream, performance and soak evidence
-M5  1.1              MPRIS, screenshots, A-B loop, delays, reorder/search, Flatpak
+M5  1.1              delays, reorder/search, Flatpak
 ```
 
 ## M0 — Foundation

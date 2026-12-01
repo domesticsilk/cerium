@@ -454,6 +454,17 @@ fn seek_bar(
                 fade(color, opacity),
             );
         }
+        for point in [state.loop_a, state.loop_b].into_iter().flatten() {
+            let fraction = (point / duration).clamp(0.0, 1.0) as f32;
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(line.left() + line.width() * fraction, line.center().y),
+                    Vec2::new(2.0, 11.0),
+                ),
+                1.0,
+                fade(theme::accent(), opacity),
+            );
+        }
     }
 
     if active {

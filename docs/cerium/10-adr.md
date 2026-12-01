@@ -264,6 +264,10 @@ Some are P2; none may delay the gate.
 narrower 0.9 with no settings (rejected: the brief requires real settings and the product needs
 them).
 
+**Amendment 2026-12-01:** MPRIS, media keys, screenshots and A–B loop were promoted into 1.0
+after the foundation held and the gaps proved small and self-contained. The rest of the decision
+stands.
+
 **Revisit after:** 1.0 is stable and used; then the P2 list in the roadmap in order.
 
 ---

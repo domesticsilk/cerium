@@ -10,6 +10,7 @@ use cerium::brand;
 use cerium::input::{
     handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
 };
+use cerium::mpris;
 use cerium::player::Player;
 use cerium::playlist::Playlist;
 use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
@@ -31,6 +32,9 @@ enum Command {
     Volume(f64),
     Speed(f64),
     Loop(LoopMode),
+    LoopABStart,
+    LoopABEnd,
+    LoopABClear,
     FrameStep(bool),
     Chapter(i64),
     Fullscreen,
@@ -55,6 +59,7 @@ enum Command {
     OpenFile,
     OpenRecent(usize),
     ClearHistory,
+    Screenshot,
 }
 
 #[derive(Clone, Default)]
@@ -111,6 +116,7 @@ struct CeriumApp {
     about_text: String,
     restart_requested: bool,
     thumbnails: Thumbnailer,
+    mpris: Option<mpris::Service>,
 }
 
 impl CeriumApp {
@@ -297,6 +303,18 @@ impl CeriumApp {
                 let q = queue.clone();
                 move |mode| q.push(Command::Loop(mode))
             }),
+            on_loop_ab_start: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::LoopABStart)
+            }),
+            on_loop_ab_end: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::LoopABEnd)
+            }),
+            on_loop_ab_clear: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::LoopABClear)
+            }),
             on_fullscreen: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Fullscreen)
@@ -304,6 +322,10 @@ impl CeriumApp {
             on_stop: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Stop)
+            }),
+            on_screenshot: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Screenshot)
             }),
             on_pin: Box::new({
                 let q = queue.clone();
@@ -431,6 +453,7 @@ impl CeriumApp {
             about_text: String::new(),
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
+            mpris: mpris::Service::start(),
         };
         if !app.playlist.is_empty() {
             app.sync_playlist();
@@ -775,7 +798,135 @@ impl CeriumApp {
         }
     }
 
+    fn apply_mpris(&mut self, ctx: &egui::Context) {
+        let mut requests = Vec::new();
+        if let Some(service) = &self.mpris {
+            while let Some(request) = service.try_recv() {
+                requests.push(request);
+            }
+        }
+        for request in requests {
+            match request {
+                mpris::Request::Play => {
+                    if !self.state.playing {
+                        self.queue.push(Command::TogglePlay);
+                    }
+                }
+                mpris::Request::Pause => {
+                    if self.state.playing {
+                        self.queue.push(Command::TogglePlay);
+                    }
+                }
+                mpris::Request::PlayPause => self.queue.push(Command::TogglePlay),
+                mpris::Request::Stop => self.queue.push(Command::Stop),
+                mpris::Request::Next => {
+                    let next = self.playlist.index() + 1;
+                    if next < self.playlist.len() {
+                        self.queue.push(Command::Select(next));
+                    }
+                }
+                mpris::Request::Previous => {
+                    let index = self.playlist.index();
+                    if index > 0 {
+                        self.queue.push(Command::Select(index - 1));
+                    } else {
+                        self.queue.push(Command::Seek(0.0));
+                    }
+                }
+                mpris::Request::SeekBy(offset) => {
+                    if self.state.duration > 0.0 {
+                        let target = (self.state.position + offset).clamp(0.0, self.state.duration);
+                        self.queue.push(Command::Seek(target));
+                    }
+                }
+                mpris::Request::SetPosition(seconds) => {
+                    let target = if self.state.duration > 0.0 {
+                        seconds.min(self.state.duration)
+                    } else {
+                        seconds
+                    };
+                    self.queue.push(Command::Seek(target.max(0.0)));
+                }
+                mpris::Request::SetVolume(fraction) => {
+                    let limit = self.settings.audio.volume_limit.max();
+                    self.queue.push(Command::Volume(fraction * limit));
+                }
+                mpris::Request::SetLoop(mode) => self.queue.push(Command::Loop(mode)),
+                mpris::Request::Raise => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                mpris::Request::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn publish_mpris(&self) {
+        let Some(service) = &self.mpris else {
+            return;
+        };
+        let path = self.state.path.as_deref();
+        let title = path
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let limit = self.settings.audio.volume_limit.max();
+        let volume = (self.settings.audio.volume / limit).clamp(0.0, 1.0);
+        let index = self.playlist.index();
+        service.publish(mpris::Snapshot {
+            playing: self.state.playing,
+            has_media: path.is_some() && self.state.phase != Phase::Empty,
+            position: self.state.position,
+            duration: self.state.duration,
+            volume,
+            loop_status: self.state.loop_mode,
+            title,
+            url: path.map(mpris::file_url),
+            track_id: mpris::track_id(index),
+            index,
+            count: self.playlist.len(),
+        });
+    }
+
+    /// `Pictures/<name> <hh-mm-ss>.png`, never overwriting an earlier shot.
+    fn screenshot_target(&self) -> Result<PathBuf, String> {
+        let media = self
+            .state
+            .path
+            .as_deref()
+            .ok_or_else(|| "Open a video first.".to_string())?;
+        let stem = media
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("cerium");
+        let total = self.state.position.max(0.0) as u64;
+        let time = format!(
+            "{:02}-{:02}-{:02}",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        );
+        let dir = std::env::var_os("XDG_PICTURES_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures")))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Cerium");
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
+        let mut target = dir.join(format!("{stem} {time}.png"));
+        let mut copy = 2;
+        while target.exists() {
+            target = dir.join(format!("{stem} {time} ({copy}).png"));
+            copy += 1;
+        }
+        Ok(target)
+    }
+
     fn apply_commands(&mut self, ctx: &egui::Context) {
+        self.apply_mpris(ctx);
         for command in self.queue.drain() {
             match &command {
                 Command::MediaInfo => {
@@ -925,6 +1076,47 @@ impl CeriumApp {
                     self.state.loop_mode = mode;
                     session.with_player(|player| player.set_loop(mode));
                 }
+                Command::LoopABStart => {
+                    let position = self.state.position.max(0.0);
+                    self.state.loop_a = Some(position);
+                    if self.state.loop_b.is_some_and(|b| b <= position + 0.05) {
+                        self.state.loop_b = None;
+                    }
+                    session.with_player(|player| {
+                        player.set_ab_loop(self.state.loop_a, self.state.loop_b)
+                    });
+                }
+                Command::LoopABEnd => {
+                    let position = self.state.position.max(0.0);
+                    let mut started = false;
+                    match self.state.loop_a {
+                        Some(a) if position > a + 0.05 => {
+                            self.state.loop_b = Some(position);
+                            started = true;
+                        }
+                        Some(_) => {
+                            self.state.notice = Some("A–B loop: B must come after A.".to_string());
+                        }
+                        None => {
+                            self.state.notice = Some("A–B loop: set A first.".to_string());
+                        }
+                    }
+                    let a = self.state.loop_a;
+                    session.with_player(|player| {
+                        player.set_ab_loop(a, self.state.loop_b);
+                        // mpv picks up new A–B points only after a seek; jump to A to start.
+                        if started {
+                            if let Some(a) = a {
+                                player.seek_to(a);
+                            }
+                        }
+                    });
+                }
+                Command::LoopABClear => {
+                    self.state.loop_a = None;
+                    self.state.loop_b = None;
+                    session.with_player(|player| player.set_ab_loop(None, None));
+                }
                 Command::FrameStep(forward) => {
                     session.with_player(|player| player.frame_step(forward));
                 }
@@ -1013,6 +1205,19 @@ impl CeriumApp {
                     self.settings_debounce.mark(Instant::now());
                     session.with_player(|player| player.apply_subtitle_settings(style));
                 }
+                Command::Screenshot => match self.screenshot_target() {
+                    Ok(target) => match session.with_player(|player| player.screenshot(&target)) {
+                        Some(Ok(())) => {
+                            self.state.notice =
+                                Some(format!("Screenshot saved to {}", target.display()));
+                        }
+                        Some(Err(error)) => {
+                            self.state.notice = Some(format!("Screenshot failed: {error}"));
+                        }
+                        None => {}
+                    },
+                    Err(message) => self.state.notice = Some(message),
+                },
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
@@ -1132,22 +1337,23 @@ impl eframe::App for CeriumApp {
 
         // Collect first: Context::input holds egui's write lock, and dispatch calls
         // Context methods (popup checks, viewport commands) that take it again.
-        let keys: Vec<(egui::Key, egui::Modifiers)> = ui.input(|input| {
+        let keys: Vec<(egui::Key, Option<egui::Key>, egui::Modifiers)> = ui.input(|input| {
             input
                 .events
                 .iter()
                 .filter_map(|event| match event {
                     egui::Event::Key {
                         key,
+                        physical_key,
                         pressed: true,
                         modifiers,
                         ..
-                    } => Some((*key, *modifiers)),
+                    } => Some((*key, *physical_key, *modifiers)),
                     _ => None,
                 })
                 .collect()
         });
-        for (key, modifiers) in keys {
+        for (key, physical, modifiers) in keys {
             if self.about_open && key == egui::Key::Escape {
                 self.about_open = false;
                 continue;
@@ -1164,7 +1370,8 @@ impl eframe::App for CeriumApp {
             let seek_step = self.settings.playback.seek_step_seconds as f64;
             let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
             let volume_step = self.settings.playback.volume_step as f64;
-            match self.keymap.action_for(key, &modifiers) {
+            let step = self.keymap.action_for_event(key, physical, &modifiers);
+            match step {
                 Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
                 Some(Action::Stop) => self.queue.push(Command::Stop),
                 Some(Action::SeekBack) => self
@@ -1194,6 +1401,8 @@ impl eframe::App for CeriumApp {
                 Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                 Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
                 Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
+                Some(Action::LoopABStart) => self.queue.push(Command::LoopABStart),
+                Some(Action::LoopABEnd) => self.queue.push(Command::LoopABEnd),
                 Some(Action::SpeedUp) => self
                     .queue
                     .push(Command::Speed(speed_step(self.state.speed, 1))),
@@ -1214,6 +1423,7 @@ impl eframe::App for CeriumApp {
                     }
                 }
                 Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
+                Some(Action::Screenshot) => self.queue.push(Command::Screenshot),
                 Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
                 Some(Action::Settings) => self.queue.push(Command::Settings),
                 Some(Action::CloseWindow) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -1268,6 +1478,7 @@ impl eframe::App for CeriumApp {
         self.track_session();
         self.auto_advance();
         self.apply_commands(&ctx);
+        self.publish_mpris();
         self.flush_saves();
         if self.state.phase == Phase::Loading {
             // The load timeout is checked in sync_state; keep ticking even when

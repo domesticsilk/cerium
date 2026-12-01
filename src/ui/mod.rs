@@ -33,8 +33,12 @@ pub struct UiCallbacks {
     pub on_mute: Box<dyn FnMut()>,
     pub on_speed: Box<dyn FnMut(f64)>,
     pub on_loop: Box<dyn FnMut(LoopMode)>,
+    pub on_loop_ab_start: Box<dyn FnMut()>,
+    pub on_loop_ab_end: Box<dyn FnMut()>,
+    pub on_loop_ab_clear: Box<dyn FnMut()>,
     pub on_fullscreen: Box<dyn FnMut()>,
     pub on_stop: Box<dyn FnMut()>,
+    pub on_screenshot: Box<dyn FnMut()>,
     pub on_pin: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
@@ -691,8 +695,31 @@ fn surface_menu(
                     (callbacks.on_open_file)();
                     ui.close();
                 }
+                if state.has_video && controls::menu_row(ui, "Take screenshot", false) {
+                    (callbacks.on_screenshot)();
+                    ui.close();
+                }
                 ui.separator();
                 controls::track_menus(ui, state, callbacks);
+                ui.menu_button("A–B loop", |ui| {
+                    if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
+                        (callbacks.on_loop_ab_start)();
+                        ui.close();
+                    }
+                    if controls::menu_row(ui, "Set B", state.loop_b.is_some()) {
+                        (callbacks.on_loop_ab_end)();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if controls::menu_row(
+                        ui,
+                        "Clear A–B",
+                        state.loop_a.is_none() && state.loop_b.is_none(),
+                    ) {
+                        (callbacks.on_loop_ab_clear)();
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if controls::menu_row(
                     ui,
@@ -1868,8 +1895,12 @@ mod tests {
             on_mute: Box::new(|| {}),
             on_speed: Box::new(|_| {}),
             on_loop: Box::new(|_| {}),
+            on_loop_ab_start: Box::new(|| {}),
+            on_loop_ab_end: Box::new(|| {}),
+            on_loop_ab_clear: Box::new(|| {}),
             on_fullscreen: Box::new(|| {}),
             on_stop: Box::new(|| {}),
+            on_screenshot: Box::new(|| {}),
             on_pin: Box::new(|| {}),
             on_playlist_select: Box::new(|_| {}),
             on_playlist_remove: Box::new(|_| {}),

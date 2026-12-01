@@ -148,8 +148,8 @@ always-on-top; Standard/Expert/Advanced settings; six dark themes with an option
 shortcut editor; diagnostics; desktop entry,
 icon and MIME; accessibility baseline.
 
-**Out:** library scanning, global search, network/URLs, yt-dlp, plugins, a light theme, MPRIS, media
-keys, single-instance, screenshots, A-B loop, HDR passthrough, Flatpak, Windows/macOS. Some of
+**Out:** library scanning, global search, network/URLs, yt-dlp, plugins, a light theme,
+single-instance, HDR passthrough, Flatpak, Windows/macOS. Some of
 these are P2/P3 in the roadmap; none are allowed to delay 1.0.
 
 ## The promise

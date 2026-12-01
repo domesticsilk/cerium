@@ -245,6 +245,9 @@ pub struct PlaybackState {
     pub loop_mode: LoopMode,
     pub chapters: Vec<Chapter>,
     pub chapter: Option<usize>,
+    /// Session-only A and B points for the A–B loop, in seconds.
+    pub loop_a: Option<f64>,
+    pub loop_b: Option<f64>,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -277,6 +280,8 @@ impl Default for PlaybackState {
             loop_mode: LoopMode::Off,
             chapters: Vec::new(),
             chapter: None,
+            loop_a: None,
+            loop_b: None,
             volume: 0.0,
             volume_max: 100.0,
             muted: false,

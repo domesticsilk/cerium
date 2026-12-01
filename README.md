@@ -44,6 +44,8 @@ flint-spark tick.
 - Seek bar with chapter markers and frame thumbnails on hover; the previous thumbnail stays visible
   and blurs while the next one loads.
 - Chapters list and previous/next chapter, with the current title in the chrome.
+- A–B loop with markers on the seek bar; setting B jumps back to A and starts looping.
+- Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
 - Embedded album art for audio files, with the normal transport and seek behaviour.
 
@@ -62,6 +64,8 @@ flint-spark tick.
   stays usable down to 360 × 260.
 - Right-click menu for playback, audio and subtitle tracks, fullscreen, Settings and About. Pin
   always-on-top on X11; Wayland hides the control instead of shipping a dead button.
+- MPRIS `org.mpris.MediaPlayer2.cerium`: play/pause/stop, next/previous, seek, position, volume,
+  loop status, metadata, Raise and Quit for desktop media widgets and media keys.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.
@@ -154,6 +158,7 @@ Multiple paths form a playlist. Default shortcuts:
 | Previous / next chapter | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Frame step | <kbd>.</kbd> / <kbd>,</kbd> |
 | Speed down / up | <kbd>[</kbd> / <kbd>]</kbd> | Reset speed | <kbd>Backspace</kbd> |
 | Loop | <kbd>L</kbd> | Subtitles | <kbd>V</kbd> |
+| A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>]</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Media information | <kbd>I</kbd> | Quit | <kbd>Q</kbd> |
 
@@ -184,7 +189,7 @@ implemented. What remains before 1.0:
 A pre-1.0 x86_64 binary is attached to the
 [v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0); building from source
 is still the recommended path. Linux is the target; network streams, a media library, plugins,
-MPRIS and media keys are deliberately out of 1.0.
+single-instance behaviour and HDR passthrough are deliberately out of 1.0.
 
 ## Test
 
