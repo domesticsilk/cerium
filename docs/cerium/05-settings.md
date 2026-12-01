@@ -273,19 +273,18 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `exit_fullscreen` | `Esc` | global, reserved |
 | `quit` | `Q`, `Ctrl+Q` | global |
 | `close_window` | `Ctrl+W` | global |
-| `playlist` | `P` | global |
-| `settings` | `Ctrl+,` | global |
+| `settings` | `Ctrl+,` | global; opens the shortcut editor in 1.0 |
 | `open` | `Ctrl+O` | global |
-| `next` / `previous` | `PageDown` / `PageUp` | global |
 | `chapter_prev` / `chapter_next` | `Ctrl+Left` / `Ctrl+Right` | global, `playback.chapter_skip` |
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |
 | `subtitles_toggle` | `V` | global |
-| `audio_next` | `A` | global |
-| `always_on_top` | `T` | global |
 | `media_info` | `I` | global |
+
+Only actions Cerium implements appear here; the registry and this table move together. The
+shortcut editor offers Reset per action and Reset all.
 
 Rules:
 
