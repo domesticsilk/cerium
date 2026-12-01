@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="236" height="36" viewBox="0 0 236 36" role="img" aria-label="ENGINE: LIBMPV">
+  <title>ENGINE: LIBMPV</title>
+  <rect width="236" height="36" rx="7" fill="#D9A441"/>
+  <path d="M 7 0 H 108 V 36 H 7 A 7 7 0 0 1 0 29 V 7 A 7 7 0 0 1 7 0 Z" fill="#0A0B0C"/>
+  <g font-family="Verdana, 'DejaVu Sans', 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" text-anchor="middle">
+    <text x="54.0" y="23" fill="#D9A441" letter-spacing="1.1">ENGINE</text>
+    <text x="172.0" y="23" fill="#0A0B0C" letter-spacing="0.8">LIBMPV</text>
+  </g>
+</svg>
