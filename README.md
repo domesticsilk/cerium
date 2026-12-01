@@ -45,6 +45,7 @@ flint-spark tick.
   and blurs while the next one loads.
 - Chapters list and previous/next chapter, with the current title in the chrome.
 - A–B loop with markers on the seek bar; setting B jumps back to A and starts looping.
+- Audio and subtitle delay from -10 s to +10 s, persisted per file.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio override from the Video menu.
 - Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
@@ -163,6 +164,7 @@ Multiple paths form a playlist. Default shortcuts:
 | Loop | <kbd>L</kbd> | Subtitles | <kbd>V</kbd> |
 | A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Shift</kbd>+<kbd>]</kbd> | Rotate 90° right | <kbd>R</kbd> |
 | Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| Subtitle delay earlier / later | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Audio delay earlier / later | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> |
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Media information | <kbd>I</kbd> | Quit | <kbd>Q</kbd> |
 
@@ -174,7 +176,7 @@ Bindings can be remapped in the shortcut editor; reserved keys stay fixed. The f
 | What | Where |
 | --- | --- |
 | Preferences | `$XDG_CONFIG_HOME/cerium/settings.toml` (default `~/.config/cerium/`) |
-| Session | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, playlist, geometry) |
+| Session | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, per-file delays, playlist, geometry) |
 | Cache | `$XDG_CACHE_HOME/cerium/` (reserved) |
 
 Writes are debounced and atomic, with the previous settings file kept as `.bak`. A corrupt or

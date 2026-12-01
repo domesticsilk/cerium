@@ -17,6 +17,8 @@ pub struct Session {
     pub schema_version: u32,
     pub recent: Vec<RecentFile>,
     pub resume: BTreeMap<String, ResumeEntry>,
+    /// Per-file audio and subtitle delay, keyed by canonical path.
+    pub sync: BTreeMap<String, SyncEntry>,
     pub playlist: Vec<String>,
     pub playlist_index: usize,
     pub window: Option<WindowGeometry>,
@@ -29,6 +31,7 @@ impl Default for Session {
             schema_version: SESSION_SCHEMA_VERSION,
             recent: Vec::new(),
             resume: BTreeMap::new(),
+            sync: BTreeMap::new(),
             playlist: Vec::new(),
             playlist_index: 0,
             window: None,
@@ -70,6 +73,14 @@ pub struct ResumeEntry {
     pub duration: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncEntry {
+    pub audio_delay: f64,
+    pub sub_delay: f64,
+    pub size: u64,
+    pub modified: Option<u64>,
+}
+
 fn modified_secs(metadata: &std::fs::Metadata) -> Option<u64> {
     metadata
         .modified()
@@ -108,6 +119,25 @@ fn sane_size(value: f32, fallback: f32, min: f32) -> f32 {
         value.clamp(min, WindowGeometry::MAX_SIZE)
     } else {
         fallback
+    }
+}
+
+pub const MAX_SYNC_DELAY: f64 = 10.0;
+
+/// `+0.2 s`, `-0.1 s`, or `0.0 s`.
+pub fn format_delay(seconds: f64) -> String {
+    if seconds.abs() < 0.05 {
+        "0.0 s".to_string()
+    } else {
+        format!("{seconds:+.1} s")
+    }
+}
+
+fn clamp_delay(seconds: f64) -> f64 {
+    if seconds.is_finite() {
+        (seconds.clamp(-MAX_SYNC_DELAY, MAX_SYNC_DELAY) * 1000.0).round() / 1000.0
+    } else {
+        0.0
     }
 }
 
@@ -223,6 +253,51 @@ impl Session {
         Some(entry.position)
     }
 
+    /// Remember per-file delays; a zero pair removes the entry.
+    pub fn update_sync(&mut self, path: &Path, audio_delay: f64, sub_delay: f64) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return;
+        };
+        let key = canonical.to_string_lossy().into_owned();
+        if audio_delay.abs() < 0.001 && sub_delay.abs() < 0.001 {
+            self.sync.remove(&key);
+            return;
+        }
+        let Ok(metadata) = std::fs::metadata(&canonical) else {
+            self.sync.remove(&key);
+            return;
+        };
+        const MAX_ENTRIES: usize = 500;
+        if self.sync.len() >= MAX_ENTRIES && !self.sync.contains_key(&key) {
+            self.sync.pop_first();
+        }
+        self.sync.insert(
+            key,
+            SyncEntry {
+                audio_delay: clamp_delay(audio_delay),
+                sub_delay: clamp_delay(sub_delay),
+                size: metadata.len(),
+                modified: modified_secs(&metadata),
+            },
+        );
+    }
+
+    pub fn sync_for(&self, path: &Path) -> (f64, f64) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return (0.0, 0.0);
+        };
+        let Some(entry) = self.sync.get(canonical.to_string_lossy().as_ref()) else {
+            return (0.0, 0.0);
+        };
+        let Ok(metadata) = std::fs::metadata(&canonical) else {
+            return (0.0, 0.0);
+        };
+        if entry.size != metadata.len() || entry.modified != modified_secs(&metadata) {
+            return (0.0, 0.0);
+        }
+        (clamp_delay(entry.audio_delay), clamp_delay(entry.sub_delay))
+    }
+
     pub fn set_last_dir(&mut self, path: &Path) {
         let dir = if path.is_dir() {
             path
@@ -237,6 +312,7 @@ impl Session {
     pub fn clear_history(&mut self) {
         self.recent.clear();
         self.resume.clear();
+        self.sync.clear();
     }
 }
 
@@ -298,6 +374,24 @@ mod tests {
         session.save(&path).unwrap();
 
         assert_eq!(Session::load(&path), session);
+    }
+
+    #[test]
+    fn per_file_delays_are_clamped_and_invalidated_by_a_changed_file() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.update_sync(&path, 0.4, -20.0);
+        assert_eq!(session.sync_for(&path), (0.4, -MAX_SYNC_DELAY));
+        assert!(session.sync.contains_key(&canonical(&path)));
+
+        session.update_sync(&path, 0.0, 0.0);
+        assert_eq!(session.sync_for(&path), (0.0, 0.0));
+        assert!(session.sync.is_empty());
+
+        session.update_sync(&path, 0.2, 0.3);
+        std::fs::write(&path, b"changed").unwrap();
+        assert_eq!(session.sync_for(&path), (0.0, 0.0));
     }
 
     #[test]

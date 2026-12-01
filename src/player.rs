@@ -191,9 +191,13 @@ impl Player {
         state.flip_h = false;
         state.flip_v = false;
         state.aspect = AspectMode::Auto;
+        state.audio_delay = 0.0;
+        state.sub_delay = 0.0;
         self.set_rotation(0);
         self.set_flip(false, false);
         self.set_aspect(AspectMode::Auto);
+        self.set_audio_delay(0.0);
+        self.set_sub_delay(0.0);
         self.eof = false;
         self.tracks_dirty = false;
         self.chapters_dirty = false;
@@ -348,6 +352,14 @@ impl Player {
         let _ = self
             .mpv
             .set_property("video-aspect-override", aspect.property());
+    }
+
+    pub fn set_audio_delay(&mut self, seconds: f64) {
+        let _ = self.mpv.set_property("audio-delay", seconds);
+    }
+
+    pub fn set_sub_delay(&mut self, seconds: f64) {
+        let _ = self.mpv.set_property("sub-delay", seconds);
     }
 
     /// Write the current frame, subtitles included, to `path`.
@@ -948,6 +960,21 @@ mod tests {
         );
         player.set_volume(-4.0, VolumeLimit::Extended);
         assert_eq!(player.handle().get_property::<f64>("volume").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn delays_are_written_to_mpv() {
+        let mut player = Player::new().unwrap();
+        player.set_audio_delay(-0.4);
+        player.set_sub_delay(0.25);
+        assert_eq!(
+            player.handle().get_property::<f64>("audio-delay").unwrap(),
+            -0.4
+        );
+        assert_eq!(
+            player.handle().get_property::<f64>("sub-delay").unwrap(),
+            0.25
+        );
     }
 
     #[test]

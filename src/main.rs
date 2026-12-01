@@ -14,7 +14,9 @@ use cerium::mpris;
 use cerium::player::Player;
 use cerium::playlist::Playlist;
 use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
-use cerium::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
+use cerium::session::{
+    format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
+};
 use cerium::settings::{store, Settings};
 use cerium::state::{
     speed_step, AspectMode, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle,
@@ -38,6 +40,8 @@ enum Command {
     FlipH,
     FlipV,
     Aspect(AspectMode),
+    NudgeAudioDelay(f64),
+    NudgeSubtitleDelay(f64),
     LoopABStart,
     LoopABEnd,
     LoopABClear,
@@ -330,6 +334,14 @@ impl CeriumApp {
                 let q = queue.clone();
                 move |aspect| q.push(Command::Aspect(aspect))
             }),
+            on_audio_delay: Box::new({
+                let q = queue.clone();
+                move |delta| q.push(Command::NudgeAudioDelay(delta))
+            }),
+            on_subtitle_delay: Box::new({
+                let q = queue.clone();
+                move |delta| q.push(Command::NudgeSubtitleDelay(delta))
+            }),
             on_loop_ab_start: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::LoopABStart)
@@ -489,6 +501,7 @@ impl CeriumApp {
         if !app.playlist.is_empty() {
             app.sync_playlist();
         }
+        app.apply_file_sync();
         app
     }
 
@@ -498,6 +511,51 @@ impl CeriumApp {
         } else {
             None
         }
+    }
+
+    /// Apply the audio and subtitle delays remembered for the loaded file.
+    fn apply_file_sync(&mut self) {
+        let Some(path) = self.state.path.clone() else {
+            return;
+        };
+        let (audio, subtitles) = self.session_store.sync_for(&path);
+        self.state.audio_delay = audio;
+        self.state.sub_delay = subtitles;
+        if let Some(session) = &self.session {
+            session.with_player(|player| {
+                player.set_audio_delay(audio);
+                player.set_sub_delay(subtitles);
+            });
+        }
+    }
+
+    fn nudge_delay(&mut self, audio: bool, delta: f64) {
+        let value = if audio {
+            &mut self.state.audio_delay
+        } else {
+            &mut self.state.sub_delay
+        };
+        *value = (*value + delta).clamp(-MAX_SYNC_DELAY, MAX_SYNC_DELAY);
+        let value = *value;
+        if let Some(session) = &self.session {
+            session.with_player(|player| {
+                if audio {
+                    player.set_audio_delay(value);
+                } else {
+                    player.set_sub_delay(value);
+                }
+            });
+        }
+        if let Some(path) = self.state.path.clone() {
+            self.session_store
+                .update_sync(&path, self.state.audio_delay, self.state.sub_delay);
+            self.session_debounce.mark(Instant::now());
+        }
+        self.state.notice = Some(format!(
+            "{} delay {}",
+            if audio { "Audio" } else { "Subtitle" },
+            format_delay(value)
+        ));
     }
 
     fn open_files(&mut self, paths: Vec<PathBuf>) {
@@ -515,6 +573,7 @@ impl CeriumApp {
         if let Some(Err(error)) = result {
             self.state.report_open_error(error);
         }
+        self.apply_file_sync();
         self.advanced = false;
         self.sync_playlist();
     }
@@ -1126,6 +1185,8 @@ impl CeriumApp {
                     self.state.aspect = aspect;
                     session.with_player(|player| player.set_aspect(aspect));
                 }
+                Command::NudgeAudioDelay(delta) => self.nudge_delay(true, delta),
+                Command::NudgeSubtitleDelay(delta) => self.nudge_delay(false, delta),
                 Command::LoopABStart => {
                     let position = self.state.position.max(0.0);
                     self.state.loop_a = Some(position);
@@ -1200,6 +1261,7 @@ impl CeriumApp {
                                         self.state.report_open_error(error);
                                     }
                                 }
+                                self.apply_file_sync();
                                 self.advanced = false;
                                 self.last_recent = None;
                             }
@@ -1312,6 +1374,7 @@ impl CeriumApp {
                         if let Some(Err(error)) = result {
                             self.state.report_open_error(error);
                         }
+                        self.apply_file_sync();
                         self.advanced = false;
                         self.sync_playlist();
                     }
@@ -1339,6 +1402,7 @@ impl CeriumApp {
                 self.state.report_open_error(error);
             }
             // The new file rewinds position; allow the next end to advance too.
+            self.apply_file_sync();
             self.advanced = false;
             self.sync_playlist();
         }
@@ -1489,6 +1553,14 @@ impl eframe::App for CeriumApp {
                 Some(Action::Rotate) => self.queue.push(Command::Rotate),
                 Some(Action::FlipHorizontal) => self.queue.push(Command::FlipH),
                 Some(Action::FlipVertical) => self.queue.push(Command::FlipV),
+                Some(Action::SubtitleDelayEarlier) => {
+                    self.queue.push(Command::NudgeSubtitleDelay(-0.1))
+                }
+                Some(Action::SubtitleDelayLater) => {
+                    self.queue.push(Command::NudgeSubtitleDelay(0.1))
+                }
+                Some(Action::AudioDelayEarlier) => self.queue.push(Command::NudgeAudioDelay(-0.1)),
+                Some(Action::AudioDelayLater) => self.queue.push(Command::NudgeAudioDelay(0.1)),
                 Some(Action::LoopABStart) => self.queue.push(Command::LoopABStart),
                 Some(Action::LoopABEnd) => self.queue.push(Command::LoopABEnd),
                 Some(Action::SpeedUp) => self
@@ -1552,6 +1624,7 @@ impl eframe::App for CeriumApp {
                 opened = true;
             }
             if opened {
+                self.apply_file_sync();
                 self.advanced = false;
                 self.sync_playlist();
             }

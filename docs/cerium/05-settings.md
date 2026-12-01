@@ -291,6 +291,8 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `loop` | `L` | global |
 | `rotate` | `R` | global |
 | `flip_horizontal` / `flip_vertical` | `Shift+H` / `Shift+V` | global |
+| `subtitle_delay_earlier` / `subtitle_delay_later` | `Alt+Left` / `Alt+Right` | global |
+| `audio_delay_earlier` / `audio_delay_later` | `Alt+Shift+Left` / `Alt+Shift+Right` | global |
 | `loop_ab_start` / `loop_ab_end` | `Shift+[` / `Shift+]` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |

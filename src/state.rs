@@ -253,6 +253,9 @@ pub struct PlaybackState {
     pub flip_h: bool,
     pub flip_v: bool,
     pub aspect: AspectMode,
+    /// Seconds added to audio and subtitles; positive means later.
+    pub audio_delay: f64,
+    pub sub_delay: f64,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -291,6 +294,8 @@ impl Default for PlaybackState {
             flip_h: false,
             flip_v: false,
             aspect: AspectMode::Auto,
+            audio_delay: 0.0,
+            sub_delay: 0.0,
             volume: 0.0,
             volume_max: 100.0,
             muted: false,

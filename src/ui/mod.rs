@@ -37,6 +37,8 @@ pub struct UiCallbacks {
     pub on_flip_h: Box<dyn FnMut()>,
     pub on_flip_v: Box<dyn FnMut()>,
     pub on_aspect: Box<dyn FnMut(AspectMode)>,
+    pub on_audio_delay: Box<dyn FnMut(f64)>,
+    pub on_subtitle_delay: Box<dyn FnMut(f64)>,
     pub on_loop_ab_start: Box<dyn FnMut()>,
     pub on_loop_ab_end: Box<dyn FnMut()>,
     pub on_loop_ab_clear: Box<dyn FnMut()>,
@@ -670,6 +672,30 @@ pub fn root_ui(
     handle_resize(ui, area, !maximized);
 }
 
+fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)) {
+    ui.menu_button(
+        format!("{name} {}", crate::session::format_delay(value)),
+        |ui| {
+            for (text, delta) in [("-0.5 s", -0.5), ("-0.1 s", -0.1)] {
+                if controls::menu_row(ui, text, false) {
+                    callback(delta);
+                    ui.close();
+                }
+            }
+            if controls::menu_row(ui, "Reset", value.abs() < 0.05) {
+                callback(-value);
+                ui.close();
+            }
+            for (text, delta) in [("+0.1 s", 0.1), ("+0.5 s", 0.5)] {
+                if controls::menu_row(ui, text, false) {
+                    callback(delta);
+                    ui.close();
+                }
+            }
+        },
+    );
+}
+
 /// Right-click on the picture: the actions a viewer reaches for, flat and real.
 fn surface_menu(
     response: &egui::Response,
@@ -749,6 +775,20 @@ fn surface_menu(
                         ui.close();
                     }
                 });
+                if state.path.is_some() {
+                    delay_menu(
+                        ui,
+                        "Audio delay",
+                        state.audio_delay,
+                        &mut *callbacks.on_audio_delay,
+                    );
+                    delay_menu(
+                        ui,
+                        "Subtitle delay",
+                        state.sub_delay,
+                        &mut *callbacks.on_subtitle_delay,
+                    );
+                }
                 ui.separator();
                 if controls::menu_row(
                     ui,
@@ -1928,6 +1968,8 @@ mod tests {
             on_flip_h: Box::new(|| {}),
             on_flip_v: Box::new(|| {}),
             on_aspect: Box::new(|_| {}),
+            on_audio_delay: Box::new(|_| {}),
+            on_subtitle_delay: Box::new(|_| {}),
             on_loop_ab_start: Box::new(|| {}),
             on_loop_ab_end: Box::new(|| {}),
             on_loop_ab_clear: Box::new(|| {}),
