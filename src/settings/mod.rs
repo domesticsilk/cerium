@@ -2,5 +2,6 @@ pub mod schema;
 pub mod store;
 
 pub use schema::{
-    AudioSettings, HistorySettings, Hwdec, Settings, SubtitleAuto, SubtitleSettings, VolumeLimit,
+    AudioSettings, FrameRate, HistorySettings, Hwdec, Settings, SubtitleAuto, SubtitleSettings,
+    Theme, VolumeLimit,
 };

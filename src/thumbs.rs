@@ -12,7 +12,8 @@ use libmpv2::{events::Event, Mpv};
 
 const BUCKET: f64 = 1.0;
 const CACHE: usize = 16;
-const THUMB_WIDTH: i64 = 384;
+const THUMB_WIDTH: i64 = 256;
+const JPEG_QUALITY: i64 = 80;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn bucket_at(seconds: f64) -> u64 {
@@ -50,6 +51,7 @@ pub struct Thumbnailer {
     path: Option<PathBuf>,
     generation: u64,
     requested: Option<(u64, u64)>,
+    prefetched: Option<(u64, u64)>,
     cache: HashMap<(u64, u64), egui::TextureHandle>,
     order: Vec<(u64, u64)>,
 }
@@ -76,6 +78,7 @@ impl Thumbnailer {
             path: None,
             generation: 0,
             requested: None,
+            prefetched: None,
             cache: HashMap::new(),
             order: Vec::new(),
         }
@@ -93,11 +96,26 @@ impl Thumbnailer {
             self.path = Some(path.to_path_buf());
             self.generation += 1;
             self.requested = None;
+            self.prefetched = None;
             self.cache.clear();
             self.order.clear();
         }
         self.poll(ctx);
         let key = (self.generation, bucket);
+        if let Some(texture) = self.cache.get(&key) {
+            // The frame is already here: warm the next second while hovering.
+            let next = (self.generation, bucket + 1);
+            if self.prefetched != Some(next) && !self.cache.contains_key(&next) {
+                self.prefetched = Some(next);
+                let _ = self.tx.send(Request {
+                    generation: self.generation,
+                    path: path.to_path_buf(),
+                    bucket: bucket + 1,
+                    time: bucket_time(bucket + 1, duration),
+                });
+            }
+            return Some(texture);
+        }
         if self.requested != Some(key) {
             self.requested = Some(key);
             let sent = self.tx.send(Request {
@@ -146,11 +164,12 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         init.set_option("vo", "null")?;
         init.set_option("audio", "no")?;
         init.set_option("pause", "yes")?;
-        init.set_option("hr-seek", "yes")?;
+        init.set_option("hr-seek", "no")?;
         init.set_option("hwdec", "no")?;
         init.set_option("osc", "no")?;
         init.set_option("input-default-bindings", "no")?;
-        init.set_option("screenshot-format", "png")?;
+        init.set_option("screenshot-format", "jpg")?;
+        init.set_option("screenshot-jpeg-quality", JPEG_QUALITY)?;
         init.set_option("screenshot-high-bit-depth", "no")?;
         init.set_option("vf", vf.as_str())?;
         Ok(())
@@ -158,7 +177,7 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         log::warn!("thumbnail mpv core did not start");
         return;
     };
-    let shot = std::env::temp_dir().join(format!("cerium-thumb-{}.png", std::process::id()));
+    let shot = std::env::temp_dir().join(format!("cerium-thumb-{}.jpg", std::process::id()));
     let mut loaded: Option<PathBuf> = None;
 
     while let Ok(mut request) = requests.recv() {
@@ -187,8 +206,9 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         // Drop load-time events so the seek's restart is not mistaken for them.
         while mpv.wait_event(0.0).is_some() {}
 
+        let started = Instant::now();
         let seek = format!("{time:.3}");
-        if mpv.command("seek", &[&seek, "absolute", "exact"]).is_err() {
+        if mpv.command("seek", &[&seek, "absolute+keyframes"]).is_err() {
             continue;
         }
         if !wait_for(&mpv, |event| matches!(event, Event::PlaybackRestart)) {
@@ -210,6 +230,7 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         };
         let image = image.to_rgba8();
         let (width, height) = image.dimensions();
+        log::debug!("thumbnail bucket {bucket} in {:?}", started.elapsed());
         let _ = frames.send(Frame {
             generation,
             bucket,

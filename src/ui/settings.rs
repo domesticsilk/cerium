@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::theme;
-use crate::settings::{Hwdec, Settings, SubtitleAuto, VolumeLimit};
+use crate::settings::{FrameRate, Hwdec, Settings, SubtitleAuto, Theme, VolumeLimit};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
@@ -751,6 +751,75 @@ impl SettingsEditor {
                     if !filter.searching() {
                         ui.label(section_heading("Interface"));
                     }
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Theme",
+                        "Colour palette for the interface. Playback is unchanged.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.theme != defaults.interface.theme;
+                            let options = Theme::ALL.map(|theme| (theme, theme.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.interface.theme, &options);
+                            if reset(ui, was) {
+                                settings.interface.theme = defaults.interface.theme;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Accent colour",
+                        "Overrides the theme accent. Very dark choices are lightened so labels stay readable.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.custom_accent.is_some();
+                            let current = theme::accent();
+                            let mut srgb = [current.r(), current.g(), current.b()];
+                            let mut changed = ui.color_edit_button_srgb(&mut srgb).changed();
+                            if changed {
+                                settings.interface.custom_accent = Some(format!(
+                                    "#{:02X}{:02X}{:02X}",
+                                    srgb[0], srgb[1], srgb[2]
+                                ));
+                            }
+                            if was && ui.button("Theme default").clicked() {
+                                settings.interface.custom_accent = None;
+                                changed = true;
+                            }
+                            if reset(ui, was) {
+                                settings.interface.custom_accent =
+                                    defaults.interface.custom_accent.clone();
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Frame rate",
+                        "Cerium redraws at least this often while playing. The display and the video can still cap it.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.frame_rate != defaults.interface.frame_rate;
+                            let options =
+                                FrameRate::ALL.map(|rate| (rate, rate.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.interface.frame_rate, &options);
+                            if reset(ui, was) {
+                                settings.interface.frame_rate = defaults.interface.frame_rate;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
                     section_changed |= row(
                         ui,
                         filter,

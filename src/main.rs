@@ -112,7 +112,6 @@ struct CeriumApp {
 impl CeriumApp {
     fn new(cc: &eframe::CreationContext<'_>, started: Instant, args: Args) -> Self {
         theme::install_fonts(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx);
 
         let mut playlist = Playlist::new();
         playlist.replace(args.files);
@@ -131,6 +130,11 @@ impl CeriumApp {
             log::warn!("settings: {warning}");
         }
         settings.shortcuts.bindings = keymap.to_settings();
+        theme::set_theme(
+            settings.interface.theme,
+            settings.interface.custom_accent.as_deref(),
+        );
+        theme::apply(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(settings.interface.scale as f32);
         state.volume_max = settings.audio.volume_limit.max();
         state.subtitle_style = settings.subtitles.style();
@@ -647,6 +651,15 @@ impl CeriumApp {
         if after.interface.scale != before.interface.scale {
             ctx.set_zoom_factor(after.interface.scale as f32);
         }
+        if after.interface.theme != before.interface.theme
+            || after.interface.custom_accent != before.interface.custom_accent
+        {
+            theme::set_theme(
+                after.interface.theme,
+                after.interface.custom_accent.as_deref(),
+            );
+            theme::apply(ctx);
+        }
         self.state.volume_max = after.audio.volume_limit.max();
         self.state.subtitle_style = after.subtitles.style();
         if let Some(session) = &self.session {
@@ -853,6 +866,16 @@ impl CeriumApp {
                     if self.state.phase == Phase::Empty {
                         if let Some(path) = self.playlist.current().map(PathBuf::from) {
                             self.resume_at = self.resume_target(&path);
+                            let result =
+                                session.with_player(|player| player.load(&path, &mut self.state));
+                            if let Some(Err(error)) = result {
+                                self.state.report_open_error(error);
+                            }
+                        }
+                    } else if self.state.phase == Phase::Ended {
+                        // keep-open=no unloads the file at EOF; reload it from the start.
+                        if let Some(path) = self.state.path.clone() {
+                            self.resume_at = None;
                             let result =
                                 session.with_player(|player| player.load(&path, &mut self.state));
                             if let Some(Err(error)) = result {
@@ -1220,8 +1243,8 @@ impl eframe::App for CeriumApp {
             // mpv is stuck probing and sends no wakeup.
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         } else if self.state.playing {
-            // Position is polled at 10 Hz; other properties arrive as events.
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            // Position is polled at 10 Hz; the setting only raises the redraw floor.
+            ctx.request_repaint_after(self.settings.interface.frame_rate.interval());
         }
 
         let window_title = self
@@ -1250,6 +1273,8 @@ impl eframe::App for CeriumApp {
             if self.settings != before {
                 self.apply_settings_live(&before, &ctx);
                 self.settings_debounce.mark(Instant::now());
+                // The settings page is static; without a frame the debounced save never runs.
+                ctx.request_repaint_after(Duration::from_millis(350));
             }
             if response.open_shortcuts {
                 self.shortcuts.toggle();

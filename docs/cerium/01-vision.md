@@ -144,10 +144,11 @@ home.
 pause, seek, volume, mute, speed, frame step, loop, chapters; audio/subtitle track selection;
 subtitle auto-load and basic styling; playlist with session persistence; recent files and
 resume; file picker; drag-and-drop; frameless window with controls and edge resize; fullscreen;
-always-on-top; Standard/Expert/Advanced settings; shortcut editor; diagnostics; desktop entry,
+always-on-top; Standard/Expert/Advanced settings; six dark themes with an optional custom accent;
+shortcut editor; diagnostics; desktop entry,
 icon and MIME; accessibility baseline.
 
-**Out:** library scanning, global search, network/URLs, yt-dlp, plugins, themes, MPRIS, media
+**Out:** library scanning, global search, network/URLs, yt-dlp, plugins, a light theme, MPRIS, media
 keys, single-instance, screenshots, A-B loop, HDR passthrough, Flatpak, Windows/macOS. Some of
 these are P2/P3 in the roadmap; none are allowed to delay 1.0.
 

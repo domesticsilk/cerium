@@ -67,6 +67,9 @@ background_opacity = 70
 scale = 1.0
 reduced_motion = false
 chrome_timeout_ms = 2200
+frame_rate = "auto"
+theme = "cerium"
+# custom_accent = "#D9A441"
 
 [advanced]
 log_level = "warn"
@@ -124,11 +127,19 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `subtitles.scale` | float 0.5–2.0 | `1.0` | live | `sub-scale` | 100% is mpv’s subtitle scale. |
 | `interface.scale` | float 0.75–2.0 | `1.0` | live | `egui::Context::set_zoom_factor` | Interface zoom, not video zoom. |
 | `interface.reduced_motion` | bool | `false` | live | app | Disables chrome fades and non-essential motion. |
+| `interface.frame_rate` | enum `auto`, `30`, `60`, `90`, `120`, `144` | `auto` | live | app repaint timer | Minimum UI redraw rate while playing; the display and vsync remain the ceiling. `auto` keeps the 10 Hz idle timer. An unknown value falls back to `auto`. |
+| `interface.theme` | enum `cerium`, `gruvbox`, `nord`, `catppuccin-mocha`, `tokyo-night`, `dracula` | `cerium` | live | palette registry | Six dark palettes; only colour tokens change, never layout. An unknown value falls back to `cerium`. |
+| `interface.custom_accent` | `#RRGGBB` | unset | live | palette override | Optional accent over the selected theme. Dark values are lightened until they reach 4.5:1 against `bg` and `surface`; the stored value is unchanged. Invalid hex is ignored with a warning. |
 | `playlist.restore` | bool | `true` | live | app | Restore queue and index on launch. |
 | `history.recent_limit` | int 0–50 | `15` | live | app | 0 disables the recent list; clearing history is a separate action. |
 
-Twelve rows. If a proposed Standard row needs an explanation longer than its help text, it belongs
+Fifteen rows. If a proposed Standard row needs an explanation longer than its help text, it belongs
 in Expert.
+
+Themes change background, surface, text, hairline, accent and danger tokens together; the accent
+is tested at 4.5:1 against both `bg` and `surface`. The brand mark is not themed: it keeps the
+off-white arc and amber tick on every palette. A light theme is deliberately absent and remains
+a full token review, not an inverted palette.
 
 ## 5. Expert settings
 
@@ -219,7 +230,7 @@ There is no raw key/value editor, no custom `mpv.conf` include, and no arbitrary
 
 | Not exposed | Why | Revisit |
 | --- | --- | --- |
-| Theme / light mode | The 1.0 interface is dark by design; a light theme is a full design review, not a toggle. | P2 |
+| Light theme | The 1.0 palette set is dark by design; a light theme is a full design review, not an inverted toggle. | P2 |
 | UI language | Only English ships; a language selector with one option is fake. | When a second translation exists |
 | HDR / tone mapping / ICC | The render path does not yet handle HDR output or ICC profiles end to end. | P2 after investigation |
 | `gpu-api`, `gpu-context` | The libmpv render API here is OpenGL; wrong values break video. Debug builds may log them. | Only as a diagnostic, never a normal setting |

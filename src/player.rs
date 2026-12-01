@@ -532,16 +532,21 @@ impl Player {
         }
         if self.tracks_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
             self.tracks_dirty = false;
-            let tracks = self.track_lists();
-            state.audio_tracks = tracks.audio;
-            state.subtitle_tracks = tracks.subtitles;
-            state.has_video = tracks.has_video;
-            log::debug!(
-                "tracks: video={} audio={} subtitles={}",
-                tracks.has_video,
-                state.audio_tracks.len(),
-                state.subtitle_tracks.len()
-            );
+            // keep-open=no unloads the file at EOF and reports an empty track
+            // list; keep the last known tracks so a finished video stays a video.
+            let count: i64 = self.mpv.get_property("track-list/count").unwrap_or(0);
+            if state.phase != Phase::Ended || count > 0 {
+                let tracks = self.track_lists();
+                state.audio_tracks = tracks.audio;
+                state.subtitle_tracks = tracks.subtitles;
+                state.has_video = tracks.has_video;
+                log::debug!(
+                    "tracks: video={} audio={} subtitles={}",
+                    tracks.has_video,
+                    state.audio_tracks.len(),
+                    state.subtitle_tracks.len()
+                );
+            }
         }
         if self.chapters_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
             self.chapters_dirty = false;
@@ -1056,6 +1061,19 @@ mod tests {
         assert!(!has_real_video(&[raw("audio", false)]));
         assert!(!has_real_video(&[raw("video", true), raw("audio", false)]));
         assert!(!has_real_video(&[]));
+    }
+
+    #[test]
+    fn ended_with_unloaded_file_keeps_the_last_track_list() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState {
+            phase: Phase::Ended,
+            has_video: true,
+            ..Default::default()
+        };
+        player.tracks_dirty = true;
+        player.sync_state(&mut state);
+        assert!(state.has_video);
     }
 
     #[test]

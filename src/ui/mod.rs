@@ -609,8 +609,8 @@ pub fn about_panel(
                     ui.painter(),
                     rect.center(),
                     48.0,
-                    theme::foreground(),
-                    theme::accent(),
+                    theme::BRAND_PAPER,
+                    theme::BRAND_AMBER,
                 );
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -727,8 +727,8 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
         painter,
         egui::pos2(center.x, center.y - 120.0 - lift),
         40.0,
-        theme::foreground(),
-        theme::accent(),
+        theme::BRAND_PAPER,
+        theme::BRAND_AMBER,
     );
     painter.text(
         egui::pos2(center.x, center.y - 78.0 - lift),

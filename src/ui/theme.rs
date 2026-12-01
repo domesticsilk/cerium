@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use egui::{
@@ -5,72 +6,278 @@ use egui::{
     Visuals,
 };
 
-fn hex(value: &str) -> Color32 {
-    Color32::from_hex(value).expect("design token must be a valid hex colour")
+use crate::settings::Theme;
+
+/// Every colour a theme can change. Kept as plain data so palettes can be
+/// contrast-tested in parallel without touching global state.
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub theme: Theme,
+    pub name: &'static str,
+    pub background: Color32,
+    pub surface: Color32,
+    pub raised: Color32,
+    pub sunken: Color32,
+    pub foreground: Color32,
+    pub secondary: Color32,
+    pub tertiary: Color32,
+    pub hairline: Color32,
+    pub hairline_strong: Color32,
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_pressed: Color32,
+    pub accent_soft: Color32,
+    pub danger: Color32,
+    pub danger_soft: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub const PALETTES: [Palette; 6] = [
+    Palette {
+        theme: Theme::Cerium,
+        name: "Cerium",
+        background: rgb(10, 11, 12),
+        surface: rgb(20, 21, 23),
+        raised: rgb(27, 28, 30),
+        sunken: rgb(7, 8, 9),
+        foreground: rgb(242, 240, 234),
+        secondary: rgb(168, 166, 160),
+        tertiary: rgb(138, 137, 131),
+        hairline: rgb(42, 43, 46),
+        hairline_strong: rgb(58, 59, 63),
+        accent: rgb(217, 164, 65),
+        accent_hover: rgb(228, 180, 92),
+        accent_pressed: rgb(196, 145, 50),
+        accent_soft: rgb(42, 33, 19),
+        danger: rgb(224, 108, 90),
+        danger_soft: rgb(43, 23, 20),
+    },
+    Palette {
+        theme: Theme::Gruvbox,
+        name: "Gruvbox",
+        background: rgb(40, 40, 40),
+        surface: rgb(50, 48, 47),
+        raised: rgb(60, 56, 54),
+        sunken: rgb(29, 32, 33),
+        foreground: rgb(235, 219, 178),
+        secondary: rgb(189, 174, 147),
+        tertiary: rgb(168, 153, 132),
+        hairline: rgb(74, 70, 66),
+        hairline_strong: rgb(90, 84, 80),
+        accent: rgb(250, 189, 47),
+        accent_hover: rgb(255, 201, 74),
+        accent_pressed: rgb(224, 165, 38),
+        accent_soft: rgb(58, 49, 22),
+        danger: rgb(255, 123, 107),
+        danger_soft: rgb(58, 31, 28),
+    },
+    Palette {
+        theme: Theme::Nord,
+        name: "Nord",
+        background: rgb(46, 52, 64),
+        surface: rgb(59, 66, 82),
+        raised: rgb(67, 76, 94),
+        sunken: rgb(35, 40, 49),
+        foreground: rgb(236, 239, 244),
+        secondary: rgb(216, 222, 233),
+        tertiary: rgb(170, 180, 196),
+        hairline: rgb(67, 76, 94),
+        hairline_strong: rgb(76, 86, 106),
+        accent: rgb(136, 192, 208),
+        accent_hover: rgb(154, 203, 217),
+        accent_pressed: rgb(118, 170, 185),
+        accent_soft: rgb(44, 62, 72),
+        danger: rgb(255, 154, 138),
+        danger_soft: rgb(64, 42, 48),
+    },
+    Palette {
+        theme: Theme::CatppuccinMocha,
+        name: "Catppuccin Mocha",
+        background: rgb(30, 30, 46),
+        surface: rgb(49, 50, 68),
+        raised: rgb(69, 71, 90),
+        sunken: rgb(24, 24, 37),
+        foreground: rgb(205, 214, 244),
+        secondary: rgb(186, 194, 222),
+        tertiary: rgb(166, 173, 200),
+        hairline: rgb(69, 71, 90),
+        hairline_strong: rgb(88, 91, 112),
+        accent: rgb(203, 166, 247),
+        accent_hover: rgb(215, 184, 249),
+        accent_pressed: rgb(185, 143, 232),
+        accent_soft: rgb(56, 46, 74),
+        danger: rgb(243, 139, 168),
+        danger_soft: rgb(62, 38, 51),
+    },
+    Palette {
+        theme: Theme::TokyoNight,
+        name: "Tokyo Night",
+        background: rgb(26, 27, 38),
+        surface: rgb(36, 40, 59),
+        raised: rgb(47, 51, 77),
+        sunken: rgb(22, 22, 30),
+        foreground: rgb(192, 202, 245),
+        secondary: rgb(169, 177, 214),
+        tertiary: rgb(148, 157, 196),
+        hairline: rgb(47, 51, 77),
+        hairline_strong: rgb(62, 68, 99),
+        accent: rgb(122, 162, 247),
+        accent_hover: rgb(143, 178, 249),
+        accent_pressed: rgb(107, 144, 224),
+        accent_soft: rgb(39, 48, 74),
+        danger: rgb(247, 118, 142),
+        danger_soft: rgb(59, 36, 48),
+    },
+    Palette {
+        theme: Theme::Dracula,
+        name: "Dracula",
+        background: rgb(40, 42, 54),
+        surface: rgb(52, 55, 70),
+        raised: rgb(66, 70, 87),
+        sunken: rgb(33, 34, 44),
+        foreground: rgb(248, 248, 242),
+        secondary: rgb(191, 191, 191),
+        tertiary: rgb(168, 174, 196),
+        hairline: rgb(68, 71, 90),
+        hairline_strong: rgb(85, 90, 110),
+        accent: rgb(189, 147, 249),
+        accent_hover: rgb(203, 166, 250),
+        accent_pressed: rgb(168, 127, 224),
+        accent_soft: rgb(58, 53, 80),
+        danger: rgb(255, 122, 122),
+        danger_soft: rgb(69, 36, 42),
+    },
+];
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static CUSTOM_ACCENT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn active() -> &'static Palette {
+    &PALETTES[ACTIVE.load(Ordering::Relaxed).min(PALETTES.len() - 1)]
+}
+
+/// Select the palette and optional custom accent; `apply` must follow.
+pub fn set_theme(theme: Theme, custom_accent: Option<&str>) {
+    let index = PALETTES
+        .iter()
+        .position(|palette| palette.theme == theme)
+        .unwrap_or(0);
+    ACTIVE.store(index, Ordering::Relaxed);
+    let packed = custom_accent
+        .and_then(parse_hex)
+        .map(|color| (color.r() as u32) << 16 | (color.g() as u32) << 8 | color.b() as u32)
+        .unwrap_or(u32::MAX);
+    CUSTOM_ACCENT.store(packed, Ordering::Relaxed);
+}
+
+pub fn parse_hex(value: &str) -> Option<Color32> {
+    Color32::from_hex(value.trim()).ok()
+}
+
+fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Color32::from_rgb(
+        blend(from.r(), to.r()),
+        blend(from.g(), to.g()),
+        blend(from.b(), to.b()),
+    )
+}
+
+/// A custom accent must stay readable on both the window and raised surfaces.
+fn readable_on(palette: &Palette, color: Color32) -> Color32 {
+    let mut color = color;
+    for _ in 0..=32 {
+        if contrast(color, palette.background) >= 4.5 && contrast(color, palette.surface) >= 4.5 {
+            break;
+        }
+        color = mix(color, Color32::WHITE, 0.08);
+    }
+    color
+}
+
+fn custom_accent() -> Option<Color32> {
+    let packed = CUSTOM_ACCENT.load(Ordering::Relaxed);
+    (packed != u32::MAX)
+        .then(|| Color32::from_rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8))
 }
 
 /// Window background and default letterbox.
 pub fn background() -> Color32 {
-    hex("#0A0B0C")
+    active().background
 }
 
 /// Surfaces that sit above the video: menus, tooltips, panels.
 pub fn surface() -> Color32 {
-    hex("#141517")
+    active().surface
 }
 
 pub fn raised() -> Color32 {
-    hex("#1B1C1E")
+    active().raised
 }
 
 pub fn sunken() -> Color32 {
-    hex("#070809")
+    active().sunken
 }
 
 pub fn foreground() -> Color32 {
-    hex("#F2F0EA")
+    active().foreground
 }
 
 pub fn secondary() -> Color32 {
-    hex("#A8A6A0")
+    active().secondary
 }
 
 pub fn tertiary() -> Color32 {
-    hex("#8A8983")
+    active().tertiary
 }
 
 pub fn hairline() -> Color32 {
-    hex("#2A2B2E")
+    active().hairline
 }
 
 pub fn hairline_strong() -> Color32 {
-    hex("#3A3B3F")
+    active().hairline_strong
 }
 
 /// The only chromatic colour in the interface: state, playhead, focus.
 pub fn accent() -> Color32 {
-    hex("#D9A441")
+    match custom_accent() {
+        Some(color) => readable_on(active(), color),
+        None => active().accent,
+    }
 }
 
 pub fn accent_hover() -> Color32 {
-    hex("#E4B45C")
+    match custom_accent() {
+        Some(color) => mix(readable_on(active(), color), Color32::WHITE, 0.12),
+        None => active().accent_hover,
+    }
 }
 
 pub fn accent_pressed() -> Color32 {
-    hex("#C49132")
+    match custom_accent() {
+        Some(color) => mix(readable_on(active(), color), Color32::BLACK, 0.12),
+        None => active().accent_pressed,
+    }
 }
 
 pub fn accent_soft() -> Color32 {
-    hex("#2A2113")
+    match custom_accent() {
+        Some(color) => mix(readable_on(active(), color), active().background, 0.85),
+        None => active().accent_soft,
+    }
 }
 
 /// Errors and destructive actions only.
 pub fn danger() -> Color32 {
-    hex("#E06C5A")
+    active().danger
 }
 
 pub fn danger_soft() -> Color32 {
-    hex("#2B1714")
+    active().danger_soft
 }
 
 pub const SPACE_1: f32 = 4.0;
@@ -84,6 +291,10 @@ pub const RADIUS_SM: u8 = 6;
 pub const RADIUS_MD: u8 = 8;
 pub const RADIUS_LG: u8 = 10;
 pub const RADIUS_XL: u8 = 12;
+
+/// The mark keeps the Cerium identity on every theme.
+pub const BRAND_PAPER: Color32 = rgb(242, 240, 234);
+pub const BRAND_AMBER: Color32 = rgb(217, 164, 65);
 
 /// Seconds. Fast is hover/press feedback; base is a panel or toast.
 pub const MOTION_FAST: f32 = 0.1;
@@ -225,27 +436,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_has_one_accent() {
+    fn default_palette_is_the_current_cerium_identity() {
         assert_eq!(accent(), Color32::from_hex("#D9A441").unwrap());
         assert_eq!(background(), Color32::from_hex("#0A0B0C").unwrap());
         assert_eq!(foreground(), Color32::from_hex("#F2F0EA").unwrap());
+        assert_eq!(surface(), Color32::from_hex("#141517").unwrap());
     }
 
     #[test]
-    fn text_meets_contrast_on_background() {
-        assert!(contrast(foreground(), background()) >= 7.0);
-        assert!(contrast(secondary(), background()) >= 4.5);
-        assert!(contrast(tertiary(), background()) >= 4.5);
-        assert!(contrast(accent(), background()) >= 4.5);
-        assert!(contrast(danger(), background()) >= 4.5);
+    fn every_palette_meets_contrast_on_background_and_surface() {
+        for palette in PALETTES {
+            for (name, color) in [
+                ("foreground", palette.foreground),
+                ("secondary", palette.secondary),
+                ("tertiary", palette.tertiary),
+                ("accent", palette.accent),
+                ("danger", palette.danger),
+            ] {
+                assert!(
+                    contrast(color, palette.background) >= 4.5,
+                    "{} {name} on background is {:.2}",
+                    palette.name,
+                    contrast(color, palette.background)
+                );
+                assert!(
+                    contrast(color, palette.surface) >= 4.5,
+                    "{} {name} on surface is {:.2}",
+                    palette.name,
+                    contrast(color, palette.surface)
+                );
+            }
+            assert!(contrast(palette.foreground, palette.background) >= 7.0);
+            assert!(contrast(palette.foreground, palette.surface) >= 7.0);
+            assert!(contrast(palette.accent, palette.accent_soft) >= 4.5);
+        }
     }
 
     #[test]
-    fn text_meets_contrast_on_surface() {
-        assert!(contrast(foreground(), surface()) >= 7.0);
-        assert!(contrast(secondary(), surface()) >= 4.5);
-        assert!(contrast(tertiary(), surface()) >= 4.5);
-        assert!(contrast(accent(), surface()) >= 4.5);
+    fn custom_accent_is_lightened_until_readable() {
+        for palette in PALETTES {
+            let adjusted = readable_on(&palette, Color32::from_rgb(0, 0, 0));
+            assert!(
+                contrast(adjusted, palette.background) >= 4.5,
+                "{} custom accent on background is {:.2}",
+                palette.name,
+                contrast(adjusted, palette.background)
+            );
+            assert!(
+                contrast(adjusted, palette.surface) >= 4.5,
+                "{} custom accent on surface is {:.2}",
+                palette.name,
+                contrast(adjusted, palette.surface)
+            );
+        }
     }
 
     #[test]

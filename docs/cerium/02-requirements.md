@@ -144,7 +144,7 @@ not every control.
 
 - Library: folder scanning, metadata, artwork, search, smart collections.
 - Network streams/URLs, yt-dlp, DLNA, casting.
-- Plugins, scripting, themes, skins.
+- Plugins, scripting, a skin engine or theme marketplace.
 - Multi-window, video wall, editing, conversion.
 - Windows/macOS. Linux is the product, not a stepping stone.
 - Any cloud sync, account, telemetry, or “AI” feature.

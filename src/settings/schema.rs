@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::state::SubtitleStyle;
 
@@ -211,6 +212,9 @@ impl Default for PlaylistSettings {
 pub struct InterfaceSettings {
     pub scale: f64,
     pub reduced_motion: bool,
+    pub frame_rate: FrameRate,
+    pub theme: Theme,
+    pub custom_accent: Option<String>,
 }
 
 impl Default for InterfaceSettings {
@@ -218,7 +222,129 @@ impl Default for InterfaceSettings {
         Self {
             scale: 1.0,
             reduced_motion: false,
+            frame_rate: FrameRate::Auto,
+            theme: Theme::Cerium,
+            custom_accent: None,
         }
+    }
+}
+
+/// A minimum UI redraw rate while media plays. The display stays the ceiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum FrameRate {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "30")]
+    Fps30,
+    #[serde(rename = "60")]
+    Fps60,
+    #[serde(rename = "90")]
+    Fps90,
+    #[serde(rename = "120")]
+    Fps120,
+    #[serde(rename = "144")]
+    Fps144,
+}
+
+impl FrameRate {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Fps30,
+        Self::Fps60,
+        Self::Fps90,
+        Self::Fps120,
+        Self::Fps144,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Fps30 => "30 fps",
+            Self::Fps60 => "60 fps",
+            Self::Fps90 => "90 fps",
+            Self::Fps120 => "120 fps",
+            Self::Fps144 => "144 fps",
+        }
+    }
+
+    /// Repaint interval. `Auto` keeps the original 10 Hz position timer.
+    pub fn interval(self) -> Duration {
+        match self {
+            Self::Auto => Duration::from_millis(100),
+            Self::Fps30 => Duration::from_millis(33),
+            Self::Fps60 => Duration::from_millis(16),
+            Self::Fps90 => Duration::from_millis(11),
+            Self::Fps120 => Duration::from_millis(8),
+            Self::Fps144 => Duration::from_millis(7),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FrameRate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim() {
+            "30" => Self::Fps30,
+            "60" => Self::Fps60,
+            "90" => Self::Fps90,
+            "120" => Self::Fps120,
+            "144" => Self::Fps144,
+            _ => Self::Auto,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum Theme {
+    #[default]
+    #[serde(rename = "cerium")]
+    Cerium,
+    #[serde(rename = "gruvbox")]
+    Gruvbox,
+    #[serde(rename = "nord")]
+    Nord,
+    #[serde(rename = "catppuccin-mocha")]
+    CatppuccinMocha,
+    #[serde(rename = "tokyo-night")]
+    TokyoNight,
+    #[serde(rename = "dracula")]
+    Dracula,
+}
+
+impl Theme {
+    pub const ALL: [Self; 6] = [
+        Self::Cerium,
+        Self::Gruvbox,
+        Self::Nord,
+        Self::CatppuccinMocha,
+        Self::TokyoNight,
+        Self::Dracula,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cerium => "Cerium",
+            Self::Gruvbox => "Gruvbox",
+            Self::Nord => "Nord",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::TokyoNight => "Tokyo Night",
+            Self::Dracula => "Dracula",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim() {
+            "gruvbox" => Self::Gruvbox,
+            "nord" => Self::Nord,
+            "catppuccin-mocha" => Self::CatppuccinMocha,
+            "tokyo-night" => Self::TokyoNight,
+            "dracula" => Self::Dracula,
+            _ => Self::Cerium,
+        })
     }
 }
 
@@ -390,6 +516,15 @@ impl Settings {
         }
         self.interface.scale = interface_scale;
 
+        if let Some(raw) = self.interface.custom_accent.take() {
+            match normalize_hex(&raw) {
+                Some(color) => self.interface.custom_accent = Some(color),
+                None => warnings.push(format!(
+                    "interface.custom_accent {raw:?} is not #RRGGBB and was ignored"
+                )),
+            }
+        }
+
         let recent_limit = self.history.recent_limit.min(50);
         if recent_limit != self.history.recent_limit {
             warnings.push(format!(
@@ -400,6 +535,13 @@ impl Settings {
         self.history.recent_limit = recent_limit;
         warnings
     }
+}
+
+/// Uppercase `#RRGGBB`, the only accent format the schema stores.
+pub fn normalize_hex(value: &str) -> Option<String> {
+    let raw = value.trim().trim_start_matches('#');
+    (raw.len() == 6 && raw.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("#{}", raw.to_ascii_uppercase()))
 }
 
 fn clamp_float(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
@@ -448,7 +590,13 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
-            "interface" => &["scale", "reduced_motion"],
+            "interface" => &[
+                "scale",
+                "reduced_motion",
+                "frame_rate",
+                "theme",
+                "custom_accent",
+            ],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
             _ => {
@@ -495,6 +643,47 @@ mod tests {
         settings.interface.scale = 9.0;
         let warnings = settings.clamp();
         assert_eq!(settings.interface.scale, 2.0);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn frame_rate_parses_known_values_and_falls_back_to_auto() {
+        let parse = |value: &str| {
+            toml::from_str::<Settings>(&format!("[interface]\nframe_rate = {value}"))
+                .unwrap()
+                .interface
+                .frame_rate
+        };
+        assert_eq!(parse("\"144\""), FrameRate::Fps144);
+        assert_eq!(parse("\"auto\""), FrameRate::Auto);
+        assert_eq!(parse("\"999\""), FrameRate::Auto);
+        assert_eq!(FrameRate::Auto.interval(), Duration::from_millis(100));
+        assert_eq!(FrameRate::Fps144.interval(), Duration::from_millis(7));
+    }
+
+    #[test]
+    fn theme_parses_known_values_and_falls_back_to_cerium() {
+        let parse = |value: &str| {
+            toml::from_str::<Settings>(&format!("[interface]\ntheme = {value}"))
+                .unwrap()
+                .interface
+                .theme
+        };
+        assert_eq!(parse("\"tokyo-night\""), Theme::TokyoNight);
+        assert_eq!(parse("\"unicorn\""), Theme::Cerium);
+        assert_eq!(Settings::default().interface.theme, Theme::Cerium);
+    }
+
+    #[test]
+    fn custom_accent_normalizes_and_ignores_invalid_hex() {
+        let mut settings = Settings::default();
+        settings.interface.custom_accent = Some("  d9a441 ".into());
+        settings.clamp();
+        assert_eq!(settings.interface.custom_accent.as_deref(), Some("#D9A441"));
+
+        settings.interface.custom_accent = Some("#GGGGGG".into());
+        let warnings = settings.clamp();
+        assert_eq!(settings.interface.custom_accent, None);
         assert_eq!(warnings.len(), 1);
     }
 

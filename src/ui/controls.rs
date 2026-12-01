@@ -1007,11 +1007,16 @@ fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
 }
 
 fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: Color32) {
-    let stroke = Stroke::new(1.5, color);
-    painter.add(Shape::line(arc(center, 7.0, -2.6, 2.2), stroke));
-    let end = center + Vec2::new(2.2f32.cos() * 7.0, 2.2f32.sin() * 7.0);
-    painter.line_segment([end, end + Vec2::new(-1.5, -3.4)], stroke);
-    painter.line_segment([end, end + Vec2::new(3.4, -1.6)], stroke);
+    // Circular two-arrow repeat from the supplied SVG.
+    let texture = loop_texture(painter.ctx());
+    let rect = Rect::from_center_size(center, Vec2::splat(16.0));
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        color,
+    );
+
     if file {
         painter.text(
             center + Vec2::new(7.0, 6.0),
@@ -1023,6 +1028,26 @@ fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: C
     } else if active {
         painter.circle_filled(center + Vec2::new(7.0, 7.0), 2.0, color);
     }
+}
+
+const LOOP_ICON: &[u8] = include_bytes!("../../assets/icons/loop-circular.png");
+
+fn loop_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("cerium-loop-icon");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let image = image::load_from_memory(LOOP_ICON)
+        .expect("bundled loop icon must decode")
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let texture = ctx.load_texture(
+        "cerium-loop-icon",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
 }
 
 fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {

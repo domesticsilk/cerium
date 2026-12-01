@@ -78,9 +78,11 @@ extension allowlist.
 
 **Decision:** Use libmpv events and property observation for discrete state. Keep a
 lock-protected snapshot written by callbacks. Observe `time-pos` and interpolate between
-observations while playing; repaint the progress at 10 Hz only when chrome is visible. Load
-asynchronously with a load id, a loading state, and `FileLoaded`/`EndFile` completion. Classify
-audio-only from the loaded track list (`has_real_video`), not the extension.
+observations while playing; repaint the progress at 10 Hz by default, with a configurable
+redraw floor (`.interface.frame_rate`, 30–144 fps) that changes UI smoothness only, never video
+frame rate or engine timing. Load asynchronously with a load id, a loading state, and
+`FileLoaded`/`EndFile` completion. Classify audio-only from the loaded track list
+(`has_real_video`), not the extension.
 
 **Consequences:**
 
@@ -243,9 +245,10 @@ single-instance are all adjacent and all expand the surface.
 
 **Decision:** 1.0 ships local playback, tracks, subtitles (basic styling), playlist, recents,
 resume, chapters, speed, frame step, loop, settings, shortcuts, diagnostics and Linux desktop
-integration. Library, network/URLs, yt-dlp, plugins, themes, MPRIS, media keys, single instance,
-screenshots, A-B loop, HDR, Flatpak and other platforms are out of 1.0. Some are P2; none may
-delay the gate.
+integration, plus the six dark palettes and optional custom accent promoted by ADR-011. Library,
+network/URLs, yt-dlp, plugins, a light theme, a skin engine or theme marketplace, MPRIS, media
+keys, single instance, screenshots, A-B loop, HDR, Flatpak and other platforms are out of 1.0.
+Some are P2; none may delay the gate.
 
 **Consequences:**
 
@@ -315,3 +318,45 @@ is stable); AppImage (rejected: bundling libmpv/FFmpeg has licence and driver im
 static binary (rejected: libmpv and GPU drivers are system components).
 
 **Revisit after:** 1.0 is stable; Flatpak is the first P2 packaging target.
+
+---
+
+## ADR-011 — Six dark themes and a validated custom accent in 1.0
+
+**Status:** proposed.
+**Context:** The 1.0 boundary originally excluded themes (ADR-008), because a theme engine can
+become a skin engine: arbitrary CSS-like overrides, layout drift, unreadable user colours and
+per-theme bug reports. At the same time, the interface already routes every colour through
+`theme.rs`, and users asked for palette choice without asking for layout control.
+
+**Decision:** Ship six curated dark palettes — Cerium, Gruvbox, Nord, Catppuccin Mocha, Tokyo
+Night and Dracula — as plain token data in `src/ui/theme.rs`. A theme replaces colour tokens only:
+background, surfaces, text, hairlines, accent family, danger family and their soft variants.
+Layout, spacing, typography, motion and component geometry never change. Each palette is
+contrast-tested: body text ≥ 7:1 and accent ≥ 4.5:1 against both `bg` and `surface`.
+
+A user may set `interface.custom_accent` as `#RRGGBB`. The stored value is exact; rendering
+derives hover, pressed and soft variants and lightens the colour until it reaches 4.5:1 on both
+surfaces. Invalid hex is ignored with a warning; unknown theme and frame-rate values fall back to
+`cerium`/`auto` instead of rejecting the settings file. The brand mark keeps its off-white arc and
+amber tick on every palette.
+
+Out of scope in 1.0: light themes, a skin engine, per-token user overrides, importing palettes,
+and a marketplace. Those need their own design review, not a toggle.
+
+**Consequences:**
+
+- Positive: real choice without letting users build an unreadable UI; one registry keeps UI,
+  settings and docs aligned; every palette has automated contrast evidence.
+- Negative: six palettes multiply visual QA; third-party palette values carry attribution and
+  licence obligations (data only, no code); a custom accent can still look wrong on a themed
+  surface, so the 4.5:1 correction is mandatory, not advisory.
+- Constraint: adding a palette costs data + contrast tests + a settings enum value; adding a
+  token costs all six palettes.
+
+**Alternatives:** keep Cerium only (rejected: the request is explicit and the token layer already
+exists); arbitrary user palettes via CSS (rejected: unvalidated contrast and geometry drift);
+light theme included (rejected: the dark token set is not an inversion and needs its own review).
+
+**Revisit after:** 1.0 is stable; then consider a light theme as a designed palette, not an
+inversion, and palette import only if it can be validated.

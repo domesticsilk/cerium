@@ -94,6 +94,12 @@ Rules:
 Usage ratio: roughly 70% near-black, 20% warm neutrals, 8% off-white, 2% amber. Amber is a
 signal, not a surface. Never set off-white text on amber: 1.97:1.
 
+The table above is the Cerium theme and the default identity. Alternate palettes (Gruvbox, Nord,
+Catppuccin Mocha, Tokyo Night, Dracula) replace the surface, text, accent and danger tokens, and a
+user accent may replace the accent family. The mark is not themed: the arc stays off-white and
+the tick stays amber `#D9A441` on every palette, because it is the recognition element. Do not use
+the active theme accent inside the mark, the app icon or the lockups.
+
 The palette is warm neutral, not blue-grey and not pure black. Pure `#000` is allowed only for
 letterbox if the user selects it (P2); the default letterbox is Cerium Black.
 
@@ -172,7 +178,7 @@ went wrong”, “Please wait…”, “Are you sure?” without naming the acti
 ### Do
 
 - Use the mark at 20 px or larger in the UI; 16 px only for the app icon.
-- Keep the amber tick; it is the recognition element at small sizes.
+- Keep the amber tick; it is the recognition element at small sizes, on every theme.
 - Give the lockup room: mark height as clear space around it.
 - Use the dark lockup on Cerium Black or Charcoal; the light lockup on Light Paper.
 - Let the video be the largest colour field. Brand elements are small and quiet.

@@ -21,7 +21,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
 ] }
 egui = "0.37.0"
 egui_glow = "0.37.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libmpv2 = "7.0.1"
 log = "0.4"
 env_logger = "0.11"

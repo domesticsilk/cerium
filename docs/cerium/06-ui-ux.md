@@ -99,6 +99,19 @@ Rules:
 - Colour is never the only carrier of meaning. The playing row has a bar and a label, not just
   amber text. An error has an icon and copy, not just red.
 
+### Themes
+
+Six dark palettes ship: Cerium (default), Gruvbox, Nord, Catppuccin Mocha, Tokyo Night and
+Dracula. A theme swaps the full token set above — background, surfaces, text, hairlines, accent,
+danger, and the soft variants — but never layout, spacing, type or motion. Every accent is
+checked at 4.5:1 against both `bg` and `surface`, and body text at 7:1.
+
+A custom accent overrides only `accent`, `accent-hover`, `accent-pressed` and `accent-soft` over
+the selected theme. The picker stores `#RRGGBB` exactly; rendering lightens the colour until it
+reaches 4.5:1 on both surfaces, so a near-black accent stays readable instead of disappearing.
+“Theme default” clears the override. The brand mark is exempt: it keeps the off-white arc and
+amber tick on every theme, so identity survives a palette change.
+
 ## 4. Typography
 
 | Role | Face | Size / line | Weight | Use |
@@ -202,7 +215,8 @@ Left to right:
 6. Subtitles — `CC` icon with a dot when a subtitle track is selected and visible; opens a menu
    with track choice, Size, Position, Background and Reset.
 7. Audio — speaker-waveform icon; opens track menu.
-8. Loop — repeat icon; small `1` for file loop, a dot for playlist; opens Off/File/Playlist.
+8. Loop — circular two-arrow repeat icon; small `1` for file loop, a dot for playlist; opens
+   Off/File/Playlist.
 9. Speed — text button `1×`, `1.25×`; opens a presets menu.
 10. Playlist — list icon; toggles the panel; a count badge when > 1.
 11. Fullscreen — expand icon; `Esc` exits.

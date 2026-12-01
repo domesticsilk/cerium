@@ -15,7 +15,7 @@ fn worker_returns_a_scaled_rgba_frame() {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if let Some(texture) = thumbs.texture(&ctx, &path, 0, 1.0) {
-            assert_eq!(texture.size(), [384, 216]);
+            assert_eq!(texture.size(), [256, 144]);
             return;
         }
         assert!(Instant::now() < deadline, "thumbnail never arrived");

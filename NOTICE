@@ -14,6 +14,11 @@ Direct dependencies:
 - serde — MIT OR Apache-2.0
 - toml — MIT OR Apache-2.0
 
+Bundled assets:
+- Loop button icon, `assets/icons/loop-circular.svg` — supplied by the project owner from
+  SVG Repo (svgrepo.com); the exact licence must be confirmed before release. Only the SVG path
+  is used, rendered to a local PNG.
+
 System libraries (not distributed with this source tree):
 - mpv / libmpv — GPL-2.0-or-later or LGPL-2.1-or-later, depending on the build
 - FFmpeg — LGPL-2.1-or-later, with optional GPL parts depending on the build

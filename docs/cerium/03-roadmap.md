@@ -146,5 +146,5 @@ A milestone cannot be declared done unless:
 
 ## What is explicitly not scheduled
 
-Library scanning, network playback, plugins, themes, Windows/macOS, telemetry, accounts, cloud
+Library scanning, network playback, plugins, a light theme, Windows/macOS, telemetry, accounts, cloud
 sync, editing, casting. They are not “phase 2”; they are outside the product in this roadmap.
