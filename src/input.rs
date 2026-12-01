@@ -64,6 +64,7 @@ pub fn handle_dropped_files(
     playlist: &mut Playlist,
     state: &mut PlaybackState,
 ) -> Result<(), crate::state::CeriumError> {
+    let paths = expand(paths)?;
     let first = paths.first().cloned().ok_or_else(|| {
         crate::state::CeriumError::new(
             crate::state::ErrorKind::Unsupported,
@@ -86,11 +87,22 @@ pub fn handle_open_files(
     playlist: &mut Playlist,
     state: &mut PlaybackState,
 ) -> Result<(), crate::state::CeriumError> {
+    let paths = expand(paths)?;
     let Some(first) = paths.first().cloned() else {
         return Ok(());
     };
     playlist.replace(paths);
     player.load(&first, state)
+}
+
+fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, crate::state::CeriumError> {
+    crate::playlist::expand_playlists(paths).map_err(|detail| {
+        crate::state::CeriumError::new(
+            crate::state::ErrorKind::Unsupported,
+            "The playlist could not be read.",
+        )
+        .with_detail(detail)
+    })
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

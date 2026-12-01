@@ -48,6 +48,8 @@ flint-spark tick.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio override from the Video menu.
 - Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
+- M3U/M3U8 playlists open from the file picker, command line or drag-and-drop; export from the
+  playlist menu.
 - Embedded album art for audio files, with the normal transport and seek behaviour.
 
 ### Tracks and subtitles

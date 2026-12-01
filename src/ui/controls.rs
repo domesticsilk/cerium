@@ -902,6 +902,13 @@ fn playlist_popup(
                         }
                     }
                 });
+            if !playlist.is_empty() {
+                ui.separator();
+                if menu_row(ui, "Export playlist…", false) {
+                    (callbacks.on_playlist_export)();
+                    ui.close();
+                }
+            }
             ui.separator();
             if menu_row(ui, "Settings…", false) {
                 (callbacks.on_settings)();

@@ -66,6 +66,7 @@ enum Command {
     OpenRecent(usize),
     ClearHistory,
     Screenshot,
+    ExportPlaylist,
 }
 
 #[derive(Clone, Default)]
@@ -130,7 +131,11 @@ impl CeriumApp {
         theme::install_fonts(&cc.egui_ctx);
 
         let mut playlist = Playlist::new();
-        playlist.replace(args.files);
+        let mut playlist_notice = None;
+        match cerium::playlist::expand_playlists(args.files) {
+            Ok(files) => playlist.replace(files),
+            Err(error) => playlist_notice = Some(format!("Could not read the playlist: {error}")),
+        }
         let allow_resume = !args.no_resume;
 
         let mut state = PlaybackState::default();
@@ -208,7 +213,7 @@ impl CeriumApp {
             .map(|handle| display_kind_from_raw(&handle.as_raw()))
             .unwrap_or(DisplayKind::None);
 
-        let mut startup_notice: Option<String> = None;
+        let mut startup_notice: Option<String> = playlist_notice;
         let session = match proc {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
@@ -360,6 +365,10 @@ impl CeriumApp {
             on_playlist_remove: Box::new({
                 let q = queue.clone();
                 move |index| q.push(Command::Remove(index))
+            }),
+            on_playlist_export: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::ExportPlaylist)
             }),
             on_mute: Box::new({
                 let q = queue.clone();
@@ -1259,6 +1268,41 @@ impl CeriumApp {
                     },
                     Err(message) => self.state.notice = Some(message),
                 },
+                Command::ExportPlaylist => {
+                    if self.playlist.is_empty() {
+                        self.state.notice = Some("Open files before exporting a playlist.".into());
+                    } else {
+                        let mut dialog = rfd::FileDialog::new()
+                            .add_filter("M3U playlist", &["m3u", "m3u8"])
+                            .set_file_name("cerium.m3u");
+                        if let Some(dir) = self.session_store.last_dir.as_deref() {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(path) = dialog.save_file() {
+                            let path = if path.extension().is_none() {
+                                path.with_extension("m3u")
+                            } else {
+                                path
+                            };
+                            match cerium::playlist::write_m3u(&path, self.playlist.entries()) {
+                                Ok(()) => {
+                                    self.state.notice =
+                                        Some(format!("Playlist saved to {}", path.display()));
+                                    if let Some(parent) =
+                                        path.parent().and_then(|parent| parent.to_str())
+                                    {
+                                        self.session_store.last_dir = Some(parent.to_string());
+                                        self.session_debounce.mark(Instant::now());
+                                    }
+                                }
+                                Err(error) => {
+                                    self.state.notice =
+                                        Some(format!("Could not save the playlist: {error}"));
+                                }
+                            }
+                        }
+                    }
+                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
@@ -1681,7 +1725,7 @@ fn main() -> eframe::Result<()> {
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
-    "wav", "m4a", "aac",
+    "wav", "m4a", "aac", "m3u", "m3u8",
 ];
 
 /// Keep the settings page at its designed size while it is open; the player

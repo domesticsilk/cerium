@@ -1,5 +1,58 @@
 use std::path::{Path, PathBuf};
 
+pub fn is_playlist_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("m3u") || extension.eq_ignore_ascii_case("m3u8")
+    })
+}
+
+/// Read an M3U/M3U8 file; relative entries resolve against its directory.
+pub fn read_m3u(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let base = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut entries = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let entry = PathBuf::from(line);
+        entries.push(if entry.is_absolute() {
+            entry
+        } else {
+            base.join(entry)
+        });
+    }
+    Ok(entries)
+}
+
+pub fn write_m3u(path: &Path, entries: &[PathBuf]) -> Result<(), String> {
+    let mut text = String::from("#EXTM3U\n");
+    for entry in entries {
+        text.push_str(&entry.to_string_lossy());
+        text.push('\n');
+    }
+    std::fs::write(path, text).map_err(|error| error.to_string())
+}
+
+/// Replace M3U/M3U8 paths with their entries; other paths pass through.
+pub fn expand_playlists(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let mut expanded = Vec::new();
+    for path in paths {
+        if !is_playlist_file(&path) {
+            expanded.push(path);
+            continue;
+        }
+        let entries = read_m3u(&path)?;
+        if entries.is_empty() {
+            return Err(format!("{} has no playable entries.", path.display()));
+        }
+        expanded.extend(entries);
+    }
+    Ok(expanded)
+}
+
 #[derive(Default)]
 pub struct Playlist {
     files: Vec<PathBuf>,
@@ -96,6 +149,31 @@ impl Playlist {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn m3u_round_trips_and_resolves_relative_entries() {
+        let dir = std::env::temp_dir().join(format!("cerium-m3u-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("list.m3u");
+        std::fs::write(
+            &list,
+            "\u{feff}#EXTM3U\r\n#EXTINF:12,First\r\nfirst.mp4\r\n\r\n/tmp/second.mp4\r\n",
+        )
+        .unwrap();
+        let entries = read_m3u(&list).unwrap();
+        assert_eq!(
+            entries,
+            &[dir.join("first.mp4"), PathBuf::from("/tmp/second.mp4")]
+        );
+
+        let saved = dir.join("saved.m3u8");
+        write_m3u(&saved, &entries).unwrap();
+        assert_eq!(read_m3u(&saved).unwrap(), entries);
+
+        let expanded = expand_playlists(vec![list]).unwrap();
+        assert_eq!(expanded, entries);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn playlist_advances_without_wrapping() {
