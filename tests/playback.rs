@@ -1,18 +1,22 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cerium::player::Player;
 use cerium::state::{view_for_state, MediaInfo, PlaybackState, SubtitleStyle, View};
 
 fn make_silent_wav(seconds: f64) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let rate = 8000u32;
     let samples = (rate as f64 * seconds) as u32;
     let data_len = samples * 2;
+    // Tests run in parallel and the 0.5 s fixture is shared by two of them.
     let path = std::env::temp_dir().join(format!(
-        "cerium-test-{}-{}.wav",
+        "cerium-test-{}-{}-{}.wav",
         std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
         samples
     ));
     let mut file = File::create(&path).expect("temp wav");
