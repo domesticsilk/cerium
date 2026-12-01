@@ -268,10 +268,10 @@ impl FrameRate {
         }
     }
 
-    /// Repaint interval. `Auto` keeps the original 10 Hz position timer.
+    /// Repaint interval. `Auto` is zero: repaint every frame and let vsync pace it.
     pub fn interval(self) -> Duration {
         match self {
-            Self::Auto => Duration::from_millis(100),
+            Self::Auto => Duration::ZERO,
             Self::Fps30 => Duration::from_millis(33),
             Self::Fps60 => Duration::from_millis(16),
             Self::Fps90 => Duration::from_millis(11),
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(parse("\"144\""), FrameRate::Fps144);
         assert_eq!(parse("\"auto\""), FrameRate::Auto);
         assert_eq!(parse("\"999\""), FrameRate::Auto);
-        assert_eq!(FrameRate::Auto.interval(), Duration::from_millis(100));
+        assert_eq!(FrameRate::Auto.interval(), Duration::ZERO);
         assert_eq!(FrameRate::Fps144.interval(), Duration::from_millis(7));
     }
 

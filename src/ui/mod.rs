@@ -4,6 +4,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod theme;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -667,14 +668,62 @@ pub fn about_panel(
 }
 
 fn title(state: &PlaybackState) -> String {
-    state
+    let name = state
         .pending_path
         .as_ref()
         .or(state.path.as_ref())
         .and_then(|p| p.file_stem())
         .and_then(|n| n.to_str())
-        .unwrap_or("cerium")
-        .to_string()
+        .unwrap_or("cerium");
+    display_text(name).into_owned()
+}
+
+/// epaint has no bidi pass: it splits text at font changes and shapes each
+/// piece on its own, reversing an RTL piece but still advancing left to right.
+/// An RTL run is therefore emitted with its word/punctuation groups reversed
+/// while each group keeps logical characters; the renderer reverses each group,
+/// which restores the reading order.
+pub fn display_text(text: &str) -> Cow<'_, str> {
+    use unicode_bidi::BidiClass;
+    const SEPARATORS: [BidiClass; 5] = [
+        BidiClass::WS,
+        BidiClass::ON,
+        BidiClass::ES,
+        BidiClass::CS,
+        BidiClass::ET,
+    ];
+    let bidi = unicode_bidi::BidiInfo::new(text, None);
+    if !bidi.has_rtl() {
+        return Cow::Borrowed(text);
+    }
+    let mut visual = String::with_capacity(text.len());
+    for paragraph in &bidi.paragraphs {
+        let (_, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        for run in runs {
+            let level = bidi.levels[run.start];
+            let chunk = &text[run];
+            if !level.is_rtl() {
+                visual.push_str(chunk);
+                continue;
+            }
+            let mut groups: Vec<&str> = Vec::new();
+            let mut start = 0;
+            let mut separator = None;
+            for (i, ch) in chunk.char_indices() {
+                let is_separator = SEPARATORS.contains(&unicode_bidi::bidi_class(ch));
+                if separator.is_some_and(|s| s != is_separator) {
+                    groups.push(&chunk[start..i]);
+                    start = i;
+                }
+                separator = Some(is_separator);
+            }
+            groups.push(&chunk[start..]);
+            for group in groups.iter().rev() {
+                visual.push_str(group);
+            }
+        }
+    }
+    Cow::Owned(visual)
 }
 
 fn shadowed_text(
@@ -760,15 +809,17 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
     }
 
     for (index, recent) in recents.iter().take(5).enumerate() {
-        let name = Path::new(&recent.path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(&recent.path);
+        let name = display_text(
+            Path::new(&recent.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&recent.path),
+        );
         let label = match recent.duration {
             Some(duration) if duration > 0.0 => {
-                format!("{}   {}", short(name, 42), clock(duration))
+                format!("{}   {}", short(&name, 42), clock(duration))
             }
-            _ => short(name, 48),
+            _ => short(&name, 48),
         };
         let rect = Rect::from_center_size(
             egui::pos2(center.x, center.y + 42.0 - lift + index as f32 * 22.0),
@@ -824,7 +875,7 @@ fn loading_state(ui: &Ui, area: Rect, state: &PlaybackState) {
     painter.text(
         egui::pos2(center.x, center.y + 16.0),
         Align2::CENTER_CENTER,
-        short(name, 48),
+        short(&display_text(name), 48),
         theme::sans(12.0),
         theme::secondary(),
     );
@@ -1240,12 +1291,23 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
 mod tests {
     use super::theme::accent;
     use super::{
-        chrome_opacity, error_details, error_title, keeps_last_frame, lerp_opacity,
+        chrome_opacity, display_text, error_details, error_title, keeps_last_frame, lerp_opacity,
         resize_direction, title_drag_rect, video_click_rect, window_button_rect, TITLE_BAR,
     };
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn rtl_names_are_reordered_without_reversing_the_glyph_run() {
+        assert_eq!(display_text("فیلم.mp4").as_ref(), "mp4.فیلم");
+        assert_eq!(
+            display_text("فیلم-آزمایشی.mp4").as_ref(),
+            "mp4.آزمایشی-فیلم"
+        );
+        assert_eq!(display_text("کاور آزمایشی").as_ref(), "آزمایشی کاور");
+        assert_eq!(display_text("clip.mp4").as_ref(), "clip.mp4");
+    }
 
     #[test]
     fn opacity_fades_smoothly_toward_target() {

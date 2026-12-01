@@ -127,7 +127,7 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `subtitles.scale` | float 0.5–2.0 | `1.0` | live | `sub-scale` | 100% is mpv’s subtitle scale. |
 | `interface.scale` | float 0.75–2.0 | `1.0` | live | `egui::Context::set_zoom_factor` | Interface zoom, not video zoom. |
 | `interface.reduced_motion` | bool | `false` | live | app | Disables chrome fades and non-essential motion. |
-| `interface.frame_rate` | enum `auto`, `30`, `60`, `90`, `120`, `144` | `auto` | live | app repaint timer | Minimum UI redraw rate while playing; the display and vsync remain the ceiling. `auto` keeps the 10 Hz idle timer. An unknown value falls back to `auto`. |
+| `interface.frame_rate` | enum `auto`, `30`, `60`, `90`, `120`, `144` | `auto` | live | app repaint timer | Minimum UI redraw rate while playing. `auto` repaints every frame, paced by vsync; `30`–`144` set a minimum redraw interval, with the display and vsync as the ceiling. An unknown value falls back to `auto`. |
 | `interface.theme` | enum `cerium`, `gruvbox`, `nord`, `catppuccin-mocha`, `tokyo-night`, `dracula` | `cerium` | live | palette registry | Six dark palettes; only colour tokens change, never layout. An unknown value falls back to `cerium`. |
 | `interface.custom_accent` | `#RRGGBB` | unset | live | palette override | Optional accent over the selected theme. Dark values are lightened until they reach 4.5:1 against `bg` and `surface`; the stored value is unchanged. Invalid hex is ignored with a warning. |
 | `playlist.restore` | bool | `true` | live | app | Restore queue and index on launch. |

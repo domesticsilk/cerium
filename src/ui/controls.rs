@@ -2,7 +2,7 @@ use egui::{
     Align2, Color32, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
 };
 
-use super::{theme, UiCallbacks};
+use super::{display_text, theme, UiCallbacks};
 use crate::playlist::Playlist;
 use crate::state::{LoopMode, PlaybackState, SubtitleStyle, SPEED_STEPS};
 use crate::thumbs::{bucket_at, Thumbnailer};
@@ -804,7 +804,7 @@ fn playlist_popup(
                         ui.painter().text(
                             egui::pos2(rect.left() + 22.0, rect.center().y),
                             Align2::LEFT_CENTER,
-                            short(name, 36),
+                            short(&display_text(name), 36),
                             theme::sans(12.0),
                             if selected {
                                 theme::foreground()

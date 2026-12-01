@@ -30,6 +30,7 @@ struct TrackReport {
     audio: Vec<TrackInfo>,
     subtitles: Vec<TrackInfo>,
     has_video: bool,
+    has_cover: bool,
 }
 
 enum Value {
@@ -64,6 +65,12 @@ fn has_real_video(tracks: &[RawTrack]) -> bool {
         .any(|track| track.kind == "video" && !track.albumart)
 }
 
+fn has_album_art(tracks: &[RawTrack]) -> bool {
+    tracks
+        .iter()
+        .any(|track| track.kind == "video" && track.albumart)
+}
+
 pub struct Player {
     mpv: libmpv2::Mpv,
     paused: bool,
@@ -84,6 +91,9 @@ impl Player {
             init.set_option("force-window", "no")?;
             init.set_option("hwdec", "auto-safe")?;
             init.set_option("audio-pitch-correction", "yes")?;
+            // The render API otherwise blocks each frame until the video's due
+            // time, pinning the whole UI to the video frame rate.
+            init.set_option("video-timing-offset", "0")?;
             Ok(())
         })?;
         let player = Self {
@@ -169,6 +179,7 @@ impl Player {
         state.chapters.clear();
         state.chapter = None;
         state.has_video = false;
+        state.has_cover = false;
         state.audio_id = None;
         state.subtitle_id = None;
         // Speed is session state and resets per file (PLY-05); loop survives.
@@ -212,6 +223,7 @@ impl Player {
         state.chapters.clear();
         state.chapter = None;
         state.has_video = false;
+        state.has_cover = false;
         state.audio_id = None;
         state.subtitle_id = None;
         self.eof = false;
@@ -540,9 +552,11 @@ impl Player {
                 state.audio_tracks = tracks.audio;
                 state.subtitle_tracks = tracks.subtitles;
                 state.has_video = tracks.has_video;
+                state.has_cover = tracks.has_cover;
                 log::debug!(
-                    "tracks: video={} audio={} subtitles={}",
+                    "tracks: video={} cover={} audio={} subtitles={}",
                     tracks.has_video,
+                    tracks.has_cover,
                     state.audio_tracks.len(),
                     state.subtitle_tracks.len()
                 );
@@ -635,6 +649,7 @@ impl Player {
             })
             .collect();
         let has_video = has_real_video(&raw);
+        let has_cover = has_album_art(&raw);
         let mut audio = Vec::new();
         let mut subtitles = Vec::new();
         for track in raw {
@@ -656,6 +671,7 @@ impl Player {
             audio,
             subtitles,
             has_video,
+            has_cover,
         }
     }
 
@@ -1061,6 +1077,13 @@ mod tests {
         assert!(!has_real_video(&[raw("audio", false)]));
         assert!(!has_real_video(&[raw("video", true), raw("audio", false)]));
         assert!(!has_real_video(&[]));
+    }
+
+    #[test]
+    fn album_art_is_reported_as_a_cover() {
+        assert!(has_album_art(&[raw("video", true), raw("audio", false)]));
+        assert!(!has_album_art(&[raw("video", false), raw("audio", false)]));
+        assert!(!has_album_art(&[raw("audio", false)]));
     }
 
     #[test]

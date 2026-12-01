@@ -253,6 +253,7 @@ pub struct PlaybackState {
     pub audio_tracks: Vec<TrackInfo>,
     pub subtitle_tracks: Vec<TrackInfo>,
     pub has_video: bool,
+    pub has_cover: bool,
     pub audio_id: Option<i64>,
     pub audio_device: String,
     pub subtitle_id: Option<i64>,
@@ -284,6 +285,7 @@ impl Default for PlaybackState {
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
             has_video: false,
+            has_cover: false,
             audio_id: None,
             audio_device: "auto".to_string(),
             subtitle_id: None,
@@ -383,7 +385,7 @@ pub fn view_for_state(state: &PlaybackState) -> View {
     if state.path.is_none() {
         return View::Empty;
     }
-    if state.has_video {
+    if state.has_video || state.has_cover {
         View::Video
     } else {
         View::AudioOnly
@@ -558,6 +560,9 @@ mod tests {
         state.path = Some(PathBuf::from("clip.mkv"));
         state.has_video = false;
         assert_eq!(view_for_state(&state), View::AudioOnly);
+
+        state.has_cover = true;
+        assert_eq!(view_for_state(&state), View::Video);
     }
 
     #[test]

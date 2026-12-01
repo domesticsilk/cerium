@@ -120,8 +120,8 @@ Type rules:
   wordmark at very small sizes, where 600 is not available.
 - No synthetic bold or italic. If a weight is missing, use the nearest real weight.
 - No letter-spacing on body text. Badges and micro labels: +0.02 em.
-- Fallback: bundled Noto Sans subset for scripts Instrument Sans lacks, then the system sans. The
-  fallback is logged in diagnostics, never silently pretend the font is present.
+- Fallback: scripts Instrument Sans lacks are resolved per glyph through the system font
+  provider (fontconfig on Linux). The brand face never changes; only the missing glyphs do.
 - Do not use SF Pro, Inter, Roboto, or a generic “system-ui” as the brand face. Those are
   fallbacks, not identity.
 

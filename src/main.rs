@@ -20,7 +20,8 @@ use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
-    about_panel, gallery, media_info_panel, root_ui, settings_page, theme, UiCallbacks,
+    about_panel, display_text, gallery, media_info_panel, root_ui, settings_page, theme,
+    UiCallbacks,
 };
 
 enum Command {
@@ -846,7 +847,8 @@ impl CeriumApp {
                             .and_then(|name| name.to_str())
                             .unwrap_or("That file");
                         self.session_store.recent.remove(index);
-                        self.state.notice = Some(format!("{name} is no longer there."));
+                        self.state.notice =
+                            Some(format!("{} is no longer there.", display_text(name)));
                         self.session_debounce.mark(Instant::now());
                     }
                     continue;
@@ -1243,8 +1245,13 @@ impl eframe::App for CeriumApp {
             // mpv is stuck probing and sends no wakeup.
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         } else if self.state.playing {
-            // Position is polled at 10 Hz; the setting only raises the redraw floor.
-            ctx.request_repaint_after(self.settings.interface.frame_rate.interval());
+            // The position stream keeps its own rate; the setting only sets the redraw floor.
+            let interval = self.settings.interface.frame_rate.interval();
+            if interval.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(interval);
+            }
         }
 
         let window_title = self

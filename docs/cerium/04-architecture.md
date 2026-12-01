@@ -360,12 +360,13 @@ loop:        LoopMode
   written to a mutex-protected snapshot by the property callback. The callback does not allocate
   unboundedly, does not lock the UI, and requests a repaint.
 - `time-pos` is observed as well, but the UI interpolates between observations using a monotonic
-  clock while playing, and resyncs on seek/pause/observation. The progress bar repaints at 10 Hz
-  while chrome is visible; it does not require a 60 Hz property stream.
+  clock while playing, and resyncs on seek/pause/observation. The progress bar is redrawn on
+  every UI frame while chrome is visible; the 10 Hz observation rate only feeds the clock.
 - Track lists are rebuilt only on `FileLoaded` and `VideoReconfig`/`AudioReconfig`, from
   `track-list/count` and per-index properties, or from `current-tracks` where available.
 - Audio-only classification is `has_real_video == false`, where a video track with
-  `image=yes` (album art) does not count. Extension allowlists are removed.
+  `image=yes` (album art) does not count as video but does select the cover view. Extension
+  allowlists are removed.
 - The UI reads the snapshot once per frame; no property getters are called from layout code.
 
 ### Loading transaction

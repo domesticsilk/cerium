@@ -126,8 +126,10 @@ amber tick on every theme, so identity survives a palette change.
 | Badge | Instrument Sans | 11 / 14 | 600, 0.02 em | Level badges, “Next file”, “Restart” |
 
 - Instrument Sans is bundled under the SIL Open Font License; IBM Plex Mono under the OFL.
-- No SF Pro, no system-font roulette. If a glyph is missing, fall back to a bundled Noto Sans
-  subset for the script, then to the system; log the fallback in diagnostics.
+- Instrument Sans covers Latin. Other scripts (CJK, Arabic, Hebrew, …) come from the system
+  font provider on demand (fontconfig on Linux); no font is guessed for the UI chrome itself.
+- File names shown inside the app are reordered with the Unicode bidi algorithm so RTL names
+  read correctly; the window title is passed to the OS in logical order.
 - Numerals in timecode are tabular and do not jitter.
 - Letter spacing is 0 by default; badges and all-caps micro labels get +0.02 em. No all-caps
   sentences.
@@ -307,12 +309,14 @@ centre button is the same action with a larger target.
 
 ### 10.4 Audio-only
 
-- A dedicated, honest view: a 160 px tile with embedded cover art if present; otherwise the
-  Cerium mark on `surface-raised` with the file extension in Plex Mono.
+- An audio file with an embedded cover uses the video canvas: the engine decodes the cover as a
+  regular video stream (album-art flag), letterboxed with the same transport and seek bar. The
+  cover is never generated from audio.
+- Without cover art, a dedicated, honest view: a 160 px tile with the Cerium mark on
+  `surface-raised` and the file extension in Plex Mono.
 - Title (file name or metadata title), artist · album if present, codec · sample rate · bitrate.
 - The same transport and seek bar; no waveform, no fake visualizer, no spinning record.
 - The centre play button works as in video.
-- If cover art exists, it is a real decoded image; it is not generated from audio.
 
 ### 10.5 Error
 
