@@ -5,6 +5,7 @@ use egui::{
 use super::{theme, UiCallbacks};
 use crate::playlist::Playlist;
 use crate::state::{LoopMode, PlaybackState, SubtitleStyle, SPEED_STEPS};
+use crate::thumbs::{bucket_at, Thumbnailer};
 use crate::time::clock;
 
 pub fn fade(color: Color32, opacity: f32) -> Color32 {
@@ -101,6 +102,7 @@ pub fn bottom_bar(
     playlist: &Playlist,
     opacity: f32,
     callbacks: &mut UiCallbacks,
+    thumbnails: &mut Thumbnailer,
 ) {
     if opacity <= 0.01 {
         return;
@@ -113,7 +115,7 @@ pub fn bottom_bar(
         egui::pos2(left, area.bottom() - 78.0),
         egui::pos2(right, area.bottom() - 46.0),
     );
-    seek_bar(ui, track, state, opacity, callbacks);
+    seek_bar(ui, track, state, opacity, callbacks, thumbnails);
 
     let current = clock(state.position);
     let time_font = theme::mono(12.0);
@@ -366,6 +368,7 @@ fn seek_bar(
     state: &PlaybackState,
     opacity: f32,
     callbacks: &mut UiCallbacks,
+    thumbnails: &mut Thumbnailer,
 ) {
     let id = ui.scope_id().with("seek");
     let response = ui.interact(rect, id, Sense::click_and_drag());
@@ -445,29 +448,82 @@ fn seek_bar(
                     Some(title) => format!("{} · {title}", clock(preview)),
                     None => clock(preview),
                 };
-                let font = theme::mono(11.0);
-                let label = fit_text(painter, text, font.clone(), color, 240.0);
-                let galley = painter.layout_no_wrap(label, font, color);
-                let width = (galley.size().x + 16.0).max(58.0);
-                let bubble = Rect::from_center_size(
-                    egui::pos2(
-                        x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
-                        line.center().y - 26.0,
-                    ),
-                    Vec2::new(width, 22.0),
-                );
-                painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
-                painter.rect_stroke(
-                    bubble,
-                    7.0,
-                    Stroke::new(1.0, fade(theme::hairline(), opacity)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(
-                    bubble.center() - galley.size() / 2.0,
-                    galley,
-                    fade(theme::foreground(), opacity),
-                );
+                let texture = if state.has_video {
+                    state.path.as_deref().and_then(|path| {
+                        thumbnails.texture(ui.ctx(), path, bucket_at(preview), duration)
+                    })
+                } else {
+                    None
+                };
+                if let Some(texture) = texture {
+                    let size = texture.size_vec2();
+                    let scale = (192.0 / size.x).min(128.0 / size.y);
+                    let image_size = size * scale;
+                    let font = theme::mono(11.0);
+                    let label = fit_text(painter, text, font.clone(), color, image_size.x);
+                    let galley = painter.layout_no_wrap(label, font, color);
+                    let width = image_size.x + 10.0;
+                    let height = image_size.y + 28.0;
+                    let screen = ui.ctx().content_rect();
+                    let center_y = (line.center().y - 12.0 - height / 2.0)
+                        .max(screen.top() + height / 2.0 + 4.0);
+                    let bubble = Rect::from_center_size(
+                        egui::pos2(
+                            x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
+                            center_y,
+                        ),
+                        Vec2::new(width, height),
+                    );
+                    painter.rect_filled(bubble, 8.0, fade(theme::surface(), opacity));
+                    painter.rect_stroke(
+                        bubble,
+                        8.0,
+                        Stroke::new(1.0, fade(theme::hairline(), opacity)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let image = Rect::from_min_size(
+                        egui::pos2(bubble.left() + 5.0, bubble.top() + 5.0),
+                        image_size,
+                    );
+                    painter.image(
+                        texture.id(),
+                        image,
+                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        fade(Color32::WHITE, opacity),
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            bubble.center().x - galley.size().x / 2.0,
+                            image.bottom() + 9.0 - galley.size().y / 2.0,
+                        ),
+                        galley,
+                        color,
+                    );
+                } else {
+                    let font = theme::mono(11.0);
+                    let label = fit_text(painter, text, font.clone(), color, 240.0);
+                    let galley = painter.layout_no_wrap(label, font, color);
+                    let width = (galley.size().x + 16.0).max(58.0);
+                    let bubble = Rect::from_center_size(
+                        egui::pos2(
+                            x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
+                            line.center().y - 26.0,
+                        ),
+                        Vec2::new(width, 22.0),
+                    );
+                    painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
+                    painter.rect_stroke(
+                        bubble,
+                        7.0,
+                        Stroke::new(1.0, fade(theme::hairline(), opacity)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(
+                        bubble.center() - galley.size() / 2.0,
+                        galley,
+                        fade(theme::foreground(), opacity),
+                    );
+                }
             }
         }
     }

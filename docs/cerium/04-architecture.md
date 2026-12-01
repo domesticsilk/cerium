@@ -91,6 +91,7 @@ The current file layout is kept; the responsibilities move slightly.
 | `main` | eframe startup, CLI, app lifetime, commands from UI to player | Own GL objects or mpv render calls |
 | `render` | Render session, mpv render context, FBOs, display handle, paint callback | Contain playback policy or UI layout |
 | `player` | mpv core, options, commands, event drain, observed state | Touch GL, egui types, or the filesystem beyond paths given to it |
+| `thumbs` | Hover thumbnails: a second `vo=null` mpv core on a worker thread, one frame per second bucket, bounded texture cache | Touch playback, GL, or the window |
 | `state` | `PlaybackState`, media classification, derived UI state | Call libmpv |
 | `settings` (new) | Typed schema, defaults, validation, apply modes, persistence | Paint or query mpv directly |
 | `session` (new) | Recents, resume, window geometry, playlist persistence | Contain engine logic |

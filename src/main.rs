@@ -15,6 +15,7 @@ use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use cerium::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use cerium::settings::{store, Settings};
 use cerium::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
+use cerium::thumbs::Thumbnailer;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{media_info_panel, root_ui, theme, UiCallbacks};
 
@@ -92,6 +93,7 @@ struct CeriumApp {
     media_open: bool,
     keymap: Keymap,
     shortcuts: ShortcutEditor,
+    thumbnails: Thumbnailer,
 }
 
 impl CeriumApp {
@@ -375,6 +377,7 @@ impl CeriumApp {
             media_open: false,
             keymap,
             shortcuts: ShortcutEditor::default(),
+            thumbnails: Thumbnailer::new(),
         };
         if !app.playlist.is_empty() {
             app.sync_playlist();
@@ -1078,6 +1081,7 @@ impl eframe::App for CeriumApp {
             self.session.as_ref(),
             self.fullscreen,
             &self.session_store.recent,
+            &mut self.thumbnails,
         );
         if self.media_open {
             media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);

@@ -637,6 +637,7 @@ dependencies = [
  "egui",
  "egui_glow",
  "env_logger",
+ "image",
  "libmpv2",
  "log",
  "raw-window-handle",

@@ -18,6 +18,7 @@ cerium/
     main.rs                   startup, CLI, eframe wiring
     lib.rs                    library root for tests
     player.rs                 libmpv core, commands, events
+    thumbs.rs                 hover thumbnail worker (second vo=null mpv core)
     render.rs                 render session, FBO, callback, shutdown
     state.rs                  playback state and derived values
     settings/
@@ -38,6 +39,7 @@ cerium/
   tests/
     mpv_binding.rs
     playback.rs
+    thumbs.rs
     settings.rs
     render_smoke.rs
     stress.rs
@@ -75,8 +77,9 @@ Rules:
   without an ADR.
 - No global mutable state. No `lazy_static`/`OnceLock` for player state. Immutable tables
   (`OnceLock`) are acceptable for the settings registry and default keymap.
-- Threads are explicit and named. No detached threads except libmpv's own. No async runtime in
-  1.0.
+- Threads are explicit and named. The thumbnail worker is the only product thread: it owns a
+  second `vo=null` mpv core, receives requests on a channel, and exits when that channel closes.
+  No async runtime in 1.0.
 - Time: `std::time::Instant` for intervals; never wall-clock for frame logic. `f64` seconds for
   media time, formatted at the edge.
 - Paths: `PathBuf` internally, `String` only at the libmpv boundary, lossy conversion logged when

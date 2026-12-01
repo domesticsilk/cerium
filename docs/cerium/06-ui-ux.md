@@ -45,7 +45,7 @@ window’s edge.
 
 Two layers:
 
-1. **Scrub layer** — full-width, 24 px hit area, 4 px track, chapter ticks, hover time bubble.
+1. **Scrub layer** — full-width, 24 px hit area, 4 px track, chapter ticks, hover thumbnail and time bubble.
 2. **Control row** — 64 px high, `surface` gradient behind it, containing transport, timecode,
    title/chapter, and the right-side tools.
 
@@ -215,7 +215,7 @@ centre button is the same action with a larger target.
 ### Seek bar
 
 - 4 px track `hairline`; elapsed `accent`; thumb 12 px `text` appears on hover/drag.
-- Hover: 16 px hit expansion, time bubble above the pointer with `00:12` and chapter title.
+- Hover: 16 px hit expansion; a 192 px thumbnail of that moment plus a time bubble with `00:12` and chapter title. Audio-only files keep the time-only bubble. The thumbnail comes from a separate headless mpv core, so playback never seeks or stalls.
 - Click seeks; drag scrubs with live preview time; release seeks. Seeking while paused updates the
   frame (mpv handles it) and keeps pause.
 - Chapter ticks: 2 px × 6 px `text-tertiary` at chapter boundaries; the current chapter is amber.

@@ -15,6 +15,7 @@ use crate::state::{
     view_for_state, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
     SubtitleStyle, View,
 };
+use crate::thumbs::Thumbnailer;
 use crate::time::clock;
 
 use controls::{fade, short};
@@ -319,6 +320,7 @@ fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, area: Rect) -> f32
     next
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn root_ui(
     ui: &mut Ui,
     state: &PlaybackState,
@@ -327,6 +329,7 @@ pub fn root_ui(
     render: Option<&Arc<RenderSession>>,
     fullscreen: bool,
     recents: &[RecentFile],
+    thumbnails: &mut Thumbnailer,
 ) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
@@ -431,7 +434,7 @@ pub fn root_ui(
     }
 
     if matches!(view, View::Video | View::AudioOnly) {
-        controls::bottom_bar(ui, area, state, playlist, opacity, callbacks);
+        controls::bottom_bar(ui, area, state, playlist, opacity, callbacks, thumbnails);
     }
 
     if let Some(notice) = &state.notice {

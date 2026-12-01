@@ -1,0 +1,253 @@
+//! Hover thumbnails from a second, headless mpv core.
+//!
+//! The worker decodes one frame per second bucket off the playback thread, so
+//! hovering never seeks or stalls the file being watched.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use libmpv2::{events::Event, Mpv};
+
+const BUCKET: f64 = 1.0;
+const CACHE: usize = 16;
+const THUMB_WIDTH: i64 = 384;
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+pub fn bucket_at(seconds: f64) -> u64 {
+    (seconds.max(0.0) / BUCKET).floor() as u64
+}
+
+/// Middle of the bucket, kept clear of the end so a seek never hits EOF.
+pub fn bucket_time(bucket: u64, duration: f64) -> f64 {
+    let time = (bucket as f64 + 0.5) * BUCKET;
+    if duration > 0.0 {
+        time.min((duration - 0.25).max(0.0))
+    } else {
+        time
+    }
+}
+
+struct Frame {
+    generation: u64,
+    bucket: u64,
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+struct Request {
+    generation: u64,
+    path: PathBuf,
+    bucket: u64,
+    time: f64,
+}
+
+pub struct Thumbnailer {
+    tx: Sender<Request>,
+    rx: Receiver<Frame>,
+    path: Option<PathBuf>,
+    generation: u64,
+    requested: Option<(u64, u64)>,
+    cache: HashMap<(u64, u64), egui::TextureHandle>,
+    order: Vec<(u64, u64)>,
+}
+
+impl Default for Thumbnailer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Thumbnailer {
+    pub fn new() -> Self {
+        let (tx, requests) = mpsc::channel();
+        let (frames, rx) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new()
+            .name("cerium-thumbs".to_string())
+            .spawn(move || worker(requests, frames))
+        {
+            log::warn!("thumbnail worker did not start: {error}");
+        }
+        Self {
+            tx,
+            rx,
+            path: None,
+            generation: 0,
+            requested: None,
+            cache: HashMap::new(),
+            order: Vec::new(),
+        }
+    }
+
+    /// Texture for the bucket under the cursor, queueing a decode on first use.
+    pub fn texture(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        bucket: u64,
+        duration: f64,
+    ) -> Option<&egui::TextureHandle> {
+        if self.path.as_deref() != Some(path) {
+            self.path = Some(path.to_path_buf());
+            self.generation += 1;
+            self.requested = None;
+            self.cache.clear();
+            self.order.clear();
+        }
+        self.poll(ctx);
+        let key = (self.generation, bucket);
+        if self.requested != Some(key) {
+            self.requested = Some(key);
+            let sent = self.tx.send(Request {
+                generation: self.generation,
+                path: path.to_path_buf(),
+                bucket,
+                time: bucket_time(bucket, duration),
+            });
+            if sent.is_err() {
+                self.requested = None;
+            }
+        }
+        self.cache.get(&key)
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(frame) = self.rx.try_recv() {
+            if frame.generation != self.generation {
+                continue;
+            }
+            let key = (frame.generation, frame.bucket);
+            if self.cache.contains_key(&key) {
+                continue;
+            }
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
+            let texture = ctx.load_texture(
+                format!("thumb-{}-{}", frame.generation, frame.bucket),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            self.cache.insert(key, texture);
+            self.order.push(key);
+            while self.order.len() > CACHE {
+                let oldest = self.order.remove(0);
+                self.cache.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
+    let vf = format!("scale={THUMB_WIDTH}:-2");
+    let Ok(mpv) = Mpv::with_initializer(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("vo", "null")?;
+        init.set_option("audio", "no")?;
+        init.set_option("pause", "yes")?;
+        init.set_option("hr-seek", "yes")?;
+        init.set_option("hwdec", "no")?;
+        init.set_option("osc", "no")?;
+        init.set_option("input-default-bindings", "no")?;
+        init.set_option("screenshot-format", "png")?;
+        init.set_option("screenshot-high-bit-depth", "no")?;
+        init.set_option("vf", vf.as_str())?;
+        Ok(())
+    }) else {
+        log::warn!("thumbnail mpv core did not start");
+        return;
+    };
+    let shot = std::env::temp_dir().join(format!("cerium-thumb-{}.png", std::process::id()));
+    let mut loaded: Option<PathBuf> = None;
+
+    while let Ok(mut request) = requests.recv() {
+        // Keep only the newest queued frame: fast cursor movement must not
+        // build a decode backlog.
+        while let Ok(newer) = requests.try_recv() {
+            request = newer;
+        }
+        let generation = request.generation;
+        let path = request.path;
+        let bucket = request.bucket;
+        let time = request.time;
+
+        if loaded.as_ref() != Some(&path) {
+            if mpv
+                .command("loadfile", &[path.to_string_lossy().as_ref(), "replace"])
+                .is_err()
+            {
+                continue;
+            }
+            if !wait_for(&mpv, |event| matches!(event, Event::FileLoaded)) {
+                continue;
+            }
+            loaded = Some(path.clone());
+        }
+        // Drop load-time events so the seek's restart is not mistaken for them.
+        while mpv.wait_event(0.0).is_some() {}
+
+        let seek = format!("{time:.3}");
+        if mpv.command("seek", &[&seek, "absolute", "exact"]).is_err() {
+            continue;
+        }
+        if !wait_for(&mpv, |event| matches!(event, Event::PlaybackRestart)) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&shot);
+        if mpv
+            .command(
+                "screenshot-to-file",
+                &[shot.to_string_lossy().as_ref(), "video"],
+            )
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(image) = image::open(&shot) else {
+            log::debug!("thumbnail decode failed");
+            continue;
+        };
+        let image = image.to_rgba8();
+        let (width, height) = image.dimensions();
+        let _ = frames.send(Frame {
+            generation,
+            bucket,
+            width: width as usize,
+            height: height as usize,
+            rgba: image.into_raw(),
+        });
+    }
+    let _ = std::fs::remove_file(&shot);
+}
+
+fn wait_for(mpv: &Mpv, wanted: impl Fn(&Event) -> bool) -> bool {
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline {
+        match mpv.wait_event(0.05) {
+            Some(Ok(event)) if wanted(&event) => return true,
+            Some(Ok(Event::EndFile(_))) => return false,
+            Some(Err(error)) => {
+                log::debug!("thumbnail mpv event failed: {error}");
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_are_one_second_and_centered() {
+        assert_eq!(bucket_at(0.0), 0);
+        assert_eq!(bucket_at(0.999), 0);
+        assert_eq!(bucket_at(1.0), 1);
+        assert_eq!(bucket_time(0, 10.0), 0.5);
+        assert_eq!(bucket_time(9, 10.0), 9.5);
+        assert!((bucket_time(9, 9.2) - 8.95).abs() < 1e-9);
+    }
+}
