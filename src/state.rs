@@ -253,6 +253,8 @@ pub struct PlaybackState {
     pub flip_h: bool,
     pub flip_v: bool,
     pub aspect: AspectMode,
+    /// Aspect preset to crop the picture to; `Auto` keeps the whole frame.
+    pub crop: AspectMode,
     /// Seconds added to audio and subtitles; positive means later.
     pub audio_delay: f64,
     pub sub_delay: f64,
@@ -294,6 +296,7 @@ impl Default for PlaybackState {
             flip_h: false,
             flip_v: false,
             aspect: AspectMode::Auto,
+            crop: AspectMode::Auto,
             audio_delay: 0.0,
             sub_delay: 0.0,
             volume: 0.0,
@@ -414,6 +417,17 @@ impl AspectMode {
             Self::Square => "1:1",
             Self::Vertical => "9:16",
             Self::Cinema => "21:9",
+        }
+    }
+
+    pub fn ratio(self) -> Option<f64> {
+        match self {
+            Self::Auto => None,
+            Self::Wide => Some(16.0 / 9.0),
+            Self::Standard => Some(4.0 / 3.0),
+            Self::Square => Some(1.0),
+            Self::Vertical => Some(9.0 / 16.0),
+            Self::Cinema => Some(21.0 / 9.0),
         }
     }
 }

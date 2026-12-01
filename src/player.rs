@@ -191,11 +191,13 @@ impl Player {
         state.flip_h = false;
         state.flip_v = false;
         state.aspect = AspectMode::Auto;
+        state.crop = AspectMode::Auto;
         state.audio_delay = 0.0;
         state.sub_delay = 0.0;
         self.set_rotation(0);
         self.set_flip(false, false);
         self.set_aspect(AspectMode::Auto);
+        let _ = self.set_crop(AspectMode::Auto);
         self.set_audio_delay(0.0);
         self.set_sub_delay(0.0);
         self.eof = false;
@@ -360,6 +362,24 @@ impl Player {
 
     pub fn set_sub_delay(&mut self, seconds: f64) {
         let _ = self.mpv.set_property("sub-delay", seconds);
+    }
+
+    /// Crop the picture to a centred aspect preset. mpv clears the crop with
+    /// an empty value; `no` is rejected.
+    pub fn set_crop(&mut self, crop: AspectMode) -> Result<(), String> {
+        let Some(ratio) = crop.ratio() else {
+            let _ = self.mpv.set_property("video-crop", "");
+            return Ok(());
+        };
+        let width: i64 = self.mpv.get_property("width").unwrap_or(0);
+        let height: i64 = self.mpv.get_property("height").unwrap_or(0);
+        if width <= 0 || height <= 0 {
+            return Err("The video size is not ready yet.".to_string());
+        }
+        let (x, y, w, h) = crop_rect(width, height, ratio);
+        self.mpv
+            .set_property("video-crop", format!("{w}x{h}+{x}+{y}").as_str())
+            .map_err(|error| error.to_string())
     }
 
     /// Write the current frame, subtitles included, to `path`.
@@ -871,6 +891,18 @@ fn frame_rate(fps: f64) -> String {
     format!("{value} fps")
 }
 
+/// Centre crop `(x, y, width, height)` for a target ratio. Dimensions stay
+/// even so chroma planes do not need rounding by the decoder.
+fn crop_rect(width: i64, height: i64, ratio: f64) -> (i64, i64, i64, i64) {
+    let source = width as f64 / height as f64;
+    let (w, h) = if source > ratio {
+        (((height as f64 * ratio) as i64).max(2) & !1, height)
+    } else {
+        (width, ((width as f64 / ratio) as i64).max(2) & !1)
+    };
+    ((width - w) / 2, (height - h) / 2, w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,6 +1007,14 @@ mod tests {
             player.handle().get_property::<f64>("sub-delay").unwrap(),
             0.25
         );
+    }
+
+    #[test]
+    fn crop_rect_centres_and_keeps_dimensions_even() {
+        assert_eq!(crop_rect(640, 360, 1.0), (140, 0, 360, 360));
+        assert_eq!(crop_rect(1920, 800, 16.0 / 9.0), (249, 0, 1422, 800));
+        // Narrow sources are cropped vertically instead.
+        assert_eq!(crop_rect(360, 640, 16.0 / 9.0), (0, 219, 360, 202));
     }
 
     #[test]

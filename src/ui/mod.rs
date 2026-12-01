@@ -37,6 +37,7 @@ pub struct UiCallbacks {
     pub on_flip_h: Box<dyn FnMut()>,
     pub on_flip_v: Box<dyn FnMut()>,
     pub on_aspect: Box<dyn FnMut(AspectMode)>,
+    pub on_crop: Box<dyn FnMut(AspectMode)>,
     pub on_audio_delay: Box<dyn FnMut(f64)>,
     pub on_subtitle_delay: Box<dyn FnMut(f64)>,
     pub on_loop_ab_start: Box<dyn FnMut()>,
@@ -750,6 +751,19 @@ fn surface_menu(
                             for aspect in AspectMode::ALL {
                                 if controls::menu_row(ui, aspect.label(), state.aspect == *aspect) {
                                     (callbacks.on_aspect)(*aspect);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.menu_button("Crop", |ui| {
+                            for crop in AspectMode::ALL {
+                                let label = if *crop == AspectMode::Auto {
+                                    "Off"
+                                } else {
+                                    crop.label()
+                                };
+                                if controls::menu_row(ui, label, state.crop == *crop) {
+                                    (callbacks.on_crop)(*crop);
                                     ui.close();
                                 }
                             }
@@ -1968,6 +1982,7 @@ mod tests {
             on_flip_h: Box::new(|| {}),
             on_flip_v: Box::new(|| {}),
             on_aspect: Box::new(|_| {}),
+            on_crop: Box::new(|_| {}),
             on_audio_delay: Box::new(|_| {}),
             on_subtitle_delay: Box::new(|_| {}),
             on_loop_ab_start: Box::new(|| {}),

@@ -40,6 +40,7 @@ enum Command {
     FlipH,
     FlipV,
     Aspect(AspectMode),
+    Crop(AspectMode),
     NudgeAudioDelay(f64),
     NudgeSubtitleDelay(f64),
     LoopABStart,
@@ -333,6 +334,10 @@ impl CeriumApp {
             on_aspect: Box::new({
                 let q = queue.clone();
                 move |aspect| q.push(Command::Aspect(aspect))
+            }),
+            on_crop: Box::new({
+                let q = queue.clone();
+                move |crop| q.push(Command::Crop(crop))
             }),
             on_audio_delay: Box::new({
                 let q = queue.clone();
@@ -1185,6 +1190,11 @@ impl CeriumApp {
                     self.state.aspect = aspect;
                     session.with_player(|player| player.set_aspect(aspect));
                 }
+                Command::Crop(crop) => match session.with_player(|player| player.set_crop(crop)) {
+                    Some(Ok(())) => self.state.crop = crop,
+                    Some(Err(message)) => self.state.notice = Some(message),
+                    None => {}
+                },
                 Command::NudgeAudioDelay(delta) => self.nudge_delay(true, delta),
                 Command::NudgeSubtitleDelay(delta) => self.nudge_delay(false, delta),
                 Command::LoopABStart => {

@@ -46,7 +46,8 @@ flint-spark tick.
 - Chapters list and previous/next chapter, with the current title in the chrome.
 - A–B loop with markers on the seek bar; setting B jumps back to A and starts looping.
 - Audio and subtitle delay from -10 s to +10 s, persisted per file.
-- Rotate 90° and flip horizontally or vertically, with aspect-ratio override from the Video menu.
+- Rotate 90° and flip horizontally or vertically, with aspect-ratio and crop presets from the
+  Video menu.
 - Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
 - M3U/M3U8 playlists open from the file picker, command line or drag-and-drop; export from the
