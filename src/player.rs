@@ -174,6 +174,9 @@ impl Player {
         state.playing = false;
         state.error = None;
         state.notice = None;
+        state.track_title.clear();
+        state.track_artist.clear();
+        state.track_album.clear();
         state.audio_tracks.clear();
         state.subtitle_tracks.clear();
         state.chapters.clear();
@@ -423,6 +426,7 @@ impl Player {
                         .unwrap_or_default();
                     log::debug!("file loaded (hwdec {hwdec:?})");
                     self.refresh_playing(state);
+                    self.refresh_tags(state);
                     state.media_info = self.media_info(state);
                 }
                 Ok(libmpv2::events::Event::EndFile(reason)) => {
@@ -445,6 +449,21 @@ impl Player {
         }
     }
 
+    fn refresh_tags(&self, state: &mut PlaybackState) {
+        let text = |key: &str| {
+            self.mpv
+                .get_property::<String>(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        state.track_title = text("metadata/by-key/Title").unwrap_or_default();
+        state.track_artist = text("metadata/by-key/Artist")
+            .or_else(|| text("metadata/by-key/Album_Artist"))
+            .unwrap_or_default();
+        state.track_album = text("metadata/by-key/Album").unwrap_or_default();
+    }
+
     /// What mpv actually decoded; the app adds the renderer before showing it.
     pub fn media_info(&self, state: &PlaybackState) -> MediaInfo {
         let mut info = MediaInfo::default();
@@ -453,6 +472,15 @@ impl Player {
 
         if let Some(name) = text("filename").filter(|value| !value.is_empty()) {
             info.file.push(("Name".into(), name));
+        }
+        for (label, key) in [
+            ("Title", "metadata/by-key/Title"),
+            ("Artist", "metadata/by-key/Artist"),
+            ("Album", "metadata/by-key/Album"),
+        ] {
+            if let Some(value) = text(key).filter(|value| !value.trim().is_empty()) {
+                info.file.push((label.into(), value.trim().to_string()));
+            }
         }
         if let Some(format) = text("file-format").filter(|value| !value.is_empty()) {
             info.file.push(("Container".into(), format));

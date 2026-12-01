@@ -52,6 +52,8 @@ pub struct Snapshot {
     pub volume: f64,
     pub loop_status: LoopMode,
     pub title: String,
+    pub artist: String,
+    pub album: String,
     pub url: Option<String>,
     pub track_id: String,
     pub index: usize,
@@ -66,6 +68,8 @@ impl Snapshot {
             && self.volume == other.volume
             && self.loop_status == other.loop_status
             && self.title == other.title
+            && self.artist == other.artist
+            && self.album == other.album
             && self.url == other.url
             && self.track_id == other.track_id
             && self.index == other.index
@@ -436,6 +440,16 @@ fn metadata(snapshot: &Snapshot) -> HashMap<String, OwnedValue> {
     if !snapshot.title.is_empty() {
         put(&mut map, "xesam:title", Value::from(snapshot.title.clone()));
     }
+    if !snapshot.artist.is_empty() {
+        put(
+            &mut map,
+            "xesam:artist",
+            Value::from(vec![snapshot.artist.clone()]),
+        );
+    }
+    if !snapshot.album.is_empty() {
+        put(&mut map, "xesam:album", Value::from(snapshot.album.clone()));
+    }
     if let Some(url) = &snapshot.url {
         put(&mut map, "xesam:url", Value::from(url.clone()));
     }
@@ -477,6 +491,8 @@ mod tests {
             volume: 0.7,
             loop_status: LoopMode::Playlist,
             title: "clip".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
             url: Some("file:///media/clip.mkv".to_string()),
             track_id: track_id(1),
             index: 1,
@@ -519,6 +535,8 @@ mod tests {
         assert!(map.contains_key("mpris:trackid"));
         assert!(map.contains_key("mpris:length"));
         assert!(map.contains_key("xesam:title"));
+        assert!(map.contains_key("xesam:artist"));
+        assert!(map.contains_key("xesam:album"));
         assert!(map.contains_key("xesam:url"));
 
         let mut empty = snapshot();

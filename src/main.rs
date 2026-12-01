@@ -371,6 +371,10 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::Screenshot)
             }),
+            on_media_info: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::MediaInfo)
+            }),
             on_pin: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Pin)
@@ -963,11 +967,14 @@ impl CeriumApp {
             return;
         };
         let path = self.state.path.as_deref();
-        let title = path
-            .and_then(Path::file_stem)
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_string();
+        let title = if self.state.track_title.is_empty() {
+            path.and_then(Path::file_stem)
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            self.state.track_title.clone()
+        };
         let limit = self.settings.audio.volume_limit.max();
         let volume = (self.settings.audio.volume / limit).clamp(0.0, 1.0);
         let index = self.playlist.index();
@@ -979,6 +986,8 @@ impl CeriumApp {
             volume,
             loop_status: self.state.loop_mode,
             title,
+            artist: self.state.track_artist.clone(),
+            album: self.state.track_album.clone(),
             url: path.map(mpris::file_url),
             track_id: mpris::track_id(index),
             index,

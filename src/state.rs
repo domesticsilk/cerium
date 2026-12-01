@@ -237,6 +237,10 @@ impl MediaInfo {
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
     pub pending_path: Option<PathBuf>,
+    /// Embedded tags for the current file; empty when the file has none.
+    pub track_title: String,
+    pub track_artist: String,
+    pub track_album: String,
     pub phase: Phase,
     pub playing: bool,
     pub position: f64,
@@ -282,6 +286,9 @@ impl Default for PlaybackState {
         Self {
             path: None,
             pending_path: None,
+            track_title: String::new(),
+            track_artist: String::new(),
+            track_album: String::new(),
             phase: Phase::Empty,
             playing: false,
             position: 0.0,

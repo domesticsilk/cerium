@@ -46,6 +46,7 @@ pub struct UiCallbacks {
     pub on_fullscreen: Box<dyn FnMut()>,
     pub on_stop: Box<dyn FnMut()>,
     pub on_screenshot: Box<dyn FnMut()>,
+    pub on_media_info: Box<dyn FnMut()>,
     pub on_pin: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
@@ -729,6 +730,10 @@ fn surface_menu(
                 }
                 if state.has_video && controls::menu_row(ui, "Take screenshot", false) {
                     (callbacks.on_screenshot)();
+                    ui.close();
+                }
+                if state.path.is_some() && controls::menu_row(ui, "Media information", false) {
+                    (callbacks.on_media_info)();
                     ui.close();
                 }
                 ui.separator();
@@ -1991,6 +1996,7 @@ mod tests {
             on_fullscreen: Box::new(|| {}),
             on_stop: Box::new(|| {}),
             on_screenshot: Box::new(|| {}),
+            on_media_info: Box::new(|| {}),
             on_pin: Box::new(|| {}),
             on_playlist_select: Box::new(|_| {}),
             on_playlist_remove: Box::new(|_| {}),
