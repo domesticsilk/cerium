@@ -13,6 +13,7 @@ Options:
   -V, --version    Show the version and exit
       --fullscreen Start fullscreen
       --no-resume  Do not restore the saved position
+      --gallery    Open the component gallery
       --           Treat every later argument as a file";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub struct Args {
     pub files: Vec<PathBuf>,
     pub fullscreen: bool,
     pub no_resume: bool,
+    pub gallery: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +44,7 @@ impl Args {
                     "-V" | "--version" => return Ok(Outcome::Version),
                     "--fullscreen" => parsed.fullscreen = true,
                     "--no-resume" => parsed.no_resume = true,
+                    "--gallery" => parsed.gallery = true,
                     _ => return Err(format!("unknown option: {arg}")),
                 }
             } else {
@@ -628,9 +631,10 @@ mod tests {
 
     #[test]
     fn args_accept_the_flags() {
-        let args = run(&["--fullscreen", "--no-resume", "clip.mkv"]);
+        let args = run(&["--fullscreen", "--no-resume", "--gallery", "clip.mkv"]);
         assert!(args.fullscreen);
         assert!(args.no_resume);
+        assert!(args.gallery);
         assert_eq!(args.files, vec![PathBuf::from("clip.mkv")]);
     }
 

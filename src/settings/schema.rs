@@ -17,6 +17,7 @@ pub struct Settings {
     pub window: WindowSettings,
     pub playlist: PlaylistSettings,
     pub history: HistorySettings,
+    pub interface: InterfaceSettings,
     pub shortcuts: ShortcutSettings,
 }
 
@@ -31,6 +32,7 @@ impl Default for Settings {
             window: WindowSettings::default(),
             playlist: PlaylistSettings::default(),
             history: HistorySettings::default(),
+            interface: InterfaceSettings::default(),
             shortcuts: ShortcutSettings::default(),
         }
     }
@@ -206,6 +208,22 @@ impl Default for PlaylistSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct InterfaceSettings {
+    pub scale: f64,
+    pub reduced_motion: bool,
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            reduced_motion: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HistorySettings {
     pub recent_limit: usize,
 }
@@ -363,6 +381,15 @@ impl Settings {
         }
         self.playback.volume_step = volume_step;
 
+        let interface_scale = clamp_float(self.interface.scale, 0.75, 2.0, 1.0);
+        if interface_scale != self.interface.scale {
+            warnings.push(format!(
+                "interface.scale {} clamped to {interface_scale}",
+                self.interface.scale
+            ));
+        }
+        self.interface.scale = interface_scale;
+
         let recent_limit = self.history.recent_limit.min(50);
         if recent_limit != self.history.recent_limit {
             warnings.push(format!(
@@ -421,6 +448,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
+            "interface" => &["scale", "reduced_motion"],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
             _ => {
@@ -457,6 +485,17 @@ mod tests {
         assert_eq!(settings.subtitles.position, 100);
         assert_eq!(settings.history.recent_limit, 50);
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn interface_scale_clamps_and_reduced_motion_defaults_off() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.interface.scale, 1.0);
+        assert!(!settings.interface.reduced_motion);
+        settings.interface.scale = 9.0;
+        let warnings = settings.clamp();
+        assert_eq!(settings.interface.scale, 2.0);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

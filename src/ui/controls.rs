@@ -87,6 +87,13 @@ pub fn center_transport(
         draw_play(painter, center + Vec2::new(1.0, 0.0), 18.0, color);
     }
 
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            if playing { "Pause" } else { "Play" },
+        )
+    });
     let clicked = response.clicked();
     response.on_hover_text(if playing { "Pause" } else { "Play" });
     if clicked {
@@ -181,7 +188,12 @@ pub fn bottom_bar(
     }
 
     let mut edge = right;
-    let fullscreen = slot(ui, "fullscreen", egui::pos2(edge - 16.0, row_y));
+    let fullscreen = slot(
+        ui,
+        "fullscreen",
+        "Fullscreen",
+        egui::pos2(edge - 16.0, row_y),
+    );
     edge -= 32.0;
     draw_slot(ui, &fullscreen, opacity);
     draw_fullscreen(
@@ -199,7 +211,7 @@ pub fn bottom_bar(
 
     edge -= 14.0;
     if !playlist.is_empty() {
-        let queue = slot(ui, "queue", egui::pos2(edge - 16.0, row_y));
+        let queue = slot(ui, "queue", "Playlist", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
         draw_slot(ui, &queue, opacity);
         draw_list(
@@ -217,6 +229,7 @@ pub fn bottom_bar(
 
     let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
     let speed = ui.interact(speed_rect, ui.scope_id().with("speed"), Sense::click());
+    speed.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Playback speed"));
     if speed.hovered() {
         ui.painter()
             .rect_filled(speed.rect, 7.0, fade(theme::raised(), opacity));
@@ -234,7 +247,7 @@ pub fn bottom_bar(
     edge -= 40.0;
     edge -= 14.0;
 
-    let loop_slot = slot(ui, "loop", egui::pos2(edge - 16.0, row_y));
+    let loop_slot = slot(ui, "loop", "Loop", egui::pos2(edge - 16.0, row_y));
     edge -= 32.0;
     draw_slot(ui, &loop_slot, opacity);
     if loop_slot.hovered() {
@@ -264,7 +277,12 @@ pub fn bottom_bar(
     edge -= 14.0;
 
     if !state.audio_tracks.is_empty() {
-        let audio = slot(ui, "audio-track", egui::pos2(edge - 16.0, row_y));
+        let audio = slot(
+            ui,
+            "audio-track",
+            "Audio track",
+            egui::pos2(edge - 16.0, row_y),
+        );
         edge -= 32.0;
         draw_slot(ui, &audio, opacity);
         draw_waveform(
@@ -281,7 +299,7 @@ pub fn bottom_bar(
     }
 
     if !state.subtitle_tracks.is_empty() {
-        let subtitles = slot(ui, "subtitles", egui::pos2(edge - 16.0, row_y));
+        let subtitles = slot(ui, "subtitles", "Subtitles", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
         draw_slot(ui, &subtitles, opacity);
         let color = fade(theme::foreground(), opacity);
@@ -372,6 +390,7 @@ fn seek_bar(
 ) {
     let id = ui.scope_id().with("seek");
     let response = ui.interact(rect, id, Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::slider(true, state.position, "Seek"));
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let duration = state.duration;
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 3.0));
@@ -556,7 +575,12 @@ fn volume(
         egui::pos2(right - 70.0, row_y - 10.0),
         Vec2::new(70.0, 20.0),
     );
-    let mute = slot(ui, "mute", egui::pos2(right - 70.0 - 4.0 - 15.0, row_y));
+    let mute = slot(
+        ui,
+        "mute",
+        if state.muted { "Unmute" } else { "Mute" },
+        egui::pos2(right - 70.0 - 4.0 - 15.0, row_y),
+    );
     let painter = ui.painter().clone();
 
     if mute.hovered() {
@@ -575,6 +599,7 @@ fn volume(
 
     let id = ui.scope_id().with("volume");
     let response = ui.interact(bar, id, Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::slider(true, state.volume, "Volume"));
     if response.hovered() {
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
@@ -706,12 +731,14 @@ fn style_slider<Num: egui::emath::Numeric>(
     .inner
 }
 
-fn slot(ui: &mut Ui, id: &str, center: Pos2) -> Response {
-    ui.interact(
+fn slot(ui: &mut Ui, id: &str, label: &str, center: Pos2) -> Response {
+    let response = ui.interact(
         Rect::from_center_size(center, Vec2::splat(32.0)),
         ui.scope_id().with(id),
         Sense::click(),
-    )
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
 }
 
 fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
@@ -752,6 +779,16 @@ fn playlist_popup(
                             ui.scope_id().with(("remove", index)),
                             Sense::click(),
                         );
+                        row.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+                        });
+                        remove.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                format!("Remove {name}"),
+                            )
+                        });
                         let hovered = row.hovered() || remove.hovered();
                         if hovered {
                             ui.painter().rect_filled(rect, 6.0, theme::raised());
@@ -787,8 +824,17 @@ fn playlist_popup(
                     }
                 });
             ui.separator();
+            if menu_row(ui, "Settings…", false) {
+                (callbacks.on_settings)();
+                ui.close();
+            }
             if menu_row(ui, "Shortcuts…", false) {
                 (callbacks.on_shortcuts)();
+                ui.close();
+            }
+            ui.separator();
+            if menu_row(ui, "About Cerium", false) {
+                (callbacks.on_about)();
                 ui.close();
             }
         });
@@ -802,6 +848,8 @@ fn section(ui: &mut Ui, title: &str) {
 fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
     if response.hovered() {
         ui.painter().rect_filled(rect, 6.0, theme::raised());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

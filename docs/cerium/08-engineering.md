@@ -14,6 +14,9 @@ cerium/
   docs/cerium/                this specification set
   docs/cerium/assets/         brand assets
   docs/cerium/evidence/       measurements with date, hardware, build hash
+  assets/
+    fonts/                    Instrument Sans and IBM Plex Mono (OFL)
+    icons/                    hicolor app icon source sizes, 16–256 px
   src/
     main.rs                   startup, CLI, eframe wiring
     lib.rs                    library root for tests
@@ -30,12 +33,11 @@ cerium/
     ui/
       mod.rs                  app layout, chrome
       theme.rs                tokens, fonts, egui style
-      controls.rs             transport, seek, volume
-      playlist.rs             panel
-      settings.rs             settings screen
-      screens.rs              empty/loading/error/audio/about/media info
-      components.rs           buttons, rows, toggles, sliders, popovers, toasts
-    brand.rs                  asset paths and mark drawing (if not an image)
+      controls.rs             transport, seek, volume, menus
+      settings.rs             full-window settings page
+      shortcuts.rs            shortcut editor
+      gallery.rs              component gallery (`--gallery`)
+    brand.rs                  mark geometry, window icon, brand tests
   tests/
     mpv_binding.rs
     playback.rs

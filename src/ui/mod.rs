@@ -1,4 +1,6 @@
 pub mod controls;
+pub mod gallery;
+pub mod settings;
 pub mod shortcuts;
 pub mod theme;
 
@@ -11,6 +13,7 @@ use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
+use crate::settings::Settings;
 use crate::state::{
     view_for_state, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
     SubtitleStyle, View,
@@ -44,6 +47,10 @@ pub struct UiCallbacks {
     pub on_recent: Box<dyn FnMut(usize)>,
     pub on_clear_history: Box<dyn FnMut()>,
     pub on_shortcuts: Box<dyn FnMut()>,
+    pub on_settings: Box<dyn FnMut()>,
+    pub on_about: Box<dyn FnMut()>,
+    pub on_open_config: Box<dyn FnMut()>,
+    pub on_retry: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -245,6 +252,12 @@ fn window_buttons(
             ui.scope_id().with(("window-button", index)),
             Sense::click(),
         );
+        let label = match index {
+            0 => "Minimize",
+            1 => "Maximize",
+            _ => "Close",
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let close = index == 2;
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -282,7 +295,12 @@ fn lerp_opacity(current: f32, target: f32, dt: f32) -> f32 {
     current + (target - current) * step.clamp(0.0, 1.0)
 }
 
-fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, area: Rect) -> f32 {
+fn chrome_opacity(
+    ctx: &egui::Context,
+    state: &PlaybackState,
+    area: Rect,
+    reduced_motion: bool,
+) -> f32 {
     let now = Instant::now();
     let pointer = ctx.input(|input| input.pointer.latest_pos());
     let waking = ctx.input(|input| !input.events.is_empty())
@@ -311,6 +329,11 @@ fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, area: Rect) -> f32
     let current = ctx
         .data(|data| data.get_temp::<f32>(opacity_id()))
         .unwrap_or(1.0);
+    if reduced_motion {
+        let target = if keep { 1.0 } else { 0.0 };
+        ctx.data_mut(|data| data.insert_temp(opacity_id(), target));
+        return target;
+    }
     let dt = ctx.input(|input| input.stable_dt);
     let next = lerp_opacity(current, if keep { 1.0 } else { 0.0 }, dt);
     ctx.data_mut(|data| data.insert_temp(opacity_id(), next));
@@ -330,12 +353,13 @@ pub fn root_ui(
     fullscreen: bool,
     recents: &[RecentFile],
     thumbnails: &mut Thumbnailer,
+    reduced_motion: bool,
 ) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
     let view = view_for_state(state);
     let hovering = ctx.input(|input| input.raw.hovered_files.len());
-    let opacity = chrome_opacity(&ctx, state, area);
+    let opacity = chrome_opacity(&ctx, state, area, reduced_motion);
 
     if opacity < 0.02 && state.playing {
         ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -343,7 +367,8 @@ pub fn root_ui(
 
     ui.painter().rect_filled(area, 0.0, theme::background());
 
-    if view == View::Video {
+    let keep_frame = keeps_last_frame(state);
+    if view == View::Video || keep_frame {
         if let Some(session) = render {
             ui.painter().add(session.paint(area));
         }
@@ -430,7 +455,7 @@ pub fn root_ui(
     } else if view == View::Empty {
         empty_state(ui, area, callbacks, recents);
     } else {
-        error_state(ui, area, state, callbacks);
+        error_state(ui, area, state, callbacks, keep_frame);
     }
 
     if matches!(view, View::Video | View::AudioOnly) {
@@ -477,6 +502,168 @@ pub fn root_ui(
 
     let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
     handle_resize(ui, area, !maximized);
+}
+
+/// Full-window settings page: the host draws the window chrome, the editor
+/// draws the content.
+pub fn settings_page(
+    ui: &mut Ui,
+    fullscreen: bool,
+    callbacks: &mut UiCallbacks,
+    editor: &mut settings::SettingsEditor,
+    settings: &mut Settings,
+) -> settings::SettingsResponse {
+    let ctx = ui.ctx().clone();
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, 0.0, theme::background());
+
+    if !fullscreen {
+        let drag = ui.interact(
+            title_drag_rect(area),
+            ui.scope_id().with("settings-title-bar"),
+            Sense::click_and_drag(),
+        );
+        if drag.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if drag.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            (callbacks.on_maximize)();
+        }
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        window_buttons(ui, area, maximized, 1.0, callbacks);
+    }
+    ui.painter().text(
+        egui::pos2(area.left() + 16.0, area.top() + TITLE_BAR / 2.0),
+        Align2::LEFT_CENTER,
+        "Settings",
+        theme::sans(12.0),
+        theme::secondary(),
+    );
+
+    let content = Rect::from_min_max(
+        egui::pos2(area.left() + 28.0, area.top() + TITLE_BAR + 18.0),
+        egui::pos2(area.right() - 28.0, area.bottom() - 20.0),
+    );
+    let response = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+            editor.page(ui, settings)
+        })
+        .inner;
+
+    if !fullscreen {
+        mask_corners(ui, area);
+        ui.painter().rect_stroke(
+            area,
+            CORNER,
+            Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+            StrokeKind::Inside,
+        );
+    }
+    let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    handle_resize(ui, area, !maximized);
+    response
+}
+
+/// About and diagnostics: the same copyable snapshot the log carries, with the
+/// engine facts a bug report needs.
+pub fn about_panel(
+    ctx: &egui::Context,
+    diagnostics: &str,
+    open: &mut bool,
+    on_open_config: &mut dyn FnMut(),
+) {
+    if !*open {
+        return;
+    }
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(Id::unique("cerium-about"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("About Cerium")
+                        .font(theme::semibold(15.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                crate::brand::mark(
+                    ui.painter(),
+                    rect.center(),
+                    48.0,
+                    theme::foreground(),
+                    theme::accent(),
+                );
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Cerium")
+                            .font(theme::display(28.0))
+                            .color(theme::foreground()),
+                    );
+                    ui.label(
+                        RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                            .font(theme::mono(11.0))
+                            .color(theme::tertiary()),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("A quiet, reliable media player for Linux.")
+                    .font(theme::sans(12.0))
+                    .color(theme::secondary()),
+            );
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(diagnostics)
+                            .font(theme::mono(10.5))
+                            .color(theme::secondary()),
+                    );
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Copy diagnostics").clicked() {
+                    ctx.copy_text(diagnostics.to_string());
+                }
+                if ui.button("Open config folder").clicked() {
+                    on_open_config();
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Fonts: Instrument Sans and IBM Plex Mono (SIL OFL). Built with egui, libmpv and FFmpeg.")
+                    .font(theme::sans(10.5))
+                    .color(theme::tertiary()),
+            );
+        });
+    if modal.should_close() {
+        *open = false;
+    }
 }
 
 fn title(state: &PlaybackState) -> String {
@@ -536,23 +723,25 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
     let center = area.center();
     let lift = if recents.is_empty() { 0.0 } else { 70.0 };
     let painter = ui.painter();
-    film(
+    crate::brand::mark(
         painter,
-        egui::pos2(center.x, center.y - 74.0 - lift),
-        theme::tertiary(),
+        egui::pos2(center.x, center.y - 120.0 - lift),
+        40.0,
+        theme::foreground(),
+        theme::accent(),
     );
     painter.text(
-        egui::pos2(center.x, center.y - 12.0 - lift),
+        egui::pos2(center.x, center.y - 78.0 - lift),
         Align2::CENTER_CENTER,
-        "Drop a video to play",
-        theme::semibold(16.0),
+        "Cerium",
+        theme::display(28.0),
         theme::foreground(),
     );
     painter.text(
-        egui::pos2(center.x, center.y + 13.0 - lift),
+        egui::pos2(center.x, center.y - 46.0 - lift),
         Align2::CENTER_CENTER,
-        "or pass a file path on the command line",
-        theme::sans(12.5),
+        "Open a file, or drop one here.",
+        theme::sans(13.0),
         theme::secondary(),
     );
     let button = egui::Button::new(
@@ -563,7 +752,7 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
     .fill(theme::raised())
     .stroke(Stroke::new(1.0, theme::hairline()));
     let rect = Rect::from_center_size(
-        egui::pos2(center.x, center.y + 58.0 - lift),
+        egui::pos2(center.x, center.y - 2.0 - lift),
         Vec2::new(132.0, 34.0),
     );
     if ui.put(rect, button).clicked() {
@@ -582,7 +771,7 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
             _ => short(name, 48),
         };
         let rect = Rect::from_center_size(
-            egui::pos2(center.x, center.y + 100.0 - lift + index as f32 * 22.0),
+            egui::pos2(center.x, center.y + 42.0 - lift + index as f32 * 22.0),
             Vec2::new(380.0, 20.0),
         );
         let row = egui::Button::new(
@@ -599,7 +788,7 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
         let rect = Rect::from_center_size(
             egui::pos2(
                 center.x,
-                center.y + 100.0 - lift + recents.len().min(5) as f32 * 22.0 + 8.0,
+                center.y + 42.0 - lift + recents.len().min(5) as f32 * 22.0 + 8.0,
             ),
             Vec2::new(96.0, 18.0),
         );
@@ -666,7 +855,7 @@ fn error_title(kind: Option<ErrorKind>) -> &'static str {
     match kind {
         Some(ErrorKind::EngineInit) => "Cerium couldn't start",
         Some(ErrorKind::RenderInit) => "Video renderer unavailable",
-        _ => "Couldn't play this file",
+        _ => "Can't play this file",
     }
 }
 
@@ -688,14 +877,34 @@ fn error_details(state: &PlaybackState) -> String {
     }
 }
 
-fn error_state(ui: &mut Ui, area: Rect, state: &PlaybackState, callbacks: &mut UiCallbacks) {
+/// A decode failure after playback started keeps the last frame behind the
+/// panel; load failures have no frame worth keeping.
+fn keeps_last_frame(state: &PlaybackState) -> bool {
+    state.phase == Phase::Error
+        && state.has_video
+        && state
+            .error
+            .as_ref()
+            .is_some_and(|error| error.kind == ErrorKind::Decode)
+}
+
+fn error_state(
+    ui: &mut Ui,
+    area: Rect,
+    state: &PlaybackState,
+    callbacks: &mut UiCallbacks,
+    over_video: bool,
+) {
     let center = area.center();
     let kind = state.error.as_ref().map(|error| error.kind);
     let painter = ui.painter().clone();
+    if over_video {
+        painter.rect_filled(area, 0.0, Color32::from_black_alpha(176));
+    }
     alert(
         &painter,
         egui::pos2(center.x, center.y - 78.0),
-        theme::secondary(),
+        theme::danger(),
     );
     painter.text(
         egui::pos2(center.x, center.y - 26.0),
@@ -727,51 +936,54 @@ fn error_state(ui: &mut Ui, area: Rect, state: &PlaybackState, callbacks: &mut U
     );
 
     let startup = matches!(kind, Some(ErrorKind::EngineInit | ErrorKind::RenderInit));
+    let retryable = matches!(kind, Some(ErrorKind::Decode | ErrorKind::LoadTimeout));
     let buttons_y = message_top + galley.size().y + 24.0;
     let gap = 8.0;
-    let copy_width = 112.0;
-    let details_width = 84.0;
-    let quit_width = if startup { 64.0 } else { 0.0 };
-    let count = if startup { 3.0 } else { 2.0 };
-    let total = copy_width + details_width + quit_width + gap * (count - 1.0);
-    let mut x = center.x - total / 2.0;
     let button_height = 30.0;
-
-    let copy_rect = Rect::from_min_size(
-        egui::pos2(x, buttons_y),
-        Vec2::new(copy_width, button_height),
-    );
-    if ui
-        .put(copy_rect, egui::Button::new("Copy details"))
-        .clicked()
-    {
-        (callbacks.on_copy_details)();
-    }
-    x += copy_width + gap;
-
-    let details_id = ui.scope_id().with("cerium-error-details");
-    let mut open = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(details_id).unwrap_or(false));
-    let details_rect = Rect::from_min_size(
-        egui::pos2(x, buttons_y),
-        Vec2::new(details_width, button_height),
-    );
-    if ui.put(details_rect, egui::Button::new("Details")).clicked() {
-        open = !open;
-        ui.ctx().data_mut(|data| data.insert_temp(details_id, open));
-    }
-    x += details_width + gap;
-
-    if startup {
-        let quit_rect = Rect::from_min_size(
-            egui::pos2(x, buttons_y),
-            Vec2::new(quit_width, button_height),
-        );
-        if ui.put(quit_rect, egui::Button::new("Quit")).clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    let buttons: Vec<(&str, f32)> = if startup {
+        vec![("Copy details", 112.0), ("Details", 84.0), ("Quit", 64.0)]
+    } else {
+        let mut buttons = vec![("Open another file", 136.0)];
+        if retryable {
+            let label = if kind == Some(ErrorKind::Decode) {
+                "Replay"
+            } else {
+                "Try again"
+            };
+            buttons.push((label, 84.0));
         }
+        buttons.push(("Details", 84.0));
+        buttons.push(("Copy details", 112.0));
+        buttons
+    };
+    let total: f32 = buttons.iter().map(|(_, width)| width).sum::<f32>()
+        + gap * (buttons.len().saturating_sub(1)) as f32;
+    let mut x = center.x - total / 2.0;
+    let details_key = ui.scope_id().with("cerium-error-details");
+    let mut details_open = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(details_key).unwrap_or(false));
+
+    for (label, width) in &buttons {
+        let rect = Rect::from_min_size(egui::pos2(x, buttons_y), Vec2::new(*width, button_height));
+        let clicked = ui.put(rect, egui::Button::new(*label)).clicked();
+        if clicked {
+            match *label {
+                "Open another file" => (callbacks.on_open_file)(),
+                "Try again" | "Replay" => (callbacks.on_retry)(),
+                "Copy details" => (callbacks.on_copy_details)(),
+                "Quit" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                "Details" => {
+                    details_open = !details_open;
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(details_key, details_open));
+                }
+                _ => {}
+            }
+        }
+        x += width + gap;
     }
+    let open = details_open;
 
     let panel_width = width.min(560.0);
     let panel_rect = Rect::from_min_size(
@@ -1028,11 +1240,12 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
 mod tests {
     use super::theme::accent;
     use super::{
-        error_details, error_title, lerp_opacity, resize_direction, title_drag_rect,
-        video_click_rect, window_button_rect, TITLE_BAR,
+        chrome_opacity, error_details, error_title, keeps_last_frame, lerp_opacity,
+        resize_direction, title_drag_rect, video_click_rect, window_button_rect, TITLE_BAR,
     };
-    use crate::state::{view_for_state, ErrorKind, PlaybackState, View};
+    use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn opacity_fades_smoothly_toward_target() {
@@ -1054,11 +1267,45 @@ mod tests {
             error_title(Some(ErrorKind::RenderInit)),
             "Video renderer unavailable"
         );
-        assert_eq!(
-            error_title(Some(ErrorKind::Decode)),
-            "Couldn't play this file"
-        );
-        assert_eq!(error_title(None), "Couldn't play this file");
+        assert_eq!(error_title(Some(ErrorKind::Decode)), "Can't play this file");
+        assert_eq!(error_title(None), "Can't play this file");
+    }
+
+    #[test]
+    fn reduced_motion_skips_the_chrome_fade() {
+        let ctx = egui::Context::default();
+        let state = PlaybackState {
+            playing: true,
+            path: Some(PathBuf::from("clip.mkv")),
+            phase: Phase::Ready,
+            ..Default::default()
+        };
+        let mut opacity = 1.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    super::last_input_id(),
+                    Instant::now() - super::FADE_AFTER - Duration::from_secs(1),
+                )
+            });
+            opacity = chrome_opacity(ctx, &state, window_area(), true);
+        });
+        output.textures_delta.clear();
+        assert_eq!(opacity, 0.0);
+    }
+
+    #[test]
+    fn only_a_mid_file_decode_error_keeps_the_last_frame() {
+        let mut state = PlaybackState::default();
+        state.phase = Phase::Error;
+        state.has_video = true;
+        state.error = Some(crate::state::CeriumError::decode());
+        assert!(keeps_last_frame(&state));
+        state.error = Some(crate::state::CeriumError::unsupported());
+        assert!(!keeps_last_frame(&state));
+        state.error = Some(crate::state::CeriumError::decode());
+        state.has_video = false;
+        assert!(!keeps_last_frame(&state));
     }
 
     #[test]
@@ -1114,6 +1361,172 @@ mod tests {
         }
     }
 
+    fn callbacks() -> super::UiCallbacks {
+        super::UiCallbacks {
+            on_toggle_play: Box::new(|| {}),
+            on_seek: Box::new(|_| {}),
+            on_volume: Box::new(|_| {}),
+            on_mute: Box::new(|| {}),
+            on_speed: Box::new(|_| {}),
+            on_loop: Box::new(|_| {}),
+            on_fullscreen: Box::new(|| {}),
+            on_playlist_select: Box::new(|_| {}),
+            on_playlist_remove: Box::new(|_| {}),
+            on_track: Box::new(|_, _| {}),
+            on_audio_devices: Box::new(Vec::new),
+            on_audio_device: Box::new(|_| {}),
+            on_subtitle_style: Box::new(|_| {}),
+            on_maximize: Box::new(|| {}),
+            on_minimize: Box::new(|| {}),
+            on_close: Box::new(|| {}),
+            on_copy_details: Box::new(|| {}),
+            on_open_file: Box::new(|| {}),
+            on_recent: Box::new(|_| {}),
+            on_clear_history: Box::new(|| {}),
+            on_shortcuts: Box::new(|| {}),
+            on_settings: Box::new(|| {}),
+            on_about: Box::new(|| {}),
+            on_open_config: Box::new(|| {}),
+            on_retry: Box::new(|| {}),
+        }
+    }
+
+    fn accesskit_nodes(mut output: egui::FullOutput) -> Vec<egui::accesskit::Node> {
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit tree")
+            .nodes
+            .into_iter()
+            .map(|(_, node)| node)
+            .collect()
+    }
+
+    fn accesskit_labels(nodes: &[egui::accesskit::Node]) -> Vec<String> {
+        nodes
+            .iter()
+            .filter_map(|node| node.label().map(str::to_string))
+            .collect()
+    }
+
+    fn labeled<'a>(nodes: &'a [egui::accesskit::Node], label: &str) -> &'a egui::accesskit::Node {
+        nodes
+            .iter()
+            .find(|node| node.label().is_some_and(|value| value == label))
+            .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
+    #[test]
+    fn core_controls_have_accesskit_labels() {
+        use crate::playlist::Playlist;
+        use crate::state::Phase;
+        use crate::thumbs::Thumbnailer;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let state = PlaybackState {
+            path: Some(PathBuf::from("clip.mkv")),
+            phase: Phase::Ready,
+            has_video: true,
+            duration: 30.0,
+            volume: 70.0,
+            ..Default::default()
+        };
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("clip.mkv"));
+        let mut callbacks = callbacks();
+        let mut thumbs = Thumbnailer::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    super::root_ui(
+                        ui,
+                        &state,
+                        &playlist,
+                        &mut callbacks,
+                        None,
+                        false,
+                        &[],
+                        &mut thumbs,
+                        false,
+                    );
+                });
+        });
+        let nodes = accesskit_nodes(output);
+        let labels = accesskit_labels(&nodes);
+        for expected in [
+            "Play",
+            "Seek",
+            "Volume",
+            "Mute",
+            "Fullscreen",
+            "Playlist",
+            "Playback speed",
+            "Minimize",
+            "Maximize",
+            "Close",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing {expected}: {labels:?}"
+            );
+        }
+        assert_eq!(labeled(&nodes, "Play").role(), egui::Role::Button);
+        assert_eq!(labeled(&nodes, "Seek").role(), egui::Role::Slider);
+        assert_eq!(labeled(&nodes, "Seek").numeric_value(), Some(0.0));
+        assert_eq!(labeled(&nodes, "Volume").role(), egui::Role::Slider);
+        assert_eq!(labeled(&nodes, "Volume").numeric_value(), Some(70.0));
+        assert_eq!(labeled(&nodes, "Mute").role(), egui::Role::Button);
+        assert_eq!(labeled(&nodes, "Close").role(), egui::Role::Button);
+    }
+
+    #[test]
+    fn settings_controls_have_accesskit_labels() {
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut settings = crate::settings::Settings::default();
+        let mut editor = super::settings::SettingsEditor::default();
+        editor.toggle();
+        let mut callbacks = callbacks();
+        let mut response = None;
+        let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    response = Some(super::settings_page(
+                        ui,
+                        false,
+                        &mut callbacks,
+                        &mut editor,
+                        &mut settings,
+                    ));
+                });
+        });
+        assert!(response.is_some());
+        let nodes = accesskit_nodes(output);
+        let labels = accesskit_labels(&nodes);
+        for expected in [
+            "Resume where you left off",
+            "Autoplay the next item",
+            "Interface",
+            "Close",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing {expected}: {labels:?}"
+            );
+        }
+        let resume = labeled(&nodes, "Resume where you left off");
+        assert_eq!(resume.role(), egui::Role::CheckBox);
+        assert_eq!(resume.toggled(), Some(egui::accesskit::Toggled::True));
+    }
+
     #[test]
     fn view_for_state_audio_only() {
         let state = PlaybackState {
@@ -1122,6 +1535,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(view_for_state(&state), View::AudioOnly);
-        assert_eq!(accent(), egui::Color32::from_hex("#0A84FF").unwrap());
+        assert_eq!(accent(), egui::Color32::from_hex("#D9A441").unwrap());
     }
 }

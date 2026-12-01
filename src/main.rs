@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 
+use cerium::brand;
 use cerium::input::{
     handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
 };
@@ -16,8 +17,11 @@ use cerium::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use cerium::settings::{store, Settings};
 use cerium::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
 use cerium::thumbs::Thumbnailer;
+use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
-use cerium::ui::{media_info_panel, root_ui, theme, UiCallbacks};
+use cerium::ui::{
+    about_panel, gallery, media_info_panel, root_ui, settings_page, theme, UiCallbacks,
+};
 
 enum Command {
     TogglePlay,
@@ -37,6 +41,10 @@ enum Command {
     ToggleSubtitles,
     MediaInfo,
     Shortcuts,
+    Settings,
+    About,
+    OpenConfig,
+    Retry,
     SubtitleStyle(SubtitleStyle),
     Maximize,
     Minimize,
@@ -93,6 +101,11 @@ struct CeriumApp {
     media_open: bool,
     keymap: Keymap,
     shortcuts: ShortcutEditor,
+    settings_editor: SettingsEditor,
+    gallery: bool,
+    about_open: bool,
+    about_text: String,
+    restart_requested: bool,
     thumbnails: Thumbnailer,
 }
 
@@ -118,6 +131,7 @@ impl CeriumApp {
             log::warn!("settings: {warning}");
         }
         settings.shortcuts.bindings = keymap.to_settings();
+        cc.egui_ctx.set_zoom_factor(settings.interface.scale as f32);
         state.volume_max = settings.audio.volume_limit.max();
         state.subtitle_style = settings.subtitles.style();
         let session_store = Session::load(&store::session_path());
@@ -341,6 +355,22 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::Shortcuts)
             }),
+            on_settings: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Settings)
+            }),
+            on_about: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::About)
+            }),
+            on_open_config: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::OpenConfig)
+            }),
+            on_retry: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Retry)
+            }),
         };
         let geometry = session_store.window.clone();
 
@@ -377,6 +407,11 @@ impl CeriumApp {
             media_open: false,
             keymap,
             shortcuts: ShortcutEditor::default(),
+            settings_editor: SettingsEditor::default(),
+            gallery: args.gallery,
+            about_open: false,
+            about_text: String::new(),
+            restart_requested: false,
             thumbnails: Thumbnailer::new(),
         };
         if !app.playlist.is_empty() {
@@ -527,8 +562,29 @@ impl CeriumApp {
                     .handle()
                     .get_property("frame-drop-count")
                     .unwrap_or(0);
+                let video_codec: String = player
+                    .handle()
+                    .get_property("video-codec")
+                    .unwrap_or_default();
+                let audio_codec: String = player
+                    .handle()
+                    .get_property("audio-codec-name")
+                    .unwrap_or_default();
+                let placebo: String = player
+                    .handle()
+                    .get_property("libplacebo-version")
+                    .unwrap_or_default();
                 lines.push(format!("mpv: {mpv}"));
                 lines.push(format!("FFmpeg: {ffmpeg}"));
+                if !placebo.is_empty() {
+                    lines.push(format!("libplacebo: {placebo}"));
+                }
+                if !video_codec.is_empty() {
+                    lines.push(format!("Video codec: {video_codec}"));
+                }
+                if !audio_codec.is_empty() {
+                    lines.push(format!("Audio codec: {audio_codec}"));
+                }
                 lines.push(format!("Dropped frames: {drops}"));
             });
         }
@@ -545,9 +601,6 @@ impl CeriumApp {
         }
         if !self.allow_resume {
             lines.push("Resume: disabled for this run".to_string());
-        }
-        if let Some(path) = &self.state.path {
-            lines.push(format!("File: {}", redact_home(path)));
         }
         if let Some(error) = &self.state.error {
             lines.push(format!("Error: {:?}: {}", error.kind, error.message));
@@ -587,6 +640,71 @@ impl CeriumApp {
                 self.state.hwdec.as_deref().unwrap_or("unknown")
             );
         });
+    }
+
+    fn apply_settings_live(&mut self, before: &Settings, ctx: &egui::Context) {
+        let after = self.settings.clone();
+        if after.interface.scale != before.interface.scale {
+            ctx.set_zoom_factor(after.interface.scale as f32);
+        }
+        self.state.volume_max = after.audio.volume_limit.max();
+        self.state.subtitle_style = after.subtitles.style();
+        if let Some(session) = &self.session {
+            session.with_player(|player| {
+                if after.audio.volume != before.audio.volume
+                    || after.audio.volume_limit != before.audio.volume_limit
+                    || after.audio.mute != before.audio.mute
+                {
+                    let _ = player
+                        .handle_mut()
+                        .set_property("volume-max", after.audio.volume_limit.max());
+                    player.set_volume(after.audio.volume, after.audio.volume_limit);
+                    let _ = player.handle_mut().set_property("mute", after.audio.mute);
+                }
+                if after.video.hwdec != before.video.hwdec {
+                    let _ = player
+                        .handle_mut()
+                        .set_property("hwdec", after.video.hwdec.as_str());
+                }
+                if after.playback.keep_open != before.playback.keep_open {
+                    let _ = player
+                        .handle_mut()
+                        .set_property("keep-open", after.playback.keep_open);
+                }
+                if after.subtitles.auto != before.subtitles.auto {
+                    let _ = player
+                        .handle_mut()
+                        .set_property("sub-auto", after.subtitles.auto.as_str());
+                }
+                if after.playback.audio_language != before.playback.audio_language
+                    || after.playback.subtitle_language != before.playback.subtitle_language
+                {
+                    player.set_languages(
+                        &after.playback.audio_language,
+                        &after.playback.subtitle_language,
+                    );
+                }
+                if after.subtitles.style() != before.subtitles.style() {
+                    player.apply_subtitle_settings(after.subtitles.style());
+                }
+            });
+            if after.audio.device != before.audio.device {
+                match session.with_player(|player| player.set_audio_device(&after.audio.device)) {
+                    Some(Ok(effective)) => self.state.audio_device = effective,
+                    Some(Err(message)) => {
+                        self.state.audio_device = "auto".to_string();
+                        self.state.notice = Some(message);
+                    }
+                    None => {}
+                }
+            }
+        }
+        if after.history.recent_limit != before.history.recent_limit {
+            self.session_store
+                .recent
+                .truncate(after.history.recent_limit);
+            self.session_debounce.mark(Instant::now());
+        }
     }
 
     fn apply_shortcut_edit(&mut self, edit: ShortcutEdit) {
@@ -644,6 +762,31 @@ impl CeriumApp {
                     self.shortcuts.toggle();
                     continue;
                 }
+                Command::Settings => {
+                    self.settings_editor.toggle();
+                    continue;
+                }
+                Command::About => {
+                    self.about_text = self.diagnostics(ctx);
+                    self.about_open = true;
+                    continue;
+                }
+                Command::OpenConfig => {
+                    let dir = store::settings_path()
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    if let Err(error) = std::fs::create_dir_all(&dir) {
+                        self.state.notice =
+                            Some(format!("Could not open the config folder: {error}"));
+                    } else if let Err(error) =
+                        std::process::Command::new("xdg-open").arg(&dir).spawn()
+                    {
+                        self.state.notice =
+                            Some(format!("Could not open the config folder: {error}"));
+                    }
+                    continue;
+                }
                 Command::CopyDetails => {
                     let text = self.diagnostics(ctx);
                     log::debug!("diagnostics copied ({} bytes)", text.len());
@@ -667,6 +810,12 @@ impl CeriumApp {
                     let dir = self.session_store.last_dir.clone();
                     if let Some(files) = pick_media_files(dir.as_deref()) {
                         self.open_files(files);
+                    }
+                    continue;
+                }
+                Command::Retry => {
+                    if let Some(path) = self.state.path.clone() {
+                        self.open_files(vec![path]);
                     }
                     continue;
                 }
@@ -909,6 +1058,11 @@ impl eframe::App for CeriumApp {
                 self.started.elapsed().as_millis()
             );
         }
+        if self.gallery {
+            gallery::gallery_ui(ui);
+            return;
+        }
+
         if self.state.playing && self.last_stats.elapsed() >= Duration::from_secs(10) {
             let elapsed = self.last_stats.elapsed().as_secs_f64();
             let ui_fps = (self.frames - self.last_stats_frames) as f64 / elapsed;
@@ -940,6 +1094,16 @@ impl eframe::App for CeriumApp {
                 .collect()
         });
         for (key, modifiers) in keys {
+            if self.about_open && key == egui::Key::Escape {
+                self.about_open = false;
+                continue;
+            }
+            if self.settings_editor.is_open() {
+                if key == egui::Key::Escape {
+                    self.settings_editor.close();
+                }
+                continue;
+            }
             if self.shortcuts.open {
                 continue;
             }
@@ -997,7 +1161,7 @@ impl eframe::App for CeriumApp {
                 }
                 Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
                 Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
-                Some(Action::Settings) => self.queue.push(Command::Shortcuts),
+                Some(Action::Settings) => self.queue.push(Command::Settings),
                 Some(Action::CloseWindow) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Some(Action::Back) => {
                     if self.media_open {
@@ -1073,19 +1237,49 @@ impl eframe::App for CeriumApp {
             self.window_title = window_title;
         }
 
-        root_ui(
-            ui,
-            &self.state,
-            &self.playlist,
-            &mut self.callbacks,
-            self.session.as_ref(),
-            self.fullscreen,
-            &self.session_store.recent,
-            &mut self.thumbnails,
-        );
+        if self.settings_editor.is_open() {
+            let before = self.settings.clone();
+            let response = settings_page(
+                ui,
+                self.fullscreen,
+                &mut self.callbacks,
+                &mut self.settings_editor,
+                &mut self.settings,
+            );
+            self.settings.clamp();
+            if self.settings != before {
+                self.apply_settings_live(&before, &ctx);
+                self.settings_debounce.mark(Instant::now());
+            }
+            if response.open_shortcuts {
+                self.shortcuts.toggle();
+            }
+            if response.restart_now {
+                self.restart_requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else {
+            root_ui(
+                ui,
+                &self.state,
+                &self.playlist,
+                &mut self.callbacks,
+                self.session.as_ref(),
+                self.fullscreen,
+                &self.session_store.recent,
+                &mut self.thumbnails,
+                self.settings.interface.reduced_motion,
+            );
+        }
         if self.media_open {
             media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);
         }
+        about_panel(
+            &ctx,
+            &self.about_text,
+            &mut self.about_open,
+            &mut self.callbacks.on_open_config,
+        );
         if self.shortcuts.open {
             if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {
                 self.apply_shortcut_edit(edit);
@@ -1107,6 +1301,16 @@ impl eframe::App for CeriumApp {
         }
         if let Some(session) = self.session.take() {
             session.shutdown(gl);
+        }
+        if self.restart_requested {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    if let Err(error) = std::process::Command::new(exe).spawn() {
+                        log::warn!("could not restart cerium: {error}");
+                    }
+                }
+                Err(error) => log::warn!("could not restart cerium: {error}"),
+            }
         }
     }
 }
@@ -1133,6 +1337,7 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title("cerium")
+            .with_icon(brand::window_icon().unwrap_or_default())
             .with_decorations(false)
             .with_has_shadow(true)
             .with_resizable(true)
@@ -1177,38 +1382,4 @@ fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_files()
-}
-
-fn redact_home(path: &std::path::Path) -> String {
-    redact_with(path, std::env::var("HOME").ok().as_deref())
-}
-
-fn redact_with(path: &std::path::Path, home: Option<&str>) -> String {
-    let text = path.display().to_string();
-    match home {
-        Some(home) if !home.is_empty() && text.starts_with(home) => {
-            format!("~{}", &text[home.len()..])
-        }
-        _ => text,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diagnostics_redact_the_home_directory() {
-        assert_eq!(
-            redact_with(
-                std::path::Path::new("/home/ana/video/clip.mkv"),
-                Some("/home/ana")
-            ),
-            "~/video/clip.mkv"
-        );
-        assert_eq!(
-            redact_with(std::path::Path::new("/media/clip.mkv"), Some("/home/ana")),
-            "/media/clip.mkv"
-        );
-    }
 }

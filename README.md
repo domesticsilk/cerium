@@ -43,7 +43,7 @@ cargo build --release
 ```
 
 `RUST_LOG=cerium=debug` enables debug logging. Without an argument the player opens empty and
-accepts dropped files.
+accepts dropped files. `--gallery` opens the component gallery instead of the player.
 
 ## Test
 

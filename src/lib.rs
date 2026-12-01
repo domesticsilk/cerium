@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod input;
 pub mod player;
 pub mod playlist;
