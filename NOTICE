@@ -2,8 +2,24 @@ Cerium — NOTICE
 
 Copyright (c) 2026 the Cerium contributors.
 
-The project licence has not been chosen. This file grants no licence; it records
-the third-party components currently linked or shipped.
+Cerium is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. The full text is in LICENSE.
+
+This file records the third-party components, palettes, fonts and assets.
+
+Theme palettes (palette values only):
+- Gruvbox — MIT, morhetz/gruvbox
+- Nord — MIT, nordtheme/nord
+- Catppuccin Mocha — MIT, catppuccin/catppuccin
+- Tokyo Night — MIT, enkia/tokyo-night-vscode-theme
+- Dracula — MIT, dracula/dracula-theme
+
+Bundled assets:
+- Loop button icon, `assets/icons/loop-circular.svg` — free-licence icon supplied by the project
+  owner from SVG Repo (svgrepo.com). Only the SVG path is used, rendered to a local PNG.
+- Instrument Sans and IBM Plex Mono — SIL Open Font License 1.1. The licence texts are in
+  `assets/fonts/`.
 
 Direct dependencies:
 - eframe / egui / egui_glow — MIT OR Apache-2.0
@@ -14,15 +30,10 @@ Direct dependencies:
 - serde — MIT OR Apache-2.0
 - toml — MIT OR Apache-2.0
 
-Bundled assets:
-- Loop button icon, `assets/icons/loop-circular.svg` — supplied by the project owner from
-  SVG Repo (svgrepo.com); the exact licence must be confirmed before release. Only the SVG path
-  is used, rendered to a local PNG.
-
 System libraries (not distributed with this source tree):
 - mpv / libmpv — GPL-2.0-or-later or LGPL-2.1-or-later, depending on the build
 - FFmpeg — LGPL-2.1-or-later, with optional GPL parts depending on the build
 - OpenGL loader and drivers — vendor licences
 
-The final licence review must confirm compatibility with the libmpv build used
-for release. This notice is a placeholder, not legal advice.
+Cerium links against the system libmpv and FFmpeg; it does not bundle them. A distributed build
+must use a libmpv/FFmpeg combination compatible with GPL-3.0-or-later.

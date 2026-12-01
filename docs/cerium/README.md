@@ -50,7 +50,7 @@ binary, window title and documentation are `cerium`.
 - The Cerium 1.0 scope and P0–P3 split in [02-requirements.md](02-requirements.md).
 - The settings schema in [05-settings.md](05-settings.md), including what is deliberately not exposed.
 - The identity in [07-branding.md](07-branding.md) and the assets.
-- Two open legal decisions: the project license (recommended GPL-3.0-or-later) and name clearance.
+- One open legal decision: name clearance. The project licence is GPL-3.0-or-later.
 
 No product code, `Cargo.toml` change, or repository rename is part of this phase. The only
 changes in this pass are documentation and brand assets.

@@ -227,9 +227,9 @@ radius or a monochrome status icon, derive it from the SVG, do not redraw it by 
   trademark may still be available, but this needs a real search, not an assumption.
 - **Domain and package names:** do not register or publish until clearance. The Arch package name
   `cerium` must be checked against the AUR and official repositories.
-- **Licence of the brand assets:** propose CC BY-ND 4.0 for the mark and lockups, with the
-  application code under GPL-3.0-or-later. The fonts remain under the OFL; their licence files
-  must ship with the package.
+- **Licence of the brand assets:** propose CC BY-ND 4.0 for the mark and lockups. The application
+  code is GPL-3.0-or-later; the fonts remain under the OFL, and their licence files must ship with
+  the package.
 - **Trademark notice:** “Cerium” as a product name is not a claim on the element or on other
   software with the same name. A short notice belongs in About and the README once clearance is
   done.

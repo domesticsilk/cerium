@@ -139,7 +139,7 @@ A milestone cannot be declared done unless:
 | Wayland frameless limitations (no shadow, no positioning) | M1 | Accept and document; draw the hairline; no fake shadow; test on KDE and GNOME. |
 | Settings scope creep | M3 | The schema is the contract; a new row needs schema + apply + test. Advanced is curated. |
 | Subtitle styling expands into a full ASS editor | M2–M3 | Basic five controls in 1.0; the rest is P2. |
-| Packaging and license block release | M4 | Decide the license in M0; prepare notices early; validate metadata in CI. |
+| Packaging and license block release | M4 | Licence decided: GPL-3.0-or-later. Notices and metadata must still ship and be validated in CI. |
 | Performance regressions from the UI layer | Continuous | Budgets, drop counters, soak test in CI or a scheduled job. |
 | Scope drift toward a library/media centre | Continuous | P3 boundary; any promotion needs an ADR and approval. |
 | Name conflict | Before public release | Clearance check; identifiers are `cerium`. |

@@ -244,7 +244,7 @@ A release candidate is Cerium 1.0 only when all of the following are true:
   options at runtime and state a minimum mpv version in the packaging docs.
 - **Assumption:** the XDG portal file picker is available on the tested Wayland desktops; a
   fallback is required.
-- **Open:** project license (recommended GPL-3.0-or-later) and name clearance.
+- **Open:** name clearance. The project licence is GPL-3.0-or-later.
 - **Open:** whether 1.0 ships as a source build/PKGBUILD only or also as a Flatpak; Flatpak is P2.
 - **Open:** the exact minimum mpv/FFmpeg versions; test on Arch/CachyOS first, then one Debian
   or Fedora base.

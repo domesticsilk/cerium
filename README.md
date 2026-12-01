@@ -189,10 +189,11 @@ evidence from the reference machine is recorded under
 
 ## Licence
 
-The project licence has not been chosen. No licence is granted by this repository. The recommended
-licence is **GPL-3.0-or-later**, pending approval. See [`NOTICE`](NOTICE) for third-party
-components, bundled fonts and assets.
+Cerium is free software under the **GNU General Public License, version 3 or later**
+(GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). Third-party components, theme
+palette credits, bundled fonts and assets are recorded in [`NOTICE`](NOTICE).
 
 Cerium is built on [libmpv](https://mpv.io) and FFmpeg, with
-[egui/eframe](https://github.com/emilk/egui) for the interface. Instrument Sans and IBM Plex Mono
-are bundled under the SIL Open Font License.
+[egui/eframe](https://github.com/emilk/egui) for the interface. It links against the system libmpv
+and FFmpeg rather than bundling them. Instrument Sans and IBM Plex Mono are bundled under the SIL
+Open Font License.

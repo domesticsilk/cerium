@@ -268,9 +268,9 @@ them).
 
 ---
 
-## ADR-009 — Licence: GPL-3.0-or-later (recommended)
+## ADR-009 — Licence: GPL-3.0-or-later
 
-**Status:** proposed, pending legal review.
+**Status:** accepted 2026-12-01.
 **Context:** libmpv/FFmpeg on Arch are distributed under `GPL-2.0-or-later AND LGPL-2.1-or-later`.
 The render API links the system library. The fonts are OFL. The brand assets have a separate
 proposed licence.

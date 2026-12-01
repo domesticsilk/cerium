@@ -278,7 +278,7 @@ checkbox.
 
 - `libmpv` and FFmpeg on Arch are `GPL-2.0-or-later AND LGPL-2.1-or-later`; a GPL-compatible
   application licence is required for the default build.
-- Recommended: **GPL-3.0-or-later** for Cerium. It is compatible with the GPL/LGPL components and
+- Chosen: **GPL-3.0-or-later** for Cerium. It is compatible with the GPL/LGPL components and
   with the OFL fonts (which remain under the OFL).
 - Ship `LICENSE`, `NOTICE` with libmpv/FFmpeg/egui/font attributions, and the OFL text for both
   fonts.
