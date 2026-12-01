@@ -41,6 +41,7 @@ fn make_silent_wav(seconds: f64) -> PathBuf {
 fn audio_only_file_has_duration_and_view() {
     let wav = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
+    player.handle().set_property("pause", true).unwrap();
     let mut state = PlaybackState::default();
     player.load(&wav, &mut state).expect("wav must load");
     // Loading is asynchronous: wait for the duration property.
@@ -177,6 +178,7 @@ fn audio_device_applies_and_unknown_falls_back() {
 fn media_info_reports_the_loaded_audio_file() {
     let wav = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
+    player.handle().set_property("pause", true).unwrap();
     let mut state = PlaybackState::default();
     player.load(&wav, &mut state).expect("wav must load");
     let deadline = Instant::now() + Duration::from_secs(5);
