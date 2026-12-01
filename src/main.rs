@@ -919,96 +919,99 @@ impl eframe::App for CeriumApp {
             self.sent_fullscreen = self.fullscreen;
         }
 
-        ui.input(|input| {
-            for event in &input.events {
-                if let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                {
-                    if self.shortcuts.open {
-                        continue;
-                    }
-                    let seek_step = self.settings.playback.seek_step_seconds as f64;
-                    let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
-                    let volume_step = self.settings.playback.volume_step as f64;
-                    match self.keymap.action_for(*key, modifiers) {
-                        Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
-                        Some(Action::Stop) => self.queue.push(Command::Stop),
-                        Some(Action::SeekBack) => self
-                            .queue
-                            .push(Command::Seek(self.state.position - seek_step)),
-                        Some(Action::SeekForward) => self
-                            .queue
-                            .push(Command::Seek(self.state.position + seek_step)),
-                        Some(Action::SeekFineBack) => self
-                            .queue
-                            .push(Command::Seek(self.state.position - fine_step)),
-                        Some(Action::SeekFineForward) => self
-                            .queue
-                            .push(Command::Seek(self.state.position + fine_step)),
-                        Some(Action::SeekStart) => self.queue.push(Command::Seek(0.0)),
-                        Some(Action::SeekEnd) => {
-                            if self.state.duration > 0.0 {
-                                self.queue.push(Command::Seek(self.state.duration));
-                            }
-                        }
-                        Some(Action::VolumeUp) => self
-                            .queue
-                            .push(Command::Volume(self.state.volume + volume_step)),
-                        Some(Action::VolumeDown) => self
-                            .queue
-                            .push(Command::Volume(self.state.volume - volume_step)),
-                        Some(Action::ToggleMute) => self.queue.push(Command::Mute),
-                        Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
-                        Some(Action::Loop) => {
-                            self.queue.push(Command::Loop(self.state.loop_mode.next()))
-                        }
-                        Some(Action::SpeedUp) => self
-                            .queue
-                            .push(Command::Speed(speed_step(self.state.speed, 1))),
-                        Some(Action::SpeedDown) => self
-                            .queue
-                            .push(Command::Speed(speed_step(self.state.speed, -1))),
-                        Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
-                        Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
-                        Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
-                        Some(Action::ChapterPrev) => {
-                            if self.settings.playback.chapter_skip {
-                                self.queue.push(Command::Chapter(-1));
-                            }
-                        }
-                        Some(Action::ChapterNext) => {
-                            if self.settings.playback.chapter_skip {
-                                self.queue.push(Command::Chapter(1));
-                            }
-                        }
-                        Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
-                        Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
-                        Some(Action::Settings) => self.queue.push(Command::Shortcuts),
-                        Some(Action::CloseWindow) => {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close)
-                        }
-                        Some(Action::Back) => {
-                            if self.media_open {
-                                self.media_open = false;
-                            } else if egui::Popup::is_any_open(&ctx) {
-                                egui::Popup::close_all(&ctx);
-                            } else if self.fullscreen {
-                                self.queue.push(Command::Fullscreen);
-                            } else {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                        }
-                        Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Some(Action::OpenFile) => self.queue.push(Command::OpenFile),
-                        None => {}
+        // Collect first: Context::input holds egui's write lock, and dispatch calls
+        // Context methods (popup checks, viewport commands) that take it again.
+        let keys: Vec<(egui::Key, egui::Modifiers)> = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, modifiers) in keys {
+            if self.shortcuts.open {
+                continue;
+            }
+            let seek_step = self.settings.playback.seek_step_seconds as f64;
+            let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
+            let volume_step = self.settings.playback.volume_step as f64;
+            match self.keymap.action_for(key, &modifiers) {
+                Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
+                Some(Action::Stop) => self.queue.push(Command::Stop),
+                Some(Action::SeekBack) => self
+                    .queue
+                    .push(Command::Seek(self.state.position - seek_step)),
+                Some(Action::SeekForward) => self
+                    .queue
+                    .push(Command::Seek(self.state.position + seek_step)),
+                Some(Action::SeekFineBack) => self
+                    .queue
+                    .push(Command::Seek(self.state.position - fine_step)),
+                Some(Action::SeekFineForward) => self
+                    .queue
+                    .push(Command::Seek(self.state.position + fine_step)),
+                Some(Action::SeekStart) => self.queue.push(Command::Seek(0.0)),
+                Some(Action::SeekEnd) => {
+                    if self.state.duration > 0.0 {
+                        self.queue.push(Command::Seek(self.state.duration));
                     }
                 }
+                Some(Action::VolumeUp) => self
+                    .queue
+                    .push(Command::Volume(self.state.volume + volume_step)),
+                Some(Action::VolumeDown) => self
+                    .queue
+                    .push(Command::Volume(self.state.volume - volume_step)),
+                Some(Action::ToggleMute) => self.queue.push(Command::Mute),
+                Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
+                Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
+                Some(Action::SpeedUp) => self
+                    .queue
+                    .push(Command::Speed(speed_step(self.state.speed, 1))),
+                Some(Action::SpeedDown) => self
+                    .queue
+                    .push(Command::Speed(speed_step(self.state.speed, -1))),
+                Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
+                Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
+                Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
+                Some(Action::ChapterPrev) => {
+                    if self.settings.playback.chapter_skip {
+                        self.queue.push(Command::Chapter(-1));
+                    }
+                }
+                Some(Action::ChapterNext) => {
+                    if self.settings.playback.chapter_skip {
+                        self.queue.push(Command::Chapter(1));
+                    }
+                }
+                Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
+                Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
+                Some(Action::Settings) => self.queue.push(Command::Shortcuts),
+                Some(Action::CloseWindow) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Some(Action::Back) => {
+                    if self.media_open {
+                        self.media_open = false;
+                    } else if egui::Popup::is_any_open(&ctx) {
+                        egui::Popup::close_all(&ctx);
+                    } else if self.fullscreen {
+                        self.queue.push(Command::Fullscreen);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Some(Action::OpenFile) => self.queue.push(Command::OpenFile),
+                None => {}
             }
-        });
+        }
 
         let dropped: Vec<PathBuf> = ui.input(|input| {
             input
