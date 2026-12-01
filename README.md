@@ -73,6 +73,25 @@ flint-spark tick.
   with `0600` permissions.
 - Cerium makes no network requests and collects no telemetry.
 
+## Install
+
+Prebuilt x86_64 archives are attached to the
+[v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0). The binary needs
+glibc 2.43 or newer, the system `libmpv` and OpenGL, and an XDG Desktop Portal backend for the Open
+dialog. On Arch / CachyOS:
+
+```sh
+sudo pacman -S --needed mpv libglvnd xdg-desktop-portal
+tar xzf cerium-0.1.0-x86_64-linux-gnu.tar.gz
+sha256sum -c cerium-0.1.0-x86_64-linux-gnu.tar.gz.sha256
+install -Dm755 cerium-0.1.0/cerium ~/.local/bin/cerium
+cerium /path/to/video.mkv
+```
+
+The archive does not install a desktop entry or icons yet; launch `cerium` from a terminal until
+packaging lands. On distributions with an older glibc, or for a system-wide install, build from
+source below.
+
 ## Build from source
 
 Requirements:
