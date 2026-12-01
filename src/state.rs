@@ -193,6 +193,46 @@ impl Default for SubtitleStyle {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub file: Vec<(String, String)>,
+    pub video: Vec<(String, String)>,
+    pub audio: Vec<(String, String)>,
+    pub subtitles: Vec<(String, String)>,
+    pub playback: Vec<(String, String)>,
+}
+
+impl MediaInfo {
+    /// Plain text for the Copy button; empty sections are left out.
+    pub fn as_text(&self) -> String {
+        let sections = [
+            ("File", &self.file),
+            ("Video", &self.video),
+            ("Audio", &self.audio),
+            ("Subtitles", &self.subtitles),
+            ("Playback", &self.playback),
+        ];
+        let mut out = String::new();
+        for (title, rows) in sections {
+            if rows.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(title);
+            out.push('\n');
+            for (label, value) in rows {
+                out.push_str(label);
+                out.push_str(": ");
+                out.push_str(value);
+                out.push('\n');
+            }
+        }
+        out.trim_end().to_string()
+    }
+}
+
 #[derive(Debug)]
 pub struct PlaybackState {
     pub path: Option<PathBuf>,
@@ -220,6 +260,7 @@ pub struct PlaybackState {
     pub subtitle_style: SubtitleStyle,
     pub hwdec: Option<String>,
     pub hwdec_interop: Option<String>,
+    pub media_info: MediaInfo,
 }
 
 impl Default for PlaybackState {
@@ -250,6 +291,7 @@ impl Default for PlaybackState {
             subtitle_style: SubtitleStyle::default(),
             hwdec: None,
             hwdec_interop: None,
+            media_info: MediaInfo::default(),
         }
     }
 }
@@ -446,6 +488,23 @@ mod tests {
         assert_eq!(speed_step(0.25, -1), 0.25);
         assert_eq!(speed_step(4.0, 1), 4.0);
         assert_eq!(speed_step(1.13, 1), 1.25);
+    }
+
+    #[test]
+    fn media_info_text_names_every_row_and_omits_empty_sections() {
+        let mut info = MediaInfo::default();
+        info.file.push(("Container".into(), "Matroska".into()));
+        info.audio.push(("Codec".into(), "AAC".into()));
+        info.playback.push(("Renderer".into(), "Mesa Intel".into()));
+        let text = info.as_text();
+        assert!(text.contains("File"));
+        assert!(text.contains("Container: Matroska"));
+        assert!(text.contains("Audio"));
+        assert!(text.contains("Codec: AAC"));
+        assert!(text.contains("Playback"));
+        assert!(text.contains("Renderer: Mesa Intel"));
+        assert!(!text.contains("Video"));
+        assert!(!text.contains("Subtitles"));
     }
 
     #[test]

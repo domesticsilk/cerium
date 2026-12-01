@@ -3,15 +3,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pakhsh::player::Player;
-use pakhsh::state::{view_for_state, PlaybackState, SubtitleStyle, View};
+use cerium::player::Player;
+use cerium::state::{view_for_state, MediaInfo, PlaybackState, SubtitleStyle, View};
 
 fn make_silent_wav(seconds: f64) -> PathBuf {
     let rate = 8000u32;
     let samples = (rate as f64 * seconds) as u32;
     let data_len = samples * 2;
     let path = std::env::temp_dir().join(format!(
-        "pakhsh-test-{}-{}.wav",
+        "cerium-test-{}-{}.wav",
         std::process::id(),
         samples
     ));
@@ -67,8 +67,8 @@ fn sync_state_keeps_path_when_mpv_has_none() {
 
 #[test]
 fn dropped_file_becomes_playlist_current() {
-    use pakhsh::input::handle_dropped_files;
-    use pakhsh::playlist::Playlist;
+    use cerium::input::handle_dropped_files;
+    use cerium::playlist::Playlist;
 
     let wav = make_silent_wav(0.1);
     let mut player = Player::new().unwrap();
@@ -167,6 +167,59 @@ fn audio_device_applies_and_unknown_falls_back() {
             .unwrap(),
         "auto"
     );
+}
+
+#[test]
+fn media_info_reports_the_loaded_audio_file() {
+    let wav = make_silent_wav(0.5);
+    let mut player = Player::new().unwrap();
+    let mut state = PlaybackState::default();
+    player.load(&wav, &mut state).expect("wav must load");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.duration <= 0.0 && Instant::now() < deadline {
+        player.drain_events(&mut state);
+        player.sync_state(&mut state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let info = player.media_info(&state);
+    let text = info.as_text();
+    assert!(text.contains("Container:"), "{text}");
+    assert!(text.to_lowercase().contains("wav"), "{text}");
+    assert!(text.contains("PCM"), "{text}");
+    assert!(text.contains("8000"), "{text}");
+    assert!(text.contains("Channels: 1"), "{text}");
+    assert!(text.contains("mpv:"), "{text}");
+    assert!(text.contains("FFmpeg:"), "{text}");
+    assert!(!text.contains("Video"), "{text}");
+    assert!(!text.contains(".toml"), "{text}");
+    assert!(!text.contains("/home/"), "{text}");
+}
+
+#[test]
+fn media_info_text_covers_video_and_skips_empty_sections() {
+    let mut info = MediaInfo::default();
+    info.file.push(("Container".into(), "Matroska".into()));
+    info.video.push(("Codec".into(), "H.264 / AVC".into()));
+    info.video.push(("Resolution".into(), "1920 × 1080".into()));
+    info.video.push(("Frame rate".into(), "23.976 fps".into()));
+    info.audio.push(("Codec".into(), "AAC".into()));
+    info.playback.push(("Renderer".into(), "Mesa Intel".into()));
+    info.playback
+        .push(("Hardware decoding".into(), "vaapi".into()));
+    let text = info.as_text();
+    for needle in [
+        "Container: Matroska",
+        "Codec: H.264 / AVC",
+        "Resolution: 1920 × 1080",
+        "Frame rate: 23.976 fps",
+        "Codec: AAC",
+        "Renderer: Mesa Intel",
+        "Hardware decoding: vaapi",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Subtitles"), "{text}");
+    assert!(!text.contains("unknown"), "{text}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ three ideas the product needs: a spark of playback, precision, and clarity.
 - Pronunciation: **SEER-ee-um**.
 - Always capitalised: “Cerium”. The binary, config directory and package name are lowercase
   `cerium`.
-- The code name `pakhsh` stays in the repository and identifiers until the rename is approved.
+- The package, binary, window title and identifiers are `cerium`.
 - The name is not a claim about the chemical element or a chemical company; it is a product name.
   Clearance is an open legal task (see §10).
 

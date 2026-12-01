@@ -53,10 +53,10 @@ pub fn danger_soft() -> Color32 {
     hex("#2B1714")
 }
 
-const SANS: &str = "pakhsh-sans";
-const SEMIBOLD: &str = "pakhsh-semibold";
-const DISPLAY: &str = "pakhsh-display";
-const MONO: &str = "pakhsh-mono";
+const SANS: &str = "cerium-sans";
+const SEMIBOLD: &str = "cerium-semibold";
+const DISPLAY: &str = "cerium-display";
+const MONO: &str = "cerium-mono";
 
 pub fn sans(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -102,8 +102,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let semibold = sf("SF-Pro-Text-Semibold.otf").map(|data| {
         fonts
             .font_data
-            .insert("pakhsh-semibold-font".into(), Arc::new(data));
-        "pakhsh-semibold-font"
+            .insert("cerium-semibold-font".into(), Arc::new(data));
+        "cerium-semibold-font"
     });
     fonts.families.insert(
         FontFamily::Name(SEMIBOLD.into()),
@@ -116,8 +116,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let display = sf("SF-Pro-Display-Semibold.otf").map(|data| {
         fonts
             .font_data
-            .insert("pakhsh-display-font".into(), Arc::new(data));
-        "pakhsh-display-font"
+            .insert("cerium-display-font".into(), Arc::new(data));
+        "cerium-display-font"
     });
     fonts.families.insert(
         FontFamily::Name(DISPLAY.into()),
@@ -130,8 +130,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mono = sf("SFWindows/SF-Mono-Regular.otf").map(|data| {
         fonts
             .font_data
-            .insert("pakhsh-mono-font".into(), Arc::new(data));
-        "pakhsh-mono-font"
+            .insert("cerium-mono-font".into(), Arc::new(data));
+        "cerium-mono-font"
     });
     fonts.families.insert(
         FontFamily::Name(MONO.into()),

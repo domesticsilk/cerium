@@ -4,9 +4,8 @@
 **Baseline:** Pakhsh `core-player` branch, commit `c8112f9`, working tree clean at the start of the audit.
 **Date:** 2026-11-30.
 
-Cerium is the product name for the next phase of the player currently called Pakhsh. The code
-name, crate, window title and documentation stay `pakhsh` until the rename is approved and the
-implementation phase begins.
+Cerium is the product name for the next phase of the player previously called Pakhsh. The crate,
+binary, window title and documentation are `cerium`.
 
 ## The decision in one page
 

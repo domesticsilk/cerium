@@ -5,8 +5,10 @@ use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
 use crate::state::{
-    AudioDevice, CeriumError, Chapter, LoopMode, Phase, PlaybackState, SubtitleStyle, TrackInfo,
+    AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, PlaybackState, SubtitleStyle,
+    TrackInfo,
 };
+use crate::time::clock;
 
 pub type PlayerError = libmpv2::Error;
 
@@ -328,6 +330,7 @@ impl Player {
                         .unwrap_or_default();
                     log::debug!("file loaded (hwdec {hwdec:?})");
                     self.refresh_playing(state);
+                    state.media_info = self.media_info(state);
                 }
                 Ok(libmpv2::events::Event::EndFile(reason)) => {
                     self.load_started = None;
@@ -347,6 +350,115 @@ impl Player {
                 Ok(_) => {}
             }
         }
+    }
+
+    /// What mpv actually decoded; the app adds the renderer before showing it.
+    pub fn media_info(&self, state: &PlaybackState) -> MediaInfo {
+        let mut info = MediaInfo::default();
+        let text = |name: &str| self.mpv.get_property::<String>(name).ok();
+        let number = |name: &str| self.mpv.get_property::<i64>(name).ok();
+
+        if let Some(name) = text("filename").filter(|value| !value.is_empty()) {
+            info.file.push(("Name".into(), name));
+        }
+        if let Some(format) = text("file-format").filter(|value| !value.is_empty()) {
+            info.file.push(("Container".into(), format));
+        }
+        if let Some(size) = text("file-size").filter(|value| !value.is_empty()) {
+            info.file.push(("Size".into(), file_size(&size)));
+        }
+        if state.duration > 0.0 {
+            info.file.push(("Duration".into(), clock(state.duration)));
+        }
+
+        if state.has_video {
+            if let Some(codec) = text("video-codec").filter(|value| !value.is_empty()) {
+                info.video.push(("Codec".into(), codec));
+            }
+            let width = number("video-params/w").or_else(|| number("width"));
+            let height = number("video-params/h").or_else(|| number("height"));
+            if let (Some(width), Some(height)) = (width, height) {
+                if width > 0 && height > 0 {
+                    info.video
+                        .push(("Resolution".into(), format!("{width} × {height}")));
+                }
+            }
+            if let Some(fps) = self
+                .mpv
+                .get_property::<f64>("container-fps")
+                .ok()
+                .filter(|fps| *fps > 0.0)
+                .or_else(|| {
+                    self.mpv
+                        .get_property::<f64>("estimated-vf-fps")
+                        .ok()
+                        .filter(|fps| *fps > 0.0)
+                })
+            {
+                info.video.push(("Frame rate".into(), frame_rate(fps)));
+            }
+            if let Some(format) = text("video-params/pixelformat").filter(|value| !value.is_empty())
+            {
+                info.video.push(("Pixel format".into(), format));
+            }
+            if let Some(bitrate) = number("video-bitrate").filter(|value| *value > 0) {
+                info.video
+                    .push(("Bitrate".into(), format!("{} kbps", bitrate / 1000)));
+            }
+        }
+
+        if let Some(track) = state
+            .audio_tracks
+            .iter()
+            .find(|track| Some(track.id) == state.audio_id)
+            .or_else(|| state.audio_tracks.first())
+        {
+            info.audio.push(("Track".into(), track.label()));
+        }
+        if let Some(codec) = text("audio-codec").filter(|value| !value.is_empty()) {
+            info.audio.push(("Codec".into(), codec));
+        }
+        if let Some(rate) = number("audio-params/samplerate").filter(|value| *value > 0) {
+            info.audio
+                .push(("Sample rate".into(), format!("{rate} Hz")));
+        }
+        if let Some(channels) = state
+            .audio_tracks
+            .iter()
+            .find(|track| Some(track.id) == state.audio_id)
+            .or_else(|| state.audio_tracks.first())
+            .map(|track| track.channels)
+            .filter(|channels| *channels > 0)
+        {
+            info.audio.push(("Channels".into(), channels.to_string()));
+        }
+        if let Some(bitrate) = number("audio-bitrate").filter(|value| *value > 0) {
+            info.audio
+                .push(("Bitrate".into(), format!("{} kbps", bitrate / 1000)));
+        }
+
+        for (index, track) in state.subtitle_tracks.iter().enumerate() {
+            info.subtitles
+                .push((format!("Track {}", index + 1), track.label()));
+        }
+
+        let hwdec = state.hwdec.as_deref().unwrap_or("no");
+        let decoding = if hwdec.is_empty() || hwdec == "no" {
+            "software".to_string()
+        } else if let Some(interop) = state.hwdec_interop.as_deref() {
+            format!("{hwdec} ({interop})")
+        } else {
+            hwdec.to_string()
+        };
+        info.playback.push(("Hardware decoding".into(), decoding));
+        let version = self.version();
+        if !version.is_empty() {
+            info.playback.push(("mpv".into(), version));
+        }
+        if let Some(ffmpeg) = text("ffmpeg-version").filter(|value| !value.is_empty()) {
+            info.playback.push(("FFmpeg".into(), ffmpeg));
+        }
+        info
     }
 
     fn apply_property(&mut self, name: &str, change: Value, state: &mut PlaybackState) {
@@ -651,6 +763,30 @@ fn end_file_error(phase: Phase) -> CeriumError {
     } else {
         CeriumError::decode()
     }
+}
+
+fn file_size(value: &str) -> String {
+    let Ok(bytes) = value.parse::<f64>() else {
+        return value.to_string();
+    };
+    if bytes >= 1024.0 * 1024.0 {
+        format!("{:.1} MiB", bytes / (1024.0 * 1024.0))
+    } else if bytes >= 1024.0 {
+        format!("{:.1} KiB", bytes / 1024.0)
+    } else {
+        format!("{bytes:.0} B")
+    }
+}
+
+fn frame_rate(fps: f64) -> String {
+    let mut value = format!("{fps:.3}");
+    while value.ends_with('0') {
+        value.pop();
+    }
+    if value.ends_with('.') {
+        value.pop();
+    }
+    format!("{value} fps")
 }
 
 #[cfg(test)]

@@ -730,6 +730,11 @@ fn playlist_popup(
                         }
                     }
                 });
+            ui.separator();
+            if menu_row(ui, "Shortcuts…", false) {
+                (callbacks.on_shortcuts)();
+                ui.close();
+            }
         });
 }
 

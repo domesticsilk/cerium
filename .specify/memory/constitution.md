@@ -1,4 +1,4 @@
-# Constitution  -  Pakhsh
+# Constitution  -  Cerium
 
 Principles that implementation decisions must follow. Anything that contradicts them needs a fresh discussion.
 

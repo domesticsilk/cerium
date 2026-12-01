@@ -2,9 +2,8 @@
 
 A Linux media player with a libmpv engine and a Rust/egui interface. Local files only in 1.0.
 
-The package and binary are still named `pakhsh` during the M0 foundation milestone; the rename is
-part of the release work. Product documentation lives in [`docs/cerium/`](docs/cerium/README.md)
-and is the authority for scope, architecture and design.
+The package and binary are named `cerium`. Product documentation lives in
+[`docs/cerium/`](docs/cerium/README.md) and is the authority for scope, architecture and design.
 
 ## Status
 
@@ -40,10 +39,10 @@ sudo apt install libmpv-dev libgl1-mesa-dev
 
 ```sh
 cargo build --release
-./target/release/pakhsh /path/to/video.mkv
+./target/release/cerium /path/to/video.mkv
 ```
 
-`RUST_LOG=pakhsh=debug` enables debug logging. Without an argument the player opens empty and
+`RUST_LOG=cerium=debug` enables debug logging. Without an argument the player opens empty and
 accepts dropped files.
 
 ## Test

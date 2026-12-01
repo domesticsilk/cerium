@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 
-use pakhsh::input::{
-    action_for_key, handle_dropped_files, handle_open_files, Action, Args, Outcome, USAGE,
+use cerium::input::{
+    handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
 };
-use pakhsh::player::Player;
-use pakhsh::playlist::Playlist;
-use pakhsh::render::{display_kind_from_raw, DisplayKind, RenderSession};
-use pakhsh::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
-use pakhsh::settings::{store, Settings};
-use pakhsh::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
-use pakhsh::ui::{root_ui, theme, UiCallbacks};
+use cerium::player::Player;
+use cerium::playlist::Playlist;
+use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
+use cerium::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
+use cerium::settings::{store, Settings};
+use cerium::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
+use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
+use cerium::ui::{media_info_panel, root_ui, theme, UiCallbacks};
 
 enum Command {
     TogglePlay,
@@ -33,6 +34,8 @@ enum Command {
     Track(String, i64),
     AudioDevice(String),
     ToggleSubtitles,
+    MediaInfo,
+    Shortcuts,
     SubtitleStyle(SubtitleStyle),
     Maximize,
     Minimize,
@@ -56,7 +59,7 @@ impl CommandQueue {
     }
 }
 
-struct PakhshApp {
+struct CeriumApp {
     session: Option<Arc<RenderSession>>,
     state: PlaybackState,
     playlist: Playlist,
@@ -86,9 +89,12 @@ struct PakhshApp {
     last_stats_frames: u64,
     logged_playback: bool,
     allow_resume: bool,
+    media_open: bool,
+    keymap: Keymap,
+    shortcuts: ShortcutEditor,
 }
 
-impl PakhshApp {
+impl CeriumApp {
     fn new(cc: &eframe::CreationContext<'_>, started: Instant, args: Args) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
@@ -99,14 +105,17 @@ impl PakhshApp {
 
         let mut state = PlaybackState::default();
         let loaded = store::load_settings(&store::settings_path());
-        for warning in &loaded.warnings {
-            log::warn!("settings: {warning}");
-        }
         if loaded.failed {
             state.notice = Some("Settings could not be loaded. Defaults are in use.".to_string());
         }
-        let settings_warnings = loaded.warnings;
-        let settings = loaded.settings;
+        let mut settings_warnings = loaded.warnings;
+        let mut settings = loaded.settings;
+        let (keymap, shortcut_warnings) = Keymap::from_settings(&settings.shortcuts.bindings);
+        settings_warnings.extend(shortcut_warnings);
+        for warning in &settings_warnings {
+            log::warn!("settings: {warning}");
+        }
+        settings.shortcuts.bindings = keymap.to_settings();
         state.volume_max = settings.audio.volume_limit.max();
         state.subtitle_style = settings.subtitles.style();
         let session_store = Session::load(&store::session_path());
@@ -326,6 +335,10 @@ impl PakhshApp {
                 let q = queue.clone();
                 move || q.push(Command::ClearHistory)
             }),
+            on_shortcuts: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Shortcuts)
+            }),
         };
         let geometry = session_store.window.clone();
 
@@ -338,7 +351,7 @@ impl PakhshApp {
             fullscreen: args.fullscreen,
             sent_fullscreen: false,
             advanced: false,
-            window_title: "pakhsh".to_string(),
+            window_title: "cerium".to_string(),
             gl_info,
             display,
             settings,
@@ -359,6 +372,9 @@ impl PakhshApp {
             last_stats_frames: 0,
             logged_playback: false,
             allow_resume,
+            media_open: false,
+            keymap,
+            shortcuts: ShortcutEditor::default(),
         };
         if !app.playlist.is_empty() {
             app.sync_playlist();
@@ -570,9 +586,61 @@ impl PakhshApp {
         });
     }
 
+    fn apply_shortcut_edit(&mut self, edit: ShortcutEdit) {
+        match edit {
+            ShortcutEdit::Set(action, chords) => {
+                if let Some((chord, other)) = chords.iter().find_map(|chord| {
+                    self.keymap
+                        .conflict(*chord, action)
+                        .map(|other| (*chord, other))
+                }) {
+                    self.shortcuts
+                        .reject(format!("{chord} is already used by {}.", other.label()));
+                    return;
+                }
+                self.keymap = self.keymap.with_binding(action, chords);
+            }
+            ShortcutEdit::Clear(action) => {
+                self.keymap = self.keymap.with_binding(action, Vec::new());
+            }
+            ShortcutEdit::Reset(action) => {
+                self.keymap = self.keymap.with_defaults(action);
+            }
+            ShortcutEdit::ResetAll => {
+                self.keymap = Keymap::defaults();
+            }
+        }
+        self.shortcuts.accept();
+        self.settings.shortcuts.bindings = self.keymap.to_settings();
+        self.settings_debounce.mark(Instant::now());
+    }
+
+    fn refresh_media_info(&mut self) {
+        let renderer = self.gl_info.clone();
+        if let Some(session) = &self.session {
+            let state = &mut self.state;
+            session.with_player(|player| {
+                let mut info = player.media_info(state);
+                info.playback.push(("Renderer".to_string(), renderer));
+                state.media_info = info;
+            });
+        }
+    }
+
     fn apply_commands(&mut self, ctx: &egui::Context) {
         for command in self.queue.drain() {
             match &command {
+                Command::MediaInfo => {
+                    self.media_open = !self.media_open;
+                    if self.media_open {
+                        self.refresh_media_info();
+                    }
+                    continue;
+                }
+                Command::Shortcuts => {
+                    self.shortcuts.toggle();
+                    continue;
+                }
                 Command::CopyDetails => {
                     let text = self.diagnostics(ctx);
                     log::debug!("diagnostics copied ({} bytes)", text.len());
@@ -787,7 +855,7 @@ impl PakhshApp {
     }
 }
 
-impl eframe::App for PakhshApp {
+impl eframe::App for CeriumApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Opaque so the compositor never blurs the desktop through the window.
         [0.0, 0.0, 0.0, 1.0]
@@ -860,10 +928,13 @@ impl eframe::App for PakhshApp {
                     ..
                 } = event
                 {
+                    if self.shortcuts.open {
+                        continue;
+                    }
                     let seek_step = self.settings.playback.seek_step_seconds as f64;
                     let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
                     let volume_step = self.settings.playback.volume_step as f64;
-                    match action_for_key(*key, modifiers) {
+                    match self.keymap.action_for(*key, modifiers) {
                         Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
                         Some(Action::Stop) => self.queue.push(Command::Stop),
                         Some(Action::SeekBack) => self
@@ -915,8 +986,15 @@ impl eframe::App for PakhshApp {
                             }
                         }
                         Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
+                        Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
+                        Some(Action::Settings) => self.queue.push(Command::Shortcuts),
+                        Some(Action::CloseWindow) => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                        }
                         Some(Action::Back) => {
-                            if egui::Popup::is_any_open(&ctx) {
+                            if self.media_open {
+                                self.media_open = false;
+                            } else if egui::Popup::is_any_open(&ctx) {
                                 egui::Popup::close_all(&ctx);
                             } else if self.fullscreen {
                                 self.queue.push(Command::Fullscreen);
@@ -982,8 +1060,8 @@ impl eframe::App for PakhshApp {
             .as_ref()
             .and_then(|path| path.file_stem())
             .and_then(|name| name.to_str())
-            .map(|name| format!("{name} — pakhsh"))
-            .unwrap_or_else(|| "pakhsh".to_string());
+            .map(|name| format!("{name} — cerium"))
+            .unwrap_or_else(|| "cerium".to_string());
         if window_title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
             self.window_title = window_title;
@@ -998,6 +1076,14 @@ impl eframe::App for PakhshApp {
             self.fullscreen,
             &self.session_store.recent,
         );
+        if self.media_open {
+            media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);
+        }
+        if self.shortcuts.open {
+            if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {
+                self.apply_shortcut_edit(edit);
+            }
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&egui_glow::glow::Context>) {
@@ -1028,7 +1114,7 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
         Ok(Outcome::Version) => {
-            println!("pakhsh {}", env!("CARGO_PKG_VERSION"));
+            println!("cerium {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Err(error) => {
@@ -1039,7 +1125,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_title("pakhsh")
+            .with_title("cerium")
             .with_decorations(false)
             .with_has_shadow(true)
             .with_resizable(true)
@@ -1048,9 +1134,9 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "pakhsh",
+        "cerium",
         options,
-        Box::new(move |cc| Ok(Box::new(PakhshApp::new(cc, started, args)) as Box<dyn eframe::App>)),
+        Box::new(move |cc| Ok(Box::new(CeriumApp::new(cc, started, args)) as Box<dyn eframe::App>)),
     )
 }
 

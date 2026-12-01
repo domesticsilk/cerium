@@ -1,17 +1,19 @@
 pub mod controls;
+pub mod shortcuts;
 pub mod theme;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
 use crate::state::{
-    view_for_state, AudioDevice, ErrorKind, LoopMode, Phase, PlaybackState, SubtitleStyle, View,
+    view_for_state, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
+    SubtitleStyle, View,
 };
 use crate::time::clock;
 
@@ -40,6 +42,7 @@ pub struct UiCallbacks {
     pub on_open_file: Box<dyn FnMut()>,
     pub on_recent: Box<dyn FnMut(usize)>,
     pub on_clear_history: Box<dyn FnMut()>,
+    pub on_shortcuts: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -265,12 +268,12 @@ fn window_buttons(
 
 #[allow(deprecated)]
 fn last_input_id() -> Id {
-    Id::new("pakhsh_last_input")
+    Id::new("cerium_last_input")
 }
 
 #[allow(deprecated)]
 fn opacity_id() -> Id {
-    Id::new("pakhsh_opacity")
+    Id::new("cerium_opacity")
 }
 
 fn lerp_opacity(current: f32, target: f32, dt: f32) -> f32 {
@@ -480,7 +483,7 @@ fn title(state: &PlaybackState) -> String {
         .or(state.path.as_ref())
         .and_then(|p| p.file_stem())
         .and_then(|n| n.to_str())
-        .unwrap_or("pakhsh")
+        .unwrap_or("cerium")
         .to_string()
 }
 
@@ -945,6 +948,77 @@ fn alert(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
         Stroke::new(1.8, color),
     );
     painter.circle_filled(center + Vec2::new(0.0, 7.0), 1.2, color);
+}
+
+/// Read-only media information modal; Copy writes the same text the panel shows.
+pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) {
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(Id::unique("cerium-media-info"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Media information")
+                        .font(theme::semibold(15.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(460.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (title, rows) in [
+                        ("File", &info.file),
+                        ("Video", &info.video),
+                        ("Audio", &info.audio),
+                        ("Subtitles", &info.subtitles),
+                        ("Playback", &info.playback),
+                    ] {
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(title).size(10.5).color(theme::tertiary()));
+                        ui.add_space(2.0);
+                        for (label, value) in rows {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(format!("{label}:"))
+                                        .font(theme::sans(12.0))
+                                        .color(theme::secondary()),
+                                );
+                                ui.label(
+                                    RichText::new(value)
+                                        .font(theme::sans(12.0))
+                                        .color(theme::foreground()),
+                                );
+                            });
+                        }
+                    }
+                });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            if ui.button("Copy").clicked() {
+                ctx.copy_text(info.as_text());
+            }
+        });
+    if modal.should_close() {
+        *open = false;
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use pakhsh::player::Player;
+use cerium::player::Player;
 
 #[test]
 fn mpv_reports_version() {

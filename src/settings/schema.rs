@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::state::SubtitleStyle;
 
@@ -16,6 +17,7 @@ pub struct Settings {
     pub window: WindowSettings,
     pub playlist: PlaylistSettings,
     pub history: HistorySettings,
+    pub shortcuts: ShortcutSettings,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             window: WindowSettings::default(),
             playlist: PlaylistSettings::default(),
             history: HistorySettings::default(),
+            shortcuts: ShortcutSettings::default(),
         }
     }
 }
@@ -63,6 +66,14 @@ impl Default for PlaybackSettings {
             volume_step: 5,
         }
     }
+}
+
+/// `[shortcuts]` maps a registry action name to its chords.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutSettings {
+    #[serde(flatten)]
+    pub bindings: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -410,6 +421,8 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
+            // Action names inside `[shortcuts]` are validated by the keymap.
+            "shortcuts" => continue,
             _ => {
                 unknown.push(key.clone());
                 continue;
@@ -613,6 +626,25 @@ mod tests {
         settings.clamp();
         assert_eq!(settings.audio.volume, 100.0);
         assert_eq!(settings.subtitles.scale, 1.0);
+    }
+
+    #[test]
+    fn shortcuts_round_trip_under_their_action_names() {
+        let settings: Settings =
+            toml::from_str("[shortcuts]\nplay_pause = [\"K\"]\nquit = [\"Q\", \"Ctrl+Q\"]\n")
+                .unwrap();
+        assert_eq!(settings.shortcuts.bindings["play_pause"], vec!["K"]);
+        let text = toml::to_string(&settings).unwrap();
+        assert!(text.contains("[shortcuts]"), "{text}");
+        assert!(text.contains("play_pause = [\"K\"]"), "{text}");
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.shortcuts, settings.shortcuts);
+    }
+
+    #[test]
+    fn shortcut_action_names_are_not_unknown_schema_keys() {
+        let value: toml::Value = toml::from_str("[shortcuts]\nplay_pause = [\"K\"]\n").unwrap();
+        assert!(unknown_keys(&value).is_empty());
     }
 
     #[test]

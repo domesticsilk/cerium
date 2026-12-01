@@ -6,7 +6,7 @@
 ## 1. Repository shape
 
 ```
-pakhsh/                       (rename to cerium when approved)
+cerium/
   Cargo.toml
   LICENSE
   NOTICE

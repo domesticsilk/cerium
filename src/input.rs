@@ -1,6 +1,8 @@
 use crate::player::Player;
 use crate::playlist::Playlist;
 use crate::state::PlaybackState;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
@@ -108,53 +110,371 @@ pub enum Action {
     ChapterPrev,
     ChapterNext,
     SubtitlesToggle,
+    MediaInfo,
+    Settings,
+    CloseWindow,
     Back,
     Quit,
     OpenFile,
 }
 
-pub fn action_for_key(key: egui::Key, modifiers: &egui::Modifiers) -> Option<Action> {
-    if modifiers.ctrl && !modifiers.alt && !modifiers.shift && key == egui::Key::O {
-        return Some(Action::OpenFile);
+impl Action {
+    pub const ALL: &'static [Action] = &[
+        Self::TogglePlay,
+        Self::Stop,
+        Self::SeekBack,
+        Self::SeekForward,
+        Self::SeekFineBack,
+        Self::SeekFineForward,
+        Self::SeekStart,
+        Self::SeekEnd,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::ToggleMute,
+        Self::ToggleFullscreen,
+        Self::Loop,
+        Self::SpeedUp,
+        Self::SpeedDown,
+        Self::SpeedReset,
+        Self::FrameStep,
+        Self::FrameBack,
+        Self::ChapterPrev,
+        Self::ChapterNext,
+        Self::SubtitlesToggle,
+        Self::MediaInfo,
+        Self::Settings,
+        Self::CloseWindow,
+        Self::Back,
+        Self::Quit,
+        Self::OpenFile,
+    ];
+
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::TogglePlay => "play_pause",
+            Self::Stop => "stop",
+            Self::SeekBack => "seek_back",
+            Self::SeekForward => "seek_forward",
+            Self::SeekFineBack => "seek_fine_back",
+            Self::SeekFineForward => "seek_fine_forward",
+            Self::SeekStart => "seek_start",
+            Self::SeekEnd => "seek_end",
+            Self::VolumeUp => "volume_up",
+            Self::VolumeDown => "volume_down",
+            Self::ToggleMute => "mute",
+            Self::ToggleFullscreen => "fullscreen",
+            Self::Loop => "loop",
+            Self::SpeedUp => "speed_up",
+            Self::SpeedDown => "speed_down",
+            Self::SpeedReset => "speed_reset",
+            Self::FrameStep => "frame_step",
+            Self::FrameBack => "frame_back",
+            Self::ChapterPrev => "chapter_prev",
+            Self::ChapterNext => "chapter_next",
+            Self::SubtitlesToggle => "subtitles_toggle",
+            Self::MediaInfo => "media_info",
+            Self::Settings => "settings",
+            Self::CloseWindow => "close_window",
+            Self::Back => "exit_fullscreen",
+            Self::Quit => "quit",
+            Self::OpenFile => "open",
+        }
     }
-    if modifiers.ctrl && !modifiers.alt && !modifiers.shift {
-        return match key {
-            egui::Key::ArrowLeft => Some(Action::ChapterPrev),
-            egui::Key::ArrowRight => Some(Action::ChapterNext),
-            _ => None,
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TogglePlay => "Play / pause",
+            Self::Stop => "Stop",
+            Self::SeekBack => "Seek back",
+            Self::SeekForward => "Seek forward",
+            Self::SeekFineBack => "Seek back finely",
+            Self::SeekFineForward => "Seek forward finely",
+            Self::SeekStart => "Go to start",
+            Self::SeekEnd => "Go to end",
+            Self::VolumeUp => "Volume up",
+            Self::VolumeDown => "Volume down",
+            Self::ToggleMute => "Mute",
+            Self::ToggleFullscreen => "Fullscreen",
+            Self::Loop => "Loop",
+            Self::SpeedUp => "Faster",
+            Self::SpeedDown => "Slower",
+            Self::SpeedReset => "Normal speed",
+            Self::FrameStep => "Next frame",
+            Self::FrameBack => "Previous frame",
+            Self::ChapterPrev => "Previous chapter",
+            Self::ChapterNext => "Next chapter",
+            Self::SubtitlesToggle => "Subtitles",
+            Self::MediaInfo => "Media information",
+            Self::Settings => "Settings",
+            Self::CloseWindow => "Close window",
+            Self::Back => "Back / exit fullscreen",
+            Self::Quit => "Quit",
+            Self::OpenFile => "Open file",
+        }
+    }
+
+    pub fn defaults(self) -> &'static [&'static str] {
+        match self {
+            Self::TogglePlay => &["Space"],
+            Self::Stop => &["S"],
+            Self::SeekBack => &["Left"],
+            Self::SeekForward => &["Right"],
+            Self::SeekFineBack => &["Shift+Left"],
+            Self::SeekFineForward => &["Shift+Right"],
+            Self::SeekStart => &["Home"],
+            Self::SeekEnd => &["End"],
+            Self::VolumeUp => &["Up"],
+            Self::VolumeDown => &["Down"],
+            Self::ToggleMute => &["M"],
+            Self::ToggleFullscreen => &["F"],
+            Self::Loop => &["L"],
+            Self::SpeedUp => &["CloseBracket"],
+            Self::SpeedDown => &["OpenBracket"],
+            Self::SpeedReset => &["Backspace"],
+            Self::FrameStep => &["Period"],
+            Self::FrameBack => &["Comma"],
+            Self::ChapterPrev => &["Ctrl+Left"],
+            Self::ChapterNext => &["Ctrl+Right"],
+            Self::SubtitlesToggle => &["V"],
+            Self::MediaInfo => &["I"],
+            Self::Settings => &["Ctrl+Comma"],
+            Self::CloseWindow => &["Ctrl+W"],
+            Self::Back => &["Escape"],
+            Self::Quit => &["Q", "Ctrl+Q"],
+            Self::OpenFile => &["Ctrl+O"],
+        }
+    }
+
+    pub fn from_config_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|action| action.config_name() == name)
+    }
+
+    /// `Esc` dismisses the current layer and cannot be captured.
+    pub fn reserved(self) -> bool {
+        self == Self::Back
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+    pub key: egui::Key,
+}
+
+impl Chord {
+    pub fn new(key: egui::Key, modifiers: &egui::Modifiers) -> Self {
+        Self {
+            ctrl: modifiers.ctrl || modifiers.command,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            meta: modifiers.mac_cmd,
+            key,
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+        let (key_name, modifier_parts) = parts
+            .split_last()
+            .filter(|(key, _)| !key.is_empty())
+            .ok_or_else(|| format!("{text:?} has no key"))?;
+        let mut chord = Self {
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+            key: egui::Key::from_name(key_name)
+                .ok_or_else(|| format!("unknown key {key_name:?}"))?,
         };
+        for part in modifier_parts {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => chord.ctrl = true,
+                "shift" => chord.shift = true,
+                "alt" => chord.alt = true,
+                "meta" | "super" => chord.meta = true,
+                "" => return Err(format!("{text:?} has an empty modifier")),
+                other => return Err(format!("unknown modifier {other:?}")),
+            }
+        }
+        Ok(chord)
     }
-    if modifiers.ctrl || modifiers.alt || modifiers.command {
-        return None;
+}
+
+impl fmt::Display for Chord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (set, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.shift, "Shift"),
+            (self.alt, "Alt"),
+            (self.meta, "Meta"),
+        ] {
+            if set {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(self.key.name())
     }
-    if modifiers.shift {
-        return match key {
-            egui::Key::ArrowLeft => Some(Action::SeekFineBack),
-            egui::Key::ArrowRight => Some(Action::SeekFineForward),
-            _ => None,
-        };
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Keymap {
+    bindings: Vec<(Action, Vec<Chord>)>,
+}
+
+impl Keymap {
+    pub fn defaults() -> Self {
+        Self {
+            bindings: Action::ALL
+                .iter()
+                .map(|action| {
+                    let chords = action
+                        .defaults()
+                        .iter()
+                        .filter_map(|text| Chord::parse(text).ok())
+                        .collect();
+                    (*action, chords)
+                })
+                .collect(),
+        }
     }
-    match key {
-        egui::Key::Space => Some(Action::TogglePlay),
-        egui::Key::S => Some(Action::Stop),
-        egui::Key::ArrowLeft => Some(Action::SeekBack),
-        egui::Key::ArrowRight => Some(Action::SeekForward),
-        egui::Key::Home => Some(Action::SeekStart),
-        egui::Key::End => Some(Action::SeekEnd),
-        egui::Key::ArrowUp => Some(Action::VolumeUp),
-        egui::Key::ArrowDown => Some(Action::VolumeDown),
-        egui::Key::M => Some(Action::ToggleMute),
-        egui::Key::V => Some(Action::SubtitlesToggle),
-        egui::Key::F => Some(Action::ToggleFullscreen),
-        egui::Key::L => Some(Action::Loop),
-        egui::Key::CloseBracket => Some(Action::SpeedUp),
-        egui::Key::OpenBracket => Some(Action::SpeedDown),
-        egui::Key::Backspace => Some(Action::SpeedReset),
-        egui::Key::Period => Some(Action::FrameStep),
-        egui::Key::Comma => Some(Action::FrameBack),
-        egui::Key::Escape => Some(Action::Back),
-        egui::Key::Q => Some(Action::Quit),
-        _ => None,
+
+    /// Overrides from `[shortcuts]`; unknown actions, bad chords, duplicates and
+    /// reserved keys are reported and left at their defaults.
+    pub fn from_settings(raw: &BTreeMap<String, Vec<String>>) -> (Self, Vec<String>) {
+        let mut keymap = Self::defaults();
+        let mut warnings = Vec::new();
+        for (name, texts) in raw {
+            let Some(action) = Action::from_config_name(name) else {
+                warnings.push(format!("shortcuts: unknown action {name:?}"));
+                continue;
+            };
+            if action.reserved() {
+                if texts.as_slice() != action.defaults() {
+                    warnings.push(format!(
+                        "shortcuts: {} is reserved and cannot be rebound",
+                        action.label()
+                    ));
+                }
+                continue;
+            }
+            let mut chords = Vec::new();
+            let mut failed = false;
+            for text in texts {
+                match Chord::parse(text) {
+                    Ok(chord) => {
+                        if chords.contains(&chord) {
+                            warnings.push(format!(
+                                "shortcuts: {} repeats {}",
+                                action.label(),
+                                chord
+                            ));
+                            failed = true;
+                            break;
+                        }
+                        chords.push(chord);
+                    }
+                    Err(error) => {
+                        warnings.push(format!("shortcuts: {}: {error}", action.label()));
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                continue;
+            }
+            let conflict = keymap.bindings.iter().find_map(|(other, bound)| {
+                if *other == action {
+                    return None;
+                }
+                chords
+                    .iter()
+                    .find(|chord| bound.contains(chord))
+                    .map(|chord| (*other, *chord))
+            });
+            if let Some((conflict, chord)) = conflict {
+                warnings.push(format!(
+                    "shortcuts: {} would use {chord}, already used by {}",
+                    action.label(),
+                    conflict.label()
+                ));
+                continue;
+            }
+            if let Some(slot) = keymap
+                .bindings
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == action)
+            {
+                slot.1 = chords;
+            }
+        }
+        (keymap, warnings)
+    }
+
+    pub fn action_for(&self, key: egui::Key, modifiers: &egui::Modifiers) -> Option<Action> {
+        let chord = Chord::new(key, modifiers);
+        self.bindings
+            .iter()
+            .find(|(_, chords)| chords.contains(&chord))
+            .map(|(action, _)| *action)
+    }
+
+    pub fn bindings(&self) -> &[(Action, Vec<Chord>)] {
+        &self.bindings
+    }
+
+    pub fn chords_for(&self, action: Action) -> &[Chord] {
+        self.bindings
+            .iter()
+            .find(|(candidate, _)| *candidate == action)
+            .map(|(_, chords)| chords.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn conflict(&self, chord: Chord, action: Action) -> Option<Action> {
+        self.bindings
+            .iter()
+            .find(|(other, chords)| *other != action && chords.contains(&chord))
+            .map(|(other, _)| *other)
+    }
+
+    pub fn with_binding(&self, action: Action, chords: Vec<Chord>) -> Self {
+        let mut next = self.clone();
+        if let Some(slot) = next
+            .bindings
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == action)
+        {
+            slot.1 = chords;
+        }
+        next
+    }
+
+    pub fn with_defaults(&self, action: Action) -> Self {
+        let chords = action
+            .defaults()
+            .iter()
+            .filter_map(|text| Chord::parse(text).ok())
+            .collect();
+        self.with_binding(action, chords)
+    }
+
+    pub fn to_settings(&self) -> BTreeMap<String, Vec<String>> {
+        self.bindings
+            .iter()
+            .map(|(action, chords)| {
+                (
+                    action.config_name().to_string(),
+                    chords.iter().map(Chord::to_string).collect(),
+                )
+            })
+            .collect()
     }
 }
 
@@ -163,20 +483,125 @@ mod tests {
     use super::*;
 
     #[test]
-    fn action_for_key_maps_main_shortcuts() {
+    fn chords_round_trip_and_reject_bad_input() {
+        for text in [
+            "Space",
+            "Left",
+            "Shift+Left",
+            "Ctrl+Left",
+            "Ctrl+Shift+Alt+Meta+K",
+            "Ctrl+Comma",
+            "CloseBracket",
+        ] {
+            let chord = Chord::parse(text).unwrap();
+            assert_eq!(chord.to_string(), text);
+        }
+        assert!(Chord::parse("Ctrl+Nope").is_err());
+        assert!(Chord::parse("").is_err());
+        assert!(Chord::parse("Ctrl+").is_err());
+        assert!(Chord::parse("Ctrl++K").is_err());
+    }
+
+    #[test]
+    fn every_action_has_a_unique_name_and_valid_defaults() {
+        let mut names = std::collections::BTreeSet::new();
+        for action in Action::ALL {
+            assert!(names.insert(action.config_name()), "{action:?}");
+            assert!(!action.label().is_empty());
+            assert!(!action.defaults().is_empty());
+            for text in action.defaults() {
+                Chord::parse(text).unwrap_or_else(|error| panic!("{action:?}: {error}"));
+            }
+            assert_eq!(
+                Action::from_config_name(action.config_name()),
+                Some(*action)
+            );
+        }
+    }
+
+    #[test]
+    fn default_keymap_maps_the_main_shortcuts() {
+        let keymap = Keymap::defaults();
         assert_eq!(
-            action_for_key(egui::Key::Space, &egui::Modifiers::NONE),
+            keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
             Some(Action::TogglePlay)
         );
         assert_eq!(
-            action_for_key(egui::Key::F, &egui::Modifiers::NONE),
-            Some(Action::ToggleFullscreen)
+            keymap.action_for(egui::Key::ArrowLeft, &egui::Modifiers::CTRL),
+            Some(Action::ChapterPrev)
         );
         assert_eq!(
-            action_for_key(egui::Key::V, &egui::Modifiers::NONE),
-            Some(Action::SubtitlesToggle)
+            keymap.action_for(egui::Key::O, &egui::Modifiers::CTRL),
+            Some(Action::OpenFile)
         );
-        assert_eq!(action_for_key(egui::Key::Q, &egui::Modifiers::CTRL), None);
+        assert_eq!(
+            keymap.action_for(egui::Key::Q, &egui::Modifiers::CTRL),
+            Some(Action::Quit)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::Escape, &egui::Modifiers::NONE),
+            Some(Action::Back)
+        );
+    }
+
+    #[test]
+    fn custom_bindings_replace_defaults_and_duplicates_are_reported() {
+        let mut raw = BTreeMap::new();
+        raw.insert("play_pause".to_string(), vec!["K".to_string()]);
+        let (keymap, warnings) = Keymap::from_settings(&raw);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            keymap.action_for(egui::Key::K, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
+            None
+        );
+
+        raw.insert("stop".to_string(), vec!["K".to_string()]);
+        let (keymap, warnings) = Keymap::from_settings(&raw);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("Stop"), "{warnings:?}");
+        assert_eq!(
+            keymap.action_for(egui::Key::K, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::S, &egui::Modifiers::NONE),
+            Some(Action::Stop)
+        );
+    }
+
+    #[test]
+    fn escape_is_reserved_and_empty_bindings_are_allowed() {
+        let mut raw = BTreeMap::new();
+        raw.insert("play_pause".to_string(), vec!["Escape".to_string()]);
+        let (keymap, warnings) = Keymap::from_settings(&raw);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(
+            keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+
+        raw.clear();
+        raw.insert("stop".to_string(), Vec::new());
+        let (keymap, warnings) = Keymap::from_settings(&raw);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(keymap.chords_for(Action::Stop), &[]);
+    }
+
+    #[test]
+    fn keymap_serializes_back_to_settings() {
+        let keymap = Keymap::defaults();
+        let raw = keymap.to_settings();
+        let (round_trip, warnings) = Keymap::from_settings(&raw);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            round_trip.action_for(egui::Key::Space, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+        assert_eq!(raw["quit"], vec!["Q", "Ctrl+Q"]);
     }
 
     fn parse(args: &[&str]) -> Result<Outcome, String> {
@@ -260,73 +685,5 @@ mod tests {
         let mut state = PlaybackState::default();
         handle_open_files(Vec::new(), &mut player, &mut playlist, &mut state).unwrap();
         assert_eq!(playlist.current(), Some(std::path::Path::new("old.mkv")));
-    }
-
-    #[test]
-    fn action_for_key_maps_transport_additions() {
-        assert_eq!(
-            action_for_key(egui::Key::S, &egui::Modifiers::NONE),
-            Some(Action::Stop)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::L, &egui::Modifiers::NONE),
-            Some(Action::Loop)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::Period, &egui::Modifiers::NONE),
-            Some(Action::FrameStep)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::Comma, &egui::Modifiers::NONE),
-            Some(Action::FrameBack)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::CloseBracket, &egui::Modifiers::NONE),
-            Some(Action::SpeedUp)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::Home, &egui::Modifiers::NONE),
-            Some(Action::SeekStart)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::ArrowLeft, &egui::Modifiers::SHIFT),
-            Some(Action::SeekFineBack)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::ArrowRight, &egui::Modifiers::SHIFT),
-            Some(Action::SeekFineForward)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::ArrowLeft, &egui::Modifiers::CTRL),
-            Some(Action::ChapterPrev)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::ArrowRight, &egui::Modifiers::CTRL),
-            Some(Action::ChapterNext)
-        );
-    }
-
-    #[test]
-    fn action_for_key_maps_open_file() {
-        assert_eq!(
-            action_for_key(egui::Key::O, &egui::Modifiers::CTRL),
-            Some(Action::OpenFile)
-        );
-    }
-
-    #[test]
-    fn action_for_key_maps_fullscreen_and_play() {
-        assert_eq!(
-            action_for_key(egui::Key::Space, &egui::Modifiers::NONE),
-            Some(Action::TogglePlay)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::F, &egui::Modifiers::NONE),
-            Some(Action::ToggleFullscreen)
-        );
-        assert_eq!(
-            action_for_key(egui::Key::Escape, &egui::Modifiers::NONE),
-            Some(Action::Back)
-        );
     }
 }

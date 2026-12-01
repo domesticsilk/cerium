@@ -142,7 +142,7 @@ A milestone cannot be declared done unless:
 | Packaging and license block release | M4 | Decide the license in M0; prepare notices early; validate metadata in CI. |
 | Performance regressions from the UI layer | Continuous | Budgets, drop counters, soak test in CI or a scheduled job. |
 | Scope drift toward a library/media centre | Continuous | P3 boundary; any promotion needs an ADR and approval. |
-| Name conflict | Before public release | Clearance check; keep `pakhsh` identifiers until approved. |
+| Name conflict | Before public release | Clearance check; identifiers are `cerium`. |
 
 ## What is explicitly not scheduled
 
