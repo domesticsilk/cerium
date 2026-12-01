@@ -248,6 +248,11 @@ pub struct PlaybackState {
     /// Session-only A and B points for the A–B loop, in seconds.
     pub loop_a: Option<f64>,
     pub loop_b: Option<f64>,
+    /// Session-only video transforms, applied to the current file.
+    pub rotation: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub aspect: AspectMode,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -282,6 +287,10 @@ impl Default for PlaybackState {
             chapter: None,
             loop_a: None,
             loop_b: None,
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            aspect: AspectMode::Auto,
             volume: 0.0,
             volume_max: 100.0,
             muted: false,
@@ -359,6 +368,51 @@ impl LoopMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AspectMode {
+    #[default]
+    Auto,
+    Wide,
+    Standard,
+    Square,
+    Vertical,
+    Cinema,
+}
+
+impl AspectMode {
+    pub const ALL: &'static [AspectMode] = &[
+        Self::Auto,
+        Self::Wide,
+        Self::Standard,
+        Self::Square,
+        Self::Vertical,
+        Self::Cinema,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Wide => "16:9",
+            Self::Standard => "4:3",
+            Self::Square => "1:1",
+            Self::Vertical => "9:16",
+            Self::Cinema => "21:9",
+        }
+    }
+
+    /// mpv's `video-aspect-override`; `-1` restores the file's own ratio.
+    pub fn property(self) -> &'static str {
+        match self {
+            Self::Auto => "-1",
+            Self::Wide => "16:9",
+            Self::Standard => "4:3",
+            Self::Square => "1:1",
+            Self::Vertical => "9:16",
+            Self::Cinema => "21:9",
+        }
+    }
+}
+
 pub const SPEED_STEPS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// The neighbouring preset in the direction of `delta`, clamped at the ends.
@@ -400,6 +454,15 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aspect_modes_map_to_mpv_ratios() {
+        assert_eq!(AspectMode::Auto.property(), "-1");
+        assert_eq!(AspectMode::Cinema.property(), "21:9");
+        let labels: std::collections::BTreeSet<_> =
+            AspectMode::ALL.iter().map(|m| m.label()).collect();
+        assert_eq!(labels.len(), AspectMode::ALL.len());
+    }
 
     #[test]
     fn subtitles_are_shown_only_when_selected_and_visible() {

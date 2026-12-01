@@ -289,6 +289,8 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `chapter_prev` / `chapter_next` | `Ctrl+Left` / `Ctrl+Right` | global, `playback.chapter_skip` |
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
+| `rotate` | `R` | global |
+| `flip_horizontal` / `flip_vertical` | `Shift+H` / `Shift+V` | global |
 | `loop_ab_start` / `loop_ab_end` | `Shift+[` / `Shift+]` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |

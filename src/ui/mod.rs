@@ -16,7 +16,7 @@ use crate::render::RenderSession;
 use crate::session::RecentFile;
 use crate::settings::Settings;
 use crate::state::{
-    view_for_state, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
+    view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
     SubtitleStyle, View,
 };
 use crate::thumbs::Thumbnailer;
@@ -33,6 +33,10 @@ pub struct UiCallbacks {
     pub on_mute: Box<dyn FnMut()>,
     pub on_speed: Box<dyn FnMut(f64)>,
     pub on_loop: Box<dyn FnMut(LoopMode)>,
+    pub on_rotate: Box<dyn FnMut()>,
+    pub on_flip_h: Box<dyn FnMut()>,
+    pub on_flip_v: Box<dyn FnMut()>,
+    pub on_aspect: Box<dyn FnMut(AspectMode)>,
     pub on_loop_ab_start: Box<dyn FnMut()>,
     pub on_loop_ab_end: Box<dyn FnMut()>,
     pub on_loop_ab_clear: Box<dyn FnMut()>,
@@ -701,6 +705,30 @@ fn surface_menu(
                 }
                 ui.separator();
                 controls::track_menus(ui, state, callbacks);
+                if state.has_video {
+                    ui.menu_button("Video", |ui| {
+                        if controls::menu_row(ui, "Rotate 90° right", state.rotation != 0) {
+                            (callbacks.on_rotate)();
+                            ui.close();
+                        }
+                        if controls::menu_row(ui, "Flip horizontal", state.flip_h) {
+                            (callbacks.on_flip_h)();
+                            ui.close();
+                        }
+                        if controls::menu_row(ui, "Flip vertical", state.flip_v) {
+                            (callbacks.on_flip_v)();
+                            ui.close();
+                        }
+                        ui.menu_button("Aspect ratio", |ui| {
+                            for aspect in AspectMode::ALL {
+                                if controls::menu_row(ui, aspect.label(), state.aspect == *aspect) {
+                                    (callbacks.on_aspect)(*aspect);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.menu_button("A–B loop", |ui| {
                     if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
                         (callbacks.on_loop_ab_start)();
@@ -1895,6 +1923,10 @@ mod tests {
             on_mute: Box::new(|| {}),
             on_speed: Box::new(|_| {}),
             on_loop: Box::new(|_| {}),
+            on_rotate: Box::new(|| {}),
+            on_flip_h: Box::new(|| {}),
+            on_flip_v: Box::new(|| {}),
+            on_aspect: Box::new(|_| {}),
             on_loop_ab_start: Box::new(|| {}),
             on_loop_ab_end: Box::new(|| {}),
             on_loop_ab_clear: Box::new(|| {}),

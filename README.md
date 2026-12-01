@@ -45,6 +45,7 @@ flint-spark tick.
   and blurs while the next one loads.
 - Chapters list and previous/next chapter, with the current title in the chrome.
 - A–B loop with markers on the seek bar; setting B jumps back to A and starts looping.
+- Rotate 90° and flip horizontally or vertically, with aspect-ratio override from the Video menu.
 - Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
 - Embedded album art for audio files, with the normal transport and seek behaviour.
@@ -158,7 +159,8 @@ Multiple paths form a playlist. Default shortcuts:
 | Previous / next chapter | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Frame step | <kbd>.</kbd> / <kbd>,</kbd> |
 | Speed down / up | <kbd>[</kbd> / <kbd>]</kbd> | Reset speed | <kbd>Backspace</kbd> |
 | Loop | <kbd>L</kbd> | Subtitles | <kbd>V</kbd> |
-| A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>]</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Shift</kbd>+<kbd>]</kbd> | Rotate 90° right | <kbd>R</kbd> |
+| Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Media information | <kbd>I</kbd> | Quit | <kbd>Q</kbd> |
 

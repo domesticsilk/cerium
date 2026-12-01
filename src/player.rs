@@ -5,8 +5,8 @@ use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
 use crate::state::{
-    AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, PlaybackState, SubtitleStyle,
-    TrackInfo,
+    AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, PlaybackState,
+    SubtitleStyle, TrackInfo,
 };
 use crate::time::clock;
 
@@ -187,6 +187,13 @@ impl Player {
         // Speed is session state and resets per file (PLY-05); loop survives.
         let _ = self.mpv.set_property("speed", 1.0);
         self.set_ab_loop(None, None);
+        state.rotation = 0;
+        state.flip_h = false;
+        state.flip_v = false;
+        state.aspect = AspectMode::Auto;
+        self.set_rotation(0);
+        self.set_flip(false, false);
+        self.set_aspect(AspectMode::Auto);
         self.eof = false;
         self.tracks_dirty = false;
         self.chapters_dirty = false;
@@ -319,6 +326,28 @@ impl Player {
         let b = b.map_or_else(|| "no".to_string(), |seconds| seconds.to_string());
         let _ = self.mpv.set_property("ab-loop-a", a.as_str());
         let _ = self.mpv.set_property("ab-loop-b", b.as_str());
+    }
+
+    pub fn set_rotation(&mut self, degrees: i32) {
+        let _ = self.mpv.set_property("video-rotate", degrees.to_string());
+    }
+
+    /// Rebuilds the whole filter chain; Cerium adds no other video filters.
+    pub fn set_flip(&mut self, horizontal: bool, vertical: bool) {
+        let mut filters = Vec::new();
+        if horizontal {
+            filters.push("hflip");
+        }
+        if vertical {
+            filters.push("vflip");
+        }
+        let _ = self.mpv.set_property("vf", filters.join(",").as_str());
+    }
+
+    pub fn set_aspect(&mut self, aspect: AspectMode) {
+        let _ = self
+            .mpv
+            .set_property("video-aspect-override", aspect.property());
     }
 
     /// Write the current frame, subtitles included, to `path`.

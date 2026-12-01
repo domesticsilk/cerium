@@ -16,7 +16,9 @@ use cerium::playlist::Playlist;
 use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use cerium::session::{geometry_from, SaveDebounce, Session, WindowGeometry};
 use cerium::settings::{store, Settings};
-use cerium::state::{speed_step, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle};
+use cerium::state::{
+    speed_step, AspectMode, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle,
+};
 use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
@@ -32,6 +34,10 @@ enum Command {
     Volume(f64),
     Speed(f64),
     Loop(LoopMode),
+    Rotate,
+    FlipH,
+    FlipV,
+    Aspect(AspectMode),
     LoopABStart,
     LoopABEnd,
     LoopABClear,
@@ -302,6 +308,22 @@ impl CeriumApp {
             on_loop: Box::new({
                 let q = queue.clone();
                 move |mode| q.push(Command::Loop(mode))
+            }),
+            on_rotate: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Rotate)
+            }),
+            on_flip_h: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::FlipH)
+            }),
+            on_flip_v: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::FlipV)
+            }),
+            on_aspect: Box::new({
+                let q = queue.clone();
+                move |aspect| q.push(Command::Aspect(aspect))
             }),
             on_loop_ab_start: Box::new({
                 let q = queue.clone();
@@ -1076,6 +1098,25 @@ impl CeriumApp {
                     self.state.loop_mode = mode;
                     session.with_player(|player| player.set_loop(mode));
                 }
+                Command::Rotate => {
+                    self.state.rotation = (self.state.rotation + 90) % 360;
+                    let rotation = self.state.rotation;
+                    session.with_player(|player| player.set_rotation(rotation));
+                }
+                Command::FlipH => {
+                    self.state.flip_h = !self.state.flip_h;
+                    let (horizontal, vertical) = (self.state.flip_h, self.state.flip_v);
+                    session.with_player(|player| player.set_flip(horizontal, vertical));
+                }
+                Command::FlipV => {
+                    self.state.flip_v = !self.state.flip_v;
+                    let (horizontal, vertical) = (self.state.flip_h, self.state.flip_v);
+                    session.with_player(|player| player.set_flip(horizontal, vertical));
+                }
+                Command::Aspect(aspect) => {
+                    self.state.aspect = aspect;
+                    session.with_player(|player| player.set_aspect(aspect));
+                }
                 Command::LoopABStart => {
                     let position = self.state.position.max(0.0);
                     self.state.loop_a = Some(position);
@@ -1401,6 +1442,9 @@ impl eframe::App for CeriumApp {
                 Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                 Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
                 Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
+                Some(Action::Rotate) => self.queue.push(Command::Rotate),
+                Some(Action::FlipHorizontal) => self.queue.push(Command::FlipH),
+                Some(Action::FlipVertical) => self.queue.push(Command::FlipV),
                 Some(Action::LoopABStart) => self.queue.push(Command::LoopABStart),
                 Some(Action::LoopABEnd) => self.queue.push(Command::LoopABEnd),
                 Some(Action::SpeedUp) => self
