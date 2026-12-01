@@ -18,7 +18,7 @@ is hidden that a person needs; nothing is shown that the engine cannot do.
 | Property | Value |
 | --- | --- |
 | Default size | 1280 × 720 logical px |
-| Minimum size | 640 × 400 |
+| Minimum size | 360 × 260 (settings temporarily raises it to 640 × 400) |
 | Aspect | Free; video letterboxes inside |
 | Frame | Frameless, 12 px corner radius when floating; square when maximized or fullscreen |
 | Border | 1 px `hairline` inside the window edge; removed in fullscreen |
@@ -155,12 +155,17 @@ amber tick on every theme, so identity survives a palette change.
 | Event | Duration | Easing |
 | --- | --- | --- |
 | Hover/press colour | 100 ms | ease-out |
+| Control hover/press (transport, volume, seek thumb) | 90–120 ms | ease-out |
 | Chrome show/hide | 180 ms | cubic-bezier(0.2, 0, 0, 1) |
 | Popup open | 160 ms, 4 px rise + fade | cubic-bezier(0.2, 0, 0, 1) |
 | Popup close | 100 ms, fade | ease-in |
 | Play button fade (paused) | 140 ms | ease-out |
+| Seek thumbnail swap | 120 ms crossfade | ease-out |
 | Toast in/out | 180/140 ms | ease-out/ease-in |
 | Loading shimmer | 1200 ms loop | linear |
+
+The previous seek thumbnail stays visible, blurred at its last frame, while the next second
+decodes; the bubble never blanks between positions.
 
 - No bounce, no spring overshoot, no parallax, no scale-up on hover larger than 1.0.
 - With `reduced_motion`, all durations become 0 except the loading indicator, which becomes a
@@ -185,9 +190,10 @@ amber tick on every theme, so identity survives a palette change.
 
 - Left: 16 px mark, 8 px gap, “Cerium” in 13 px/600 only when no file is open; otherwise the file
   name in 13 px/500, ellipsized in the middle if needed, with the full name in a tooltip.
-- Right: minimize, maximize/restore, close. Each 40 × 40 hit area, 16 px icons, 1.5 px stroke.
-  Hover: `surface-raised`; close hover: `danger-soft` with `danger` icon. No macOS traffic lights,
-  no fake window dots.
+- Right: pin (X11 only), minimize, maximize/restore, close. Each 40 × 40 hit area, 16 px icons,
+  1.5 px stroke. Hover: `surface-raised`; close hover: `danger-soft` with `danger` icon. The pin
+  sits left of minimize and keeps the accent on while active. No macOS traffic lights, no fake
+  window dots.
 - Drag anywhere on the title bar except the buttons. Double-click toggles maximize.
 - The title bar is hidden in fullscreen; it returns with the chrome.
 - A 1 px `hairline` separates the title bar from the video only when chrome is visible; when
@@ -195,6 +201,8 @@ amber tick on every theme, so identity survives a palette change.
 
 ### Window controls
 
+- Pin: toggle `WindowLevel::AlwaysOnTop`; X11 only, absent on Wayland. Pressing it again restores
+  the normal level; the state lasts for the session and is not persisted.
 - Minimize: `ViewportCommand::Minimized(true)`.
 - Maximize/restore: toggle `Maximized`; the icon changes between square and overlapping squares.
 - Close: requests close; if a file is playing, it saves the resume position first (no dialog).
@@ -249,7 +257,9 @@ centre button is the same action with a larger target.
 
 ## 9. Menus and popups
 
-- Anchored to the control that opened them; 8 px gap; width 240–320 px; max height 60% of window.
+- Anchored to the control that opened them; 8 px gap; width 190–320 px. A menu never exceeds the
+  window: it is capped 24 px short of the edge and scrolls when the content does not fit, so a
+  360 × 260 window still reaches every action.
 - `surface-raised`, 1 px `hairline`, radius 8, padding 4. Items 36 px high, 12 px horizontal
   padding, 8 px icon gap.
 - Item states: hover `surface`, selected `accent-soft` + amber check, disabled `text-tertiary`
@@ -261,8 +271,9 @@ centre button is the same action with a larger target.
 - Playlist panel: 320 px wide, full height below the title bar, `surface`; header with count and
   clear; rows with index, title, duration, playing bar; hover reveals remove. Empty state explains
   how to add files. It is not a modal and does not pause the video.
-- Context menu on the video: Play/Pause, Fullscreen, Always on top, Subtitles, Audio, Playlist,
-  Media info, Settings. No “Save frame” until P2.
+- Context menu on the video: Play/Pause, Stop, Open file…, Audio track, Subtitles, Fullscreen,
+  Always on top (X11 only), Settings, Shortcuts, About Cerium. Track lists are submenus that open
+  beside the parent and shift to stay inside the window. No “Save frame” until P2.
 - Popups close on `Esc`, on click outside, and when the window loses focus.
 
 ## 10. Screens

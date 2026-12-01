@@ -61,9 +61,9 @@ not every control.
 
 | ID | Requirement | Priority | Notes |
 | --- | --- | --- | --- |
-| WIN-01 | Frameless window with drag, edge/corner resize, minimize, maximize/restore, close, and double-click-title maximize. | P1 | Custom line icons, no macOS traffic lights. |
+| WIN-01 | Frameless window with drag, edge/corner resize, minimize, maximize/restore, close, and double-click-title maximize; the layout stays usable down to 360 × 260. | P1 | Custom line icons, no macOS traffic lights. Settings temporarily raises the floor to 640 × 400. |
 | WIN-02 | Fullscreen toggle; `Esc` exits fullscreen, never quits the app. | P1 | `F` and the button; F11 may be an optional secondary binding. |
-| WIN-03 | Always-on-top toggle. | P1 | `ViewportCommand::WindowLevel`; state visible. |
+| WIN-03 | Always-on-top toggle on X11. | P1 | `ViewportCommand::WindowLevel`; hidden on Wayland where the backend cannot set it. `--x11` provides it under XWayland. |
 | WIN-04 | Remember window size, maximized state and (on X11 where supported) position. | P1 | Do not fight the compositor on Wayland. |
 | WIN-05 | Correct HiDPI and fractional scaling; the video render target is always in physical pixels. | P1 | Recreate the target on scale/size change; test 100/125/150/200%. |
 | WIN-06 | Multi-monitor: open on the active monitor, fullscreen on the current monitor, survive monitor hotplug. | P1 | No monitor picker in 1.0. |
@@ -107,7 +107,7 @@ not every control.
 | UI-03 | Reduced-motion setting; no essential information conveyed only by animation. | P1 | No bouncing or parallax. |
 | UI-04 | Keyboard-only operation of every action; visible focus ring; logical tab order. | P1 | Test a full session without a pointer. |
 | UI-05 | AccessKit roles, names and values for every custom control; screen-reader labels. | P1 | Custom-painted controls must be registered, not just drawn. |
-| UI-06 | Context menu on the video with the actions that make sense there. | P1 | Play/pause, fullscreen, always on top, playlist, settings, media info. |
+| UI-06 | Context menu on the video with the actions that make sense there. | P1 | Play/pause, stop, open, tracks, fullscreen, always on top (X11), settings, shortcuts, about. Scrolls rather than overflowing a small window. |
 | UI-07 | About page with version, libmpv/FFmpeg versions, license, credits and “Copy diagnostics”. | P1 | No external links required. |
 | UI-08 | Settings search and section navigation. | P1 | Search results show the level badge. |
 | UI-09 | Error state with expandable details and “Copy details”. | P1 | Technical detail is available, not forced. |

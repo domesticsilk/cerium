@@ -14,6 +14,7 @@ Options:
       --fullscreen Start fullscreen
       --no-resume  Do not restore the saved position
       --gallery    Open the component gallery
+      --x11        Run on XWayland (always-on-top on Wayland sessions)
       --           Treat every later argument as a file";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub struct Args {
     pub fullscreen: bool,
     pub no_resume: bool,
     pub gallery: bool,
+    pub x11: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +47,7 @@ impl Args {
                     "--fullscreen" => parsed.fullscreen = true,
                     "--no-resume" => parsed.no_resume = true,
                     "--gallery" => parsed.gallery = true,
+                    "--x11" => parsed.x11 = true,
                     _ => return Err(format!("unknown option: {arg}")),
                 }
             } else {
@@ -631,10 +634,17 @@ mod tests {
 
     #[test]
     fn args_accept_the_flags() {
-        let args = run(&["--fullscreen", "--no-resume", "--gallery", "clip.mkv"]);
+        let args = run(&[
+            "--fullscreen",
+            "--no-resume",
+            "--gallery",
+            "--x11",
+            "clip.mkv",
+        ]);
         assert!(args.fullscreen);
         assert!(args.no_resume);
         assert!(args.gallery);
+        assert!(args.x11);
         assert_eq!(args.files, vec![PathBuf::from("clip.mkv")]);
     }
 
@@ -652,6 +662,7 @@ mod tests {
         assert_eq!(parse(&["-V"]).unwrap(), Outcome::Version);
         assert!(USAGE.contains("--fullscreen"));
         assert!(USAGE.contains("--no-resume"));
+        assert!(USAGE.contains("--x11"));
     }
 
     #[test]

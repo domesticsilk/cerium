@@ -133,6 +133,7 @@ URLs.
 cerium [OPTIONS] [FILE…]
   --fullscreen        start in fullscreen
   --no-resume         ignore the saved position for this launch
+  --x11               use the X11 backend (unsets WAYLAND_DISPLAY when DISPLAY exists)
   --help              print usage and exit 0
   --version           print version and exit 0
 ```
@@ -143,6 +144,9 @@ cerium [OPTIONS] [FILE…]
 - No `--mpv-option` passthrough in 1.0; it would bypass validation.
 
 ## 6. Display servers
+
+Both backends share the frameless layout and a 360 × 260 minimum window; the settings page
+temporarily raises the floor to 640 × 400 and grows the window if it is smaller.
 
 ### Wayland (primary)
 
@@ -158,6 +162,8 @@ cerium [OPTIONS] [FILE…]
   Plasma and GNOME.
 - The XDG portal is the file picker. A missing portal is an error with a fallback only if a
   GTK file chooser is available; do not silently do nothing.
+- Always-on-top is not exposed by winit's Wayland backend. The pin control is absent on Wayland;
+  it is not drawn disabled and no window-level request is sent.
 - Hardware decode: pass `wl_display` to the render context. Without it, VAAPI on Intel fails to
   initialise in the render path even though `mpv --vo=gpu` works.
 
@@ -171,6 +177,8 @@ cerium [OPTIONS] [FILE…]
 - Compositing is assumed for the rounded mask; without a compositor the corners show the window
   background. Acceptable and documented.
 - `WM_CLASS` must match the desktop file; verify with `xprop`.
+- Always-on-top uses `ViewportCommand::WindowLevel(AlwaysOnTop)` and is offered only here. The pin
+  sits left of minimize; its active state is session-only and is not persisted.
 - Hardware decode: pass `X11_DISPLAY` (a `Display*`). If winit exposes Xcb, obtain an Xlib display
   with `xcb_connect_to_display_with_xcb_display` or use an independent connection; the display
   must outlive the render context.
@@ -178,7 +186,9 @@ cerium [OPTIONS] [FILE…]
 ### XWayland
 
 Not a target. If the user runs the binary under XWayland, it behaves as X11 with the limitations
-above. Native Wayland is preferred and is what the package should launch.
+above. Always-on-top needs the X11 backend, so launch with `--x11`; without the flag the binary
+would otherwise negotiate native Wayland and hide the pin. Native Wayland is preferred and is what
+the package should launch.
 
 ## 7. Audio
 

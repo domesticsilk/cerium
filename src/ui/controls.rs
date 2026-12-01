@@ -63,15 +63,19 @@ pub fn center_transport(
     let id = ui.scope_id().with("center-transport");
     let rect = Rect::from_center_size(center, Vec2::splat(88.0));
     let response = ui.interact(rect, id, Sense::click());
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+    let hover = super::motion(ui.ctx(), id.with("hover"), response.hovered(), 0.12);
+    let press = super::motion(
+        ui.ctx(),
+        id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.09,
+    );
     let painter = ui.painter();
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let radius = 32.0 + hover * 2.0;
+    let radius = 32.0 + hover * 2.0 - press * 1.3;
     let fill = Color32::from_black_alpha((136.0 + hover * 28.0) as u8);
     painter.circle_filled(center, radius, fade(fill, opacity));
     painter.circle_stroke(
@@ -115,8 +119,11 @@ pub fn bottom_bar(
         return;
     }
     let painter = ui.painter().clone();
-    let left = area.left() + 24.0;
-    let right = area.right() - 24.0;
+    let compact = area.width() < 460.0;
+    let margin = if compact { 16.0 } else { 24.0 };
+    let gap = if compact { 8.0 } else { 14.0 };
+    let left = area.left() + margin;
+    let right = area.right() - margin;
     let row_y = area.bottom() - 30.0;
     let track = Rect::from_min_max(
         egui::pos2(left, area.bottom() - 78.0),
@@ -144,7 +151,7 @@ pub fn bottom_bar(
         )
         .right();
     let mut text_edge = offset;
-    if state.duration > 0.0 {
+    if state.duration > 0.0 && !compact {
         let total = format!("/ {}", clock(state.duration));
         let total_left = offset + 8.0;
         painter.text(
@@ -164,7 +171,7 @@ pub fn bottom_bar(
             )
             .right();
     }
-    if let Some(chapter) = state.current_chapter() {
+    if let Some(chapter) = state.current_chapter().filter(|_| !compact) {
         let x = text_edge + 12.0;
         let max_width = right - 350.0 - x;
         if max_width > 24.0 {
@@ -209,7 +216,7 @@ pub fn bottom_bar(
     }
     fullscreen.on_hover_text("Fullscreen");
 
-    edge -= 14.0;
+    edge -= gap;
     if !playlist.is_empty() {
         let queue = slot(ui, "queue", "Playlist", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
@@ -224,7 +231,7 @@ pub fn bottom_bar(
         }
         playlist_popup(ui, &queue, playlist, callbacks);
         queue.on_hover_text("Playlist");
-        edge -= 14.0;
+        edge -= gap;
     }
 
     let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
@@ -245,7 +252,7 @@ pub fn bottom_bar(
     speed_popup(ui, &speed, state, callbacks);
     speed.on_hover_text("Playback speed");
     edge -= 40.0;
-    edge -= 14.0;
+    edge -= gap;
 
     let loop_slot = slot(ui, "loop", "Loop", egui::pos2(edge - 16.0, row_y));
     edge -= 32.0;
@@ -274,9 +281,9 @@ pub fn bottom_bar(
         LoopMode::File => "Loop: file",
         LoopMode::Playlist => "Loop: playlist",
     });
-    edge -= 14.0;
+    edge -= gap;
 
-    if !state.audio_tracks.is_empty() {
+    if !state.audio_tracks.is_empty() && area.width() >= 560.0 {
         let audio = slot(
             ui,
             "audio-track",
@@ -295,10 +302,10 @@ pub fn bottom_bar(
         }
         audio_popup(ui, &audio, state, callbacks);
         audio.on_hover_text("Audio track");
-        edge -= 14.0;
+        edge -= gap;
     }
 
-    if !state.subtitle_tracks.is_empty() {
+    if !state.subtitle_tracks.is_empty() && area.width() >= 560.0 {
         let subtitles = slot(ui, "subtitles", "Subtitles", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
         draw_slot(ui, &subtitles, opacity);
@@ -316,10 +323,10 @@ pub fn bottom_bar(
         }
         subtitle_popup(ui, &subtitles, state, callbacks);
         subtitles.on_hover_text("Subtitles");
-        edge -= 14.0;
+        edge -= gap;
     }
 
-    volume(ui, edge, row_y, state, opacity, callbacks);
+    volume(ui, edge, row_y, state, opacity, callbacks, compact);
 }
 
 pub fn format_speed(speed: f64) -> String {
@@ -395,9 +402,7 @@ fn seek_bar(
     let duration = state.duration;
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 3.0));
     let active = response.hovered() || response.dragged();
-    let grow = ui
-        .ctx()
-        .animate_bool_with_time(id.with("grow"), active, 0.1);
+    let grow = super::motion(ui.ctx(), id.with("grow"), active, 0.1);
     let height = 3.0 + grow * 2.0;
     let line = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), height));
     let painter = ui.painter();
@@ -474,8 +479,8 @@ fn seek_bar(
                 } else {
                     None
                 };
-                if let Some(texture) = texture {
-                    let size = texture.size_vec2();
+                if let Some(view) = texture {
+                    let size = view.blurred.size_vec2();
                     let scale = (192.0 / size.x).min(128.0 / size.y);
                     let image_size = size * scale;
                     let font = theme::mono(11.0);
@@ -484,8 +489,18 @@ fn seek_bar(
                     let width = image_size.x + 10.0;
                     let height = image_size.y + 28.0;
                     let screen = ui.ctx().content_rect();
+                    // One stable id: moving across seconds keeps the bubble in.
+                    let bubble_in = ui
+                        .ctx()
+                        .animate_bool_with_time(id.with("bubble"), true, 0.15);
+                    let sharp_in = ui.ctx().animate_bool_with_time(
+                        id.with("sharp"),
+                        view.sharp.is_some(),
+                        0.12,
+                    );
                     let center_y = (line.center().y - 12.0 - height / 2.0)
-                        .max(screen.top() + height / 2.0 + 4.0);
+                        .max(screen.top() + height / 2.0 + 4.0)
+                        + (1.0 - bubble_in) * 6.0;
                     let bubble = Rect::from_center_size(
                         egui::pos2(
                             x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
@@ -493,23 +508,28 @@ fn seek_bar(
                         ),
                         Vec2::new(width, height),
                     );
-                    painter.rect_filled(bubble, 8.0, fade(theme::surface(), opacity));
+                    let shown = opacity * bubble_in;
+                    painter.rect_filled(bubble, 8.0, fade(theme::surface(), shown));
                     painter.rect_stroke(
                         bubble,
                         8.0,
-                        Stroke::new(1.0, fade(theme::hairline(), opacity)),
+                        Stroke::new(1.0, fade(theme::hairline(), shown)),
                         egui::StrokeKind::Inside,
                     );
                     let image = Rect::from_min_size(
                         egui::pos2(bubble.left() + 5.0, bubble.top() + 5.0),
                         image_size,
                     );
-                    painter.image(
-                        texture.id(),
-                        image,
-                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        fade(Color32::WHITE, opacity),
-                    );
+                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    painter.image(view.blurred.id(), image, uv, fade(Color32::WHITE, shown));
+                    if let Some(sharp) = view.sharp {
+                        painter.image(
+                            sharp.id(),
+                            image,
+                            uv,
+                            fade(Color32::WHITE, shown * sharp_in),
+                        );
+                    }
                     painter.galley(
                         egui::pos2(
                             bubble.center().x - galley.size().x / 2.0,
@@ -561,6 +581,7 @@ fn seek_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn volume(
     ui: &mut Ui,
     right: f32,
@@ -568,18 +589,20 @@ fn volume(
     state: &PlaybackState,
     opacity: f32,
     callbacks: &mut UiCallbacks,
+    compact: bool,
 ) {
     let volume_max = state.volume_max.max(1.0);
-    // Group width: 30 for the mute slot, 4 gap, 70 for the level.
+    // Group width: 30 for the mute slot, 4 gap, then the level.
+    let width = if compact { 48.0 } else { 70.0 };
     let bar = Rect::from_min_size(
-        egui::pos2(right - 70.0, row_y - 10.0),
-        Vec2::new(70.0, 20.0),
+        egui::pos2(right - width, row_y - 10.0),
+        Vec2::new(width, 20.0),
     );
     let mute = slot(
         ui,
         "mute",
         if state.muted { "Unmute" } else { "Mute" },
-        egui::pos2(right - 70.0 - 4.0 - 15.0, row_y),
+        egui::pos2(right - width - 4.0 - 15.0, row_y),
     );
     let painter = ui.painter().clone();
 
@@ -614,22 +637,33 @@ fn volume(
         }
     }
 
-    let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), 3.0));
-    painter.rect_filled(line, 1.5, fade(Color32::from_white_alpha(60), opacity));
+    let grow = super::motion(
+        ui.ctx(),
+        id.with("grow"),
+        response.hovered() || response.dragged(),
+        0.1,
+    );
+    let height = 3.0 + grow * 1.5;
+    let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), height));
+    painter.rect_filled(
+        line,
+        height / 2.0,
+        fade(Color32::from_white_alpha(60), opacity),
+    );
     let fraction = (state.volume / volume_max).clamp(0.0, 1.0) as f32;
     if fraction > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, line.height())),
-            1.5,
+            height / 2.0,
             fade(theme::foreground(), opacity),
         );
     }
-    if response.hovered() || response.dragged() {
+    if grow > 0.01 {
         let x = line.left() + line.width() * fraction;
         painter.circle_filled(
             egui::pos2(x, line.center().y),
             4.5,
-            fade(Color32::WHITE, opacity),
+            fade(Color32::WHITE, opacity * grow),
         );
     }
 }
@@ -714,6 +748,40 @@ fn subtitle_popup(
                 (callbacks.on_subtitle_style)(SubtitleStyle::default());
             }
         });
+}
+
+/// Audio and subtitle choices for the surface menu; the footer buttons hide
+/// on narrow windows.
+pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
+    let padding = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
+    ui.menu_button("Audio track", |ui| {
+        ui.set_width(240.0);
+        if menu_row(ui, "No audio", state.audio_id.is_none()) {
+            (callbacks.on_track)("audio", 0);
+            ui.close();
+        }
+        for track in &state.audio_tracks {
+            if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
+                (callbacks.on_track)("audio", track.id);
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button("Subtitles", |ui| {
+        ui.set_width(240.0);
+        if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
+            (callbacks.on_track)("sub", 0);
+            ui.close();
+        }
+        for track in &state.subtitle_tracks {
+            if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
+                (callbacks.on_track)("sub", track.id);
+                ui.close();
+            }
+        }
+    });
+    ui.spacing_mut().button_padding = padding;
 }
 
 fn style_slider<Num: egui::emath::Numeric>(
@@ -845,13 +913,17 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
+pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
+    let hover = super::motion(ui.ctx(), response.id.with("hover"), response.hovered(), 0.1);
+    if hover > 0.01 {
+        ui.painter()
+            .rect_filled(rect, 6.0, fade(theme::raised(), hover));
+    }
     if response.hovered() {
-        ui.painter().rect_filled(rect, 6.0, theme::raised());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if selected {
@@ -885,7 +957,7 @@ pub fn short(text: &str, max: usize) -> String {
 }
 
 /// Shorten to the width the chrome can actually give it.
-fn fit_text(
+pub fn fit_text(
     painter: &Painter,
     text: String,
     font: egui::FontId,

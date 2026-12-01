@@ -112,7 +112,7 @@ impl ShortcutEditor {
         let modal = egui::Modal::new(Id::unique("cerium-shortcuts"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(560.0);
+                ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 560.0));
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Shortcuts")
@@ -144,7 +144,7 @@ impl ShortcutEditor {
                 ui.separator();
                 let query = self.search.trim().to_lowercase();
                 egui::ScrollArea::vertical()
-                    .max_height(430.0)
+                    .max_height((ui.ctx().content_rect().height() - 170.0).clamp(120.0, 430.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for action in Action::ALL {

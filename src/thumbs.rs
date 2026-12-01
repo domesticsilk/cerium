@@ -14,6 +14,7 @@ const BUCKET: f64 = 1.0;
 const CACHE: usize = 16;
 const THUMB_WIDTH: i64 = 256;
 const JPEG_QUALITY: i64 = 80;
+const BLUR_SIGMA: f32 = 8.0;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn bucket_at(seconds: f64) -> u64 {
@@ -36,6 +37,20 @@ struct Frame {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
+    blurred: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Thumb {
+    sharp: egui::TextureHandle,
+    blurred: egui::TextureHandle,
+}
+
+/// The frame to paint for a hovered second. `sharp` is `None` while the
+/// exact bucket decodes; the caller then keeps showing `blurred`.
+pub struct ThumbView<'a> {
+    pub blurred: &'a egui::TextureHandle,
+    pub sharp: Option<&'a egui::TextureHandle>,
 }
 
 struct Request {
@@ -52,7 +67,8 @@ pub struct Thumbnailer {
     generation: u64,
     requested: Option<(u64, u64)>,
     prefetched: Option<(u64, u64)>,
-    cache: HashMap<(u64, u64), egui::TextureHandle>,
+    cache: HashMap<(u64, u64), Thumb>,
+    last: Option<((u64, u64), Thumb)>,
     order: Vec<(u64, u64)>,
 }
 
@@ -80,29 +96,32 @@ impl Thumbnailer {
             requested: None,
             prefetched: None,
             cache: HashMap::new(),
+            last: None,
             order: Vec::new(),
         }
     }
 
-    /// Texture for the bucket under the cursor, queueing a decode on first use.
+    /// Frame for the bucket under the cursor, queueing a decode on first use.
+    /// While the exact bucket decodes, the previous frame is returned blurred.
     pub fn texture(
         &mut self,
         ctx: &egui::Context,
         path: &Path,
         bucket: u64,
         duration: f64,
-    ) -> Option<&egui::TextureHandle> {
+    ) -> Option<ThumbView<'_>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.to_path_buf());
             self.generation += 1;
             self.requested = None;
             self.prefetched = None;
             self.cache.clear();
+            self.last = None;
             self.order.clear();
         }
         self.poll(ctx);
         let key = (self.generation, bucket);
-        if let Some(texture) = self.cache.get(&key) {
+        if let Some(thumb) = self.cache.get(&key).cloned() {
             // The frame is already here: warm the next second while hovering.
             let next = (self.generation, bucket + 1);
             if self.prefetched != Some(next) && !self.cache.contains_key(&next) {
@@ -114,9 +133,8 @@ impl Thumbnailer {
                     time: bucket_time(bucket + 1, duration),
                 });
             }
-            return Some(texture);
-        }
-        if self.requested != Some(key) {
+            self.last = Some((key, thumb));
+        } else if self.requested != Some(key) {
             self.requested = Some(key);
             let sent = self.tx.send(Request {
                 generation: self.generation,
@@ -128,7 +146,14 @@ impl Thumbnailer {
                 self.requested = None;
             }
         }
-        self.cache.get(&key)
+        let (held, thumb) = self.last.as_ref()?;
+        if held.0 != self.generation {
+            return None;
+        }
+        Some(ThumbView {
+            blurred: &thumb.blurred,
+            sharp: (held.1 == bucket).then_some(&thumb.sharp),
+        })
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -140,14 +165,20 @@ impl Thumbnailer {
             if self.cache.contains_key(&key) {
                 continue;
             }
-            let image =
-                egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
-            let texture = ctx.load_texture(
-                format!("thumb-{}-{}", frame.generation, frame.bucket),
-                image,
+            let sharp = ctx.load_texture(
+                format!("thumb-{}-{}-sharp", frame.generation, frame.bucket),
+                egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba),
                 egui::TextureOptions::LINEAR,
             );
-            self.cache.insert(key, texture);
+            let blurred = ctx.load_texture(
+                format!("thumb-{}-{}-blur", frame.generation, frame.bucket),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width, frame.height],
+                    &frame.blurred,
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            self.cache.insert(key, Thumb { sharp, blurred });
             self.order.push(key);
             while self.order.len() > CACHE {
                 let oldest = self.order.remove(0);
@@ -230,16 +261,31 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         };
         let image = image.to_rgba8();
         let (width, height) = image.dimensions();
+        let rgba = image.into_raw();
+        let blurred = blur_rgba(&rgba, width as usize, height as usize);
         log::debug!("thumbnail bucket {bucket} in {:?}", started.elapsed());
         let _ = frames.send(Frame {
             generation,
             bucket,
             width: width as usize,
             height: height as usize,
-            rgba: image.into_raw(),
+            rgba,
+            blurred,
         });
     }
     let _ = std::fs::remove_file(&shot);
+}
+
+/// Gaussian blur for the held frame, computed off the UI thread. A buffer that
+/// does not match its dimensions is passed through unchanged.
+fn blur_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return rgba.to_vec();
+    };
+    match image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+        Some(image) => image::imageops::blur(&image, BLUR_SIGMA).into_raw(),
+        None => rgba.to_vec(),
+    }
 }
 
 fn wait_for(mpv: &Mpv, wanted: impl Fn(&Event) -> bool) -> bool {
@@ -270,5 +316,27 @@ mod tests {
         assert_eq!(bucket_time(0, 10.0), 0.5);
         assert_eq!(bucket_time(9, 10.0), 9.5);
         assert!((bucket_time(9, 9.2) - 8.95).abs() < 1e-9);
+    }
+
+    #[test]
+    fn blur_softens_an_impulse_and_keeps_dimensions() {
+        let (width, height) = (9usize, 9usize);
+        let mut rgba = vec![0u8; width * height * 4];
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let center = ((height / 2) * width + width / 2) * 4;
+        rgba[center..center + 3].fill(255);
+        let blurred = blur_rgba(&rgba, width, height);
+        assert_eq!(blurred.len(), rgba.len());
+        assert!(blurred[center] < 255);
+        assert!(blurred[center + 4] > 0);
+        assert_eq!(blurred[center + 3], 255);
+    }
+
+    #[test]
+    fn blur_passes_mismatched_buffers_through() {
+        let rgba = vec![7u8; 16];
+        assert_eq!(blur_rgba(&rgba, 2, 2), rgba);
     }
 }

@@ -20,8 +20,8 @@ use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
-    about_panel, display_text, gallery, media_info_panel, root_ui, settings_page, theme,
-    UiCallbacks,
+    about_panel, display_text, gallery, media_info_panel, root_ui, set_reduced_motion,
+    settings_page, theme, UiCallbacks,
 };
 
 enum Command {
@@ -34,6 +34,7 @@ enum Command {
     FrameStep(bool),
     Chapter(i64),
     Fullscreen,
+    Pin,
     Select(usize),
     Remove(usize),
     Mute,
@@ -77,6 +78,8 @@ struct CeriumApp {
     queue: CommandQueue,
     fullscreen: bool,
     sent_fullscreen: bool,
+    pinned: bool,
+    settings_was_open: bool,
     advanced: bool,
     window_title: String,
     gl_info: String,
@@ -298,6 +301,14 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::Fullscreen)
             }),
+            on_stop: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Stop)
+            }),
+            on_pin: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Pin)
+            }),
             on_playlist_select: Box::new({
                 let q = queue.clone();
                 move |index| q.push(Command::Select(index))
@@ -387,6 +398,8 @@ impl CeriumApp {
             queue,
             fullscreen: args.fullscreen,
             sent_fullscreen: false,
+            pinned: false,
+            settings_was_open: false,
             advanced: false,
             window_title: "cerium".to_string(),
             gl_info,
@@ -820,6 +833,16 @@ impl CeriumApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     continue;
                 }
+                Command::Pin => {
+                    self.pinned = !self.pinned;
+                    let level = if self.pinned {
+                        egui::viewport::WindowLevel::AlwaysOnTop
+                    } else {
+                        egui::viewport::WindowLevel::Normal
+                    };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                    continue;
+                }
                 Command::OpenFile => {
                     let dir = self.session_store.last_dir.clone();
                     if let Some(files) = pick_media_files(dir.as_deref()) {
@@ -1040,6 +1063,12 @@ impl eframe::App for CeriumApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        set_reduced_motion(&ctx, self.settings.interface.reduced_motion);
+        let settings_open = self.settings_editor.is_open();
+        if settings_open != self.settings_was_open {
+            self.settings_was_open = settings_open;
+            apply_settings_min_size(&ctx, settings_open);
+        }
 
         if !self.geometry_applied {
             self.geometry_applied = true;
@@ -1291,6 +1320,7 @@ impl eframe::App for CeriumApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         } else {
+            let pin_supported = matches!(self.display, DisplayKind::X11(_));
             root_ui(
                 ui,
                 &self.state,
@@ -1298,6 +1328,8 @@ impl eframe::App for CeriumApp {
                 &mut self.callbacks,
                 self.session.as_ref(),
                 self.fullscreen,
+                self.pinned,
+                pin_supported,
                 &self.session_store.recent,
                 &mut self.thumbnails,
                 self.settings.interface.reduced_motion,
@@ -1365,6 +1397,14 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
+    if args.x11 {
+        if std::env::var_os("DISPLAY").is_some() {
+            std::env::remove_var("WAYLAND_DISPLAY");
+            log::info!("--x11: using the X11 backend");
+        } else {
+            log::warn!("--x11 ignored: DISPLAY is not set");
+        }
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -1374,7 +1414,7 @@ fn main() -> eframe::Result<()> {
             .with_has_shadow(true)
             .with_resizable(true)
             .with_inner_size([1280.0, 720.0])
-            .with_min_inner_size([640.0, 400.0]),
+            .with_min_inner_size([WindowGeometry::MIN_WIDTH, WindowGeometry::MIN_HEIGHT]),
         ..Default::default()
     };
     eframe::run_native(
@@ -1388,6 +1428,27 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
     "wav", "m4a", "aac",
 ];
+
+/// Keep the settings page at its designed size while it is open; the player
+/// itself may shrink to a music strip.
+fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
+    use egui::ViewportCommand;
+    if open {
+        let min = egui::vec2(640.0, 400.0);
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
+        if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
+            let size = egui::vec2(rect.width().max(min.x), rect.height().max(min.y));
+            if size.x > rect.width() || size.y > rect.height() {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
+        }
+    } else {
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::vec2(
+            WindowGeometry::MIN_WIDTH,
+            WindowGeometry::MIN_HEIGHT,
+        )));
+    }
+}
 
 fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: bool) {
     use egui::ViewportCommand;

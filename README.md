@@ -41,7 +41,8 @@ flint-spark tick.
 - Asynchronous loading; typed error screens with details, a next action and a copy button.
 - Play, pause, stop and replay; frame stepping forward and backward.
 - Speed from 0.25× to 4× with pitch correction; loop off, file or playlist, always visible.
-- Seek bar with chapter markers and frame thumbnails on hover.
+- Seek bar with chapter markers and frame thumbnails on hover; the previous thumbnail stays visible
+  and blurs while the next one loads.
 - Chapters list and previous/next chapter, with the current title in the chrome.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
 - Embedded album art for audio files, with the normal transport and seek behaviour.
@@ -57,11 +58,15 @@ flint-spark tick.
 ### Interface
 
 - Six dark themes with matching accents, plus a custom accent clamped to readable contrast.
-- Frameless window with drag, edge and corner resize, fullscreen, and HiDPI scaling.
+- Frameless window with drag, edge and corner resize, fullscreen, HiDPI scaling, and a layout that
+  stays usable down to 360 × 260.
+- Right-click menu for playback, audio and subtitle tracks, fullscreen, Settings and About. Pin
+  always-on-top on X11; Wayland hides the control instead of shipping a dead button.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.
-- AccessKit roles, labels and values on custom controls; reduced motion; full keyboard operation.
+- AccessKit roles, labels and values on custom controls; animated controls that honour reduced
+  motion; full keyboard operation.
 - System font fallback for CJK and RTL-aware ordering for file names.
 
 ### Truthful by design
@@ -132,7 +137,11 @@ cerium [options] [files…]
   -V, --version    show the version and exit
       --fullscreen start fullscreen
       --no-resume  do not restore the saved position
+      --x11        use the X11 backend (enables always-on-top under XWayland)
 ```
+
+`--x11` unsets `WAYLAND_DISPLAY` when `DISPLAY` is set and is ignored otherwise. Always-on-top is
+offered only on X11; native Wayland does not expose a window-level protocol that winit can set.
 
 Multiple paths form a playlist. Default shortcuts:
 

@@ -46,7 +46,7 @@ desktop window, and the app remembers the session.
 | Step | Work | Done when |
 | --- | --- | --- |
 | 1.1 | File picker through the XDG portal, `rfd` fallback; Open action in empty state and menu. | Open works on Wayland and X11; cancel is a no-op; last folder is remembered. |
-| 1.2 | CLI: multiple paths, `--help`, `--version`, `--fullscreen`, `--no-resume`; unknown flags fail. | CLI tests cover each flag and the unknown-flag exit code. |
+| 1.2 | CLI: multiple paths, `--help`, `--version`, `--fullscreen`, `--no-resume`, `--x11`; unknown flags fail. | CLI tests cover each flag and the unknown-flag exit code. `--x11` unsets `WAYLAND_DISPLAY` only when `DISPLAY` exists. |
 | 1.3 | Recents and resume: canonical path + size + mtime key, debounced atomic writes, clear history. | Resume respects a changed file; clear-history deletes the record; the recent list survives a crash. |
 | 1.4 | Window geometry: size, maximized, X11 position only, fullscreen state not persisted across launches. | 100 open/close cycles restore the geometry without drift or off-screen positions. |
 | 1.5 | Playlist persistence and current index; removal semantics; autoplay off at end. | Restart restores queue and index; removing the current item selects the next item or stops cleanly. |
@@ -80,7 +80,7 @@ accessibility.
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 3.1 | Design tokens and components: colour, type, spacing, radii, motion, focus/hover/active/disabled. | A component gallery renders every state; contrast and focus checks pass. |
+| 3.1 | Design tokens and components: colour, type, spacing, radii, motion, focus/hover/active/disabled. | A component gallery renders every state; the layout stays usable at 360 × 260; contrast and focus checks pass. |
 | 3.2 | Settings UI: Standard/Expert/Advanced, search, reset, apply-mode badges, restart banner. | Every row maps to a schema entry with a real apply path; no dead control. |
 | 3.3 | Error states with details and next action; loading and empty states finalised. | Error matrix passes; copy is reviewed; no raw engine string as the primary message. |
 | 3.4 | About and diagnostics: versions, renderer, display, scale, hwdec, codecs, drops, copy. | Snapshot contains the required fields and no file paths at info level. |

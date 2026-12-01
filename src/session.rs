@@ -88,8 +88,8 @@ pub struct WindowGeometry {
 }
 
 impl WindowGeometry {
-    const MIN_WIDTH: f32 = 640.0;
-    const MIN_HEIGHT: f32 = 400.0;
+    pub const MIN_WIDTH: f32 = 360.0;
+    pub const MIN_HEIGHT: f32 = 260.0;
     const MAX_SIZE: f32 = 16_384.0;
     const MAX_POSITION: i32 = 32_767;
 
@@ -483,8 +483,8 @@ mod tests {
             maximized: false,
         }
         .sanitized();
-        assert_eq!(geometry.width, 640.0);
-        assert_eq!(geometry.height, 400.0);
+        assert_eq!(geometry.width, 360.0);
+        assert_eq!(geometry.height, 260.0);
         assert_eq!(geometry.x, -32_767);
         assert_eq!(geometry.y, 32_767);
     }

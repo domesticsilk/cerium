@@ -34,6 +34,8 @@ pub struct UiCallbacks {
     pub on_speed: Box<dyn FnMut(f64)>,
     pub on_loop: Box<dyn FnMut(LoopMode)>,
     pub on_fullscreen: Box<dyn FnMut()>,
+    pub on_stop: Box<dyn FnMut()>,
+    pub on_pin: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
     pub on_track: TrackCallback,
@@ -61,14 +63,73 @@ const WINDOW_BUTTON: f32 = 40.0;
 const FOOTER: f32 = 118.0;
 const RESIZE_MARGIN: f32 = 8.0;
 
-fn title_drag_rect(area: Rect) -> Rect {
-    let width = (area.width() - WINDOW_BUTTON * 3.0).max(0.0);
+fn reduced_motion_id() -> Id {
+    Id::unique("cerium-reduced-motion")
+}
+
+pub fn set_reduced_motion(ctx: &egui::Context, reduced: bool) {
+    ctx.data_mut(|data| data.insert_temp(reduced_motion_id(), reduced));
+}
+
+/// Animation value that snaps when the reduced-motion setting is on.
+pub fn motion(ctx: &egui::Context, id: Id, on: bool, time: f32) -> f32 {
+    let reduced = ctx
+        .data(|data| data.get_temp::<bool>(reduced_motion_id()))
+        .unwrap_or(false);
+    if reduced {
+        if on {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        ctx.animate_bool_with_time(id, on, time)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowButton {
+    Pin,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+const PIN_BUTTONS: [WindowButton; 4] = [
+    WindowButton::Pin,
+    WindowButton::Minimize,
+    WindowButton::Maximize,
+    WindowButton::Close,
+];
+const PLAIN_BUTTONS: [WindowButton; 3] = [
+    WindowButton::Minimize,
+    WindowButton::Maximize,
+    WindowButton::Close,
+];
+
+fn window_buttons_for(pin_supported: bool) -> &'static [WindowButton] {
+    if pin_supported {
+        &PIN_BUTTONS
+    } else {
+        &PLAIN_BUTTONS
+    }
+}
+
+fn title_drag_rect(area: Rect, buttons: usize) -> Rect {
+    let width = (area.width() - WINDOW_BUTTON * buttons as f32).max(0.0);
     Rect::from_min_size(area.min, Vec2::new(width, TITLE_BAR))
 }
 
-fn window_button_rect(area: Rect, index: usize) -> Rect {
-    let left = area.right() - WINDOW_BUTTON * (3 - index) as f32;
+fn window_button_rect(area: Rect, index: usize, buttons: usize) -> Rect {
+    let left = area.right() - WINDOW_BUTTON * (buttons - index) as f32;
     Rect::from_min_size(egui::pos2(left, area.top()), Vec2::splat(WINDOW_BUTTON))
+}
+
+fn stage_rect(area: Rect) -> Rect {
+    Rect::from_min_max(
+        egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR),
+        egui::pos2(area.right() - 24.0, area.bottom() - FOOTER),
+    )
 }
 
 fn video_click_rect(area: Rect) -> Rect {
@@ -181,21 +242,32 @@ fn handle_resize(ui: &Ui, area: Rect, enabled: bool) {
 fn draw_window_icon(
     painter: &egui::Painter,
     rect: Rect,
-    index: usize,
+    kind: WindowButton,
     maximized: bool,
     color: Color32,
 ) {
     let center = rect.center();
     let stroke = Stroke::new(1.5, color);
     let segment = |a: egui::Pos2, b: egui::Pos2| painter.line_segment([a, b], stroke);
-    match index {
-        0 => {
+    match kind {
+        WindowButton::Pin => {
+            painter.circle_stroke(egui::pos2(center.x, center.y - 4.0), 3.5, stroke);
+            segment(
+                egui::pos2(center.x, center.y - 0.5),
+                egui::pos2(center.x, center.y + 4.5),
+            );
+            segment(
+                egui::pos2(center.x - 4.5, center.y + 5.0),
+                egui::pos2(center.x + 4.5, center.y + 5.0),
+            );
+        }
+        WindowButton::Minimize => {
             segment(
                 egui::pos2(center.x - 6.0, center.y + 3.0),
                 egui::pos2(center.x + 6.0, center.y + 3.0),
             );
         }
-        1 if maximized => {
+        WindowButton::Maximize if maximized => {
             painter.rect_stroke(
                 Rect::from_min_size(egui::pos2(center.x - 6.0, center.y - 6.0), Vec2::splat(9.0)),
                 1.0,
@@ -209,7 +281,7 @@ fn draw_window_icon(
                 StrokeKind::Inside,
             );
         }
-        1 => {
+        WindowButton::Maximize => {
             painter.rect_stroke(
                 Rect::from_center_size(center, Vec2::splat(11.0)),
                 1.0,
@@ -217,7 +289,7 @@ fn draw_window_icon(
                 StrokeKind::Inside,
             );
         }
-        _ => {
+        WindowButton::Close => {
             let d = 5.0;
             segment(
                 egui::pos2(center.x - d, center.y - d),
@@ -235,6 +307,8 @@ fn window_buttons(
     ui: &mut Ui,
     area: Rect,
     maximized: bool,
+    pinned: bool,
+    pin_supported: bool,
     opacity: f32,
     callbacks: &mut UiCallbacks,
 ) {
@@ -242,41 +316,63 @@ fn window_buttons(
         return;
     }
     let painter = ui.painter().clone();
-    for (index, slot) in [
-        (0usize, &mut callbacks.on_minimize),
-        (1, &mut callbacks.on_maximize),
-        (2, &mut callbacks.on_close),
-    ] {
-        let rect = window_button_rect(area, index);
-        let response = ui.interact(
-            rect,
-            ui.scope_id().with(("window-button", index)),
-            Sense::click(),
-        );
-        let label = match index {
-            0 => "Minimize",
-            1 => "Maximize",
-            _ => "Close",
+    let buttons = window_buttons_for(pin_supported);
+    let count = buttons.len();
+    for (index, kind) in buttons.iter().copied().enumerate() {
+        let rect = window_button_rect(area, index, count);
+        let id = ui.scope_id().with(("window-button", index));
+        let response = ui.interact(rect, id, Sense::click());
+        let label = match kind {
+            WindowButton::Pin => "Always on top",
+            WindowButton::Minimize => "Minimize",
+            WindowButton::Maximize => "Maximize",
+            WindowButton::Close => "Close",
         };
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        let close = index == 2;
+        if kind == WindowButton::Pin {
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, pinned, label)
+            });
+        } else {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        }
+        let close = kind == WindowButton::Close;
+        let hover = motion(ui.ctx(), id.with("hover"), response.hovered(), 0.12);
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if kind == WindowButton::Pin && pinned {
+            painter.rect_filled(rect, 0.0, fade(theme::accent_soft(), opacity));
+        }
+        if hover > 0.01 {
             let background = if close {
                 theme::danger_soft()
             } else {
                 theme::raised()
             };
-            painter.rect_filled(rect, 0.0, fade(background, opacity));
+            painter.rect_filled(rect, 0.0, fade(background, opacity * hover));
         }
-        let color = if close && response.hovered() {
+        let color = if close && hover > 0.5 {
             theme::danger()
+        } else if kind == WindowButton::Pin && pinned {
+            theme::accent()
         } else {
             theme::foreground()
         };
-        draw_window_icon(&painter, rect, index, maximized, fade(color, opacity));
+        draw_window_icon(&painter, rect, kind, maximized, fade(color, opacity));
         if response.clicked() {
-            (**slot)();
+            match kind {
+                WindowButton::Pin => (callbacks.on_pin)(),
+                WindowButton::Minimize => (callbacks.on_minimize)(),
+                WindowButton::Maximize => (callbacks.on_maximize)(),
+                WindowButton::Close => (callbacks.on_close)(),
+            }
+        }
+        if kind == WindowButton::Pin {
+            response.on_hover_text(if pinned {
+                "Unpin always on top"
+            } else {
+                "Always on top"
+            });
         }
     }
 }
@@ -352,15 +448,19 @@ pub fn root_ui(
     callbacks: &mut UiCallbacks,
     render: Option<&Arc<RenderSession>>,
     fullscreen: bool,
+    pinned: bool,
+    pin_supported: bool,
     recents: &[RecentFile],
     thumbnails: &mut Thumbnailer,
     reduced_motion: bool,
 ) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
+    let stage = stage_rect(area);
     let view = view_for_state(state);
     let hovering = ctx.input(|input| input.raw.hovered_files.len());
     let opacity = chrome_opacity(&ctx, state, area, reduced_motion);
+    set_reduced_motion(&ctx, reduced_motion);
 
     if opacity < 0.02 && state.playing {
         ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -411,13 +511,23 @@ pub fn root_ui(
         );
     }
 
-    let title = short(&title(state), 64);
+    let title_font = theme::semibold(12.5);
+    let button_count = window_buttons_for(pin_supported).len();
+    let title_room =
+        (window_button_rect(area, 0, button_count).left() - area.left() - 36.0).max(48.0);
+    let title = controls::fit_text(
+        ui.painter(),
+        short(&title(state), 64),
+        title_font.clone(),
+        theme::tertiary(),
+        title_room,
+    );
     if view == View::Empty {
         ui.painter().text(
             egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
             Align2::LEFT_CENTER,
             &title,
-            theme::semibold(12.5),
+            title_font,
             fade(theme::tertiary(), 0.9),
         );
     } else if opacity > 0.01 {
@@ -425,7 +535,7 @@ pub fn root_ui(
             ui.painter(),
             egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
             &title,
-            theme::semibold(12.5),
+            title_font,
             fade(theme::foreground(), 0.86 * opacity),
             opacity,
         );
@@ -435,20 +545,35 @@ pub fn root_ui(
         let clickable = video_click_rect(area);
         let click = ui.interact(clickable, ui.scope_id().with("video-click"), Sense::click());
         let center_clicked =
-            controls::center_transport(ui, area.center(), state.playing, opacity, callbacks);
+            controls::center_transport(ui, stage.center(), state.playing, opacity, callbacks);
         if click.clicked() && !center_clicked {
             (callbacks.on_toggle_play)();
         }
         if click.double_clicked() && !center_clicked {
             (callbacks.on_fullscreen)();
         }
+        surface_menu(&click, state, fullscreen, pinned, pin_supported, callbacks);
     } else if view == View::AudioOnly {
-        audio_art(ui, area, &title);
+        let background = ui.interact(area, ui.scope_id().with("audio-background"), Sense::click());
+        audio_art(ui, stage, &title);
+        let transport_y = if stage.height() < 240.0 {
+            stage.bottom() - 30.0
+        } else {
+            stage.center().y + 42.0
+        };
         controls::center_transport(
             ui,
-            egui::pos2(area.center().x, area.center().y + 42.0),
+            egui::pos2(stage.center().x, transport_y),
             state.playing,
             opacity,
+            callbacks,
+        );
+        surface_menu(
+            &background,
+            state,
+            fullscreen,
+            pinned,
+            pin_supported,
             callbacks,
         );
     } else if view == View::Loading {
@@ -471,7 +596,7 @@ pub fn root_ui(
 
     if !fullscreen {
         let drag = ui.interact(
-            title_drag_rect(area),
+            title_drag_rect(area, button_count),
             ui.scope_id().with("title-bar"),
             Sense::click_and_drag(),
         );
@@ -488,7 +613,15 @@ pub fn root_ui(
             (callbacks.on_maximize)();
         }
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        window_buttons(ui, area, maximized, opacity, callbacks);
+        window_buttons(
+            ui,
+            area,
+            maximized,
+            pinned,
+            pin_supported,
+            opacity,
+            callbacks,
+        );
     }
 
     if !fullscreen {
@@ -503,6 +636,72 @@ pub fn root_ui(
 
     let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
     handle_resize(ui, area, !maximized);
+}
+
+/// Right-click on the picture: the actions a viewer reaches for, flat and real.
+fn surface_menu(
+    response: &egui::Response,
+    state: &PlaybackState,
+    fullscreen: bool,
+    pinned: bool,
+    pin_supported: bool,
+    callbacks: &mut UiCallbacks,
+) {
+    egui::Popup::context_menu(response).show(|ui| {
+        ui.set_width(190.0);
+        // On a music-sized window the full menu is taller than the window;
+        // scroll it rather than letting it run off the edge.
+        let max_height = (ui.ctx().content_rect().height() - 24.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if controls::menu_row(ui, if state.playing { "Pause" } else { "Play" }, false) {
+                    (callbacks.on_toggle_play)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "Stop", false) {
+                    (callbacks.on_stop)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "Open file…", false) {
+                    (callbacks.on_open_file)();
+                    ui.close();
+                }
+                ui.separator();
+                controls::track_menus(ui, state, callbacks);
+                ui.separator();
+                if controls::menu_row(
+                    ui,
+                    if fullscreen {
+                        "Exit fullscreen"
+                    } else {
+                        "Fullscreen"
+                    },
+                    false,
+                ) {
+                    (callbacks.on_fullscreen)();
+                    ui.close();
+                }
+                if pin_supported && controls::menu_row(ui, "Always on top", pinned) {
+                    (callbacks.on_pin)();
+                    ui.close();
+                }
+                ui.separator();
+                if controls::menu_row(ui, "Settings…", false) {
+                    (callbacks.on_settings)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "Shortcuts…", false) {
+                    (callbacks.on_shortcuts)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "About Cerium", false) {
+                    (callbacks.on_about)();
+                    ui.close();
+                }
+            });
+    });
 }
 
 /// Full-window settings page: the host draws the window chrome, the editor
@@ -520,7 +719,7 @@ pub fn settings_page(
 
     if !fullscreen {
         let drag = ui.interact(
-            title_drag_rect(area),
+            title_drag_rect(area, PLAIN_BUTTONS.len()),
             ui.scope_id().with("settings-title-bar"),
             Sense::click_and_drag(),
         );
@@ -537,7 +736,7 @@ pub fn settings_page(
             (callbacks.on_maximize)();
         }
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        window_buttons(ui, area, maximized, 1.0, callbacks);
+        window_buttons(ui, area, maximized, false, false, 1.0, callbacks);
     }
     ui.painter().text(
         egui::pos2(area.left() + 16.0, area.top() + TITLE_BAR / 2.0),
@@ -590,7 +789,7 @@ pub fn about_panel(
     let modal = egui::Modal::new(Id::unique("cerium-about"))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 520.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("About Cerium")
@@ -637,7 +836,9 @@ pub fn about_panel(
             ui.separator();
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(
+                    (ui.ctx().content_rect().height() - 200.0).clamp(80.0, 260.0),
+                )
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.label(
@@ -744,50 +945,84 @@ fn shadowed_text(
     painter.text(pos, Align2::LEFT_TOP, text, font, color);
 }
 
-fn audio_art(ui: &Ui, area: Rect, title: &str) {
-    let center = area.center();
+fn audio_art(ui: &Ui, stage: Rect, title: &str) {
+    let center = stage.center();
     let painter = ui.painter();
-    waveform(
-        painter,
-        egui::pos2(center.x, center.y - 108.0),
-        theme::tertiary(),
-    );
-    painter.text(
-        egui::pos2(center.x, center.y - 54.0),
-        Align2::CENTER_CENTER,
-        title,
-        theme::display(22.0),
-        theme::foreground(),
-    );
-    painter.text(
-        egui::pos2(center.x, center.y - 31.0),
-        Align2::CENTER_CENTER,
-        "Audio file",
-        theme::sans(11.5),
-        theme::tertiary(),
-    );
+    if stage.height() >= 240.0 {
+        waveform(
+            painter,
+            egui::pos2(center.x, center.y - 108.0),
+            theme::tertiary(),
+        );
+        painter.text(
+            egui::pos2(center.x, center.y - 54.0),
+            Align2::CENTER_CENTER,
+            title,
+            theme::display(22.0),
+            theme::foreground(),
+        );
+        painter.text(
+            egui::pos2(center.x, center.y - 31.0),
+            Align2::CENTER_CENTER,
+            "Audio file",
+            theme::sans(11.5),
+            theme::tertiary(),
+        );
+    } else {
+        painter.text(
+            egui::pos2(center.x, stage.top() + 22.0),
+            Align2::CENTER_CENTER,
+            title,
+            theme::display(18.0),
+            theme::foreground(),
+        );
+        painter.text(
+            egui::pos2(center.x, stage.top() + 42.0),
+            Align2::CENTER_CENTER,
+            "Audio file",
+            theme::sans(11.5),
+            theme::tertiary(),
+        );
+    }
 }
 
 fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[RecentFile]) {
     let center = area.center();
-    let lift = if recents.is_empty() { 0.0 } else { 70.0 };
+    let compact = area.width() < 440.0 || area.height() < 360.0;
+    let lift = if recents.is_empty() || compact {
+        0.0
+    } else {
+        70.0
+    };
     let painter = ui.painter();
-    crate::brand::mark(
-        painter,
-        egui::pos2(center.x, center.y - 120.0 - lift),
-        40.0,
-        theme::BRAND_PAPER,
-        theme::BRAND_AMBER,
-    );
+    if !compact {
+        crate::brand::mark(
+            painter,
+            egui::pos2(center.x, center.y - 120.0 - lift),
+            40.0,
+            theme::BRAND_PAPER,
+            theme::BRAND_AMBER,
+        );
+    }
+    let title_y = if compact {
+        center.y - 44.0
+    } else {
+        center.y - 78.0 - lift
+    };
     painter.text(
-        egui::pos2(center.x, center.y - 78.0 - lift),
+        egui::pos2(center.x, title_y),
         Align2::CENTER_CENTER,
         "Cerium",
         theme::display(28.0),
         theme::foreground(),
     );
+    let hint_y = if compact {
+        center.y - 14.0
+    } else {
+        center.y - 46.0 - lift
+    };
     painter.text(
-        egui::pos2(center.x, center.y - 46.0 - lift),
+        egui::pos2(center.x, hint_y),
         Align2::CENTER_CENTER,
         "Open a file, or drop one here.",
         theme::sans(13.0),
@@ -800,12 +1035,18 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
     )
     .fill(theme::raised())
     .stroke(Stroke::new(1.0, theme::hairline()));
-    let rect = Rect::from_center_size(
-        egui::pos2(center.x, center.y - 2.0 - lift),
-        Vec2::new(132.0, 34.0),
-    );
+    let button_y = if compact {
+        center.y + 26.0
+    } else {
+        center.y - 2.0 - lift
+    };
+    let rect = Rect::from_center_size(egui::pos2(center.x, button_y), Vec2::new(132.0, 34.0));
     if ui.put(rect, button).clicked() {
         (callbacks.on_open_file)();
+    }
+
+    if compact {
+        return;
     }
 
     for (index, recent) in recents.iter().take(5).enumerate() {
@@ -1226,7 +1467,7 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
     let modal = egui::Modal::new(Id::unique("cerium-media-info"))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 520.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Media information")
@@ -1242,7 +1483,7 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
             ui.add_space(8.0);
             ui.separator();
             egui::ScrollArea::vertical()
-                .max_height(460.0)
+                .max_height((ui.ctx().content_rect().height() - 180.0).clamp(100.0, 460.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (title, rows) in [
@@ -1292,7 +1533,8 @@ mod tests {
     use super::theme::accent;
     use super::{
         chrome_opacity, display_text, error_details, error_title, keeps_last_frame, lerp_opacity,
-        resize_direction, title_drag_rect, video_click_rect, window_button_rect, TITLE_BAR,
+        resize_direction, title_drag_rect, video_click_rect, window_button_rect, PIN_BUTTONS,
+        PLAIN_BUTTONS, TITLE_BAR,
     };
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
     use std::path::PathBuf;
@@ -1414,13 +1656,24 @@ mod tests {
     fn window_buttons_never_overlap_the_video_or_the_drag_area() {
         let area = window_area();
         let video = video_click_rect(area);
-        let drag = title_drag_rect(area);
-        for index in 0..3 {
-            let button = window_button_rect(area, index);
-            assert!(button.bottom() <= video.top(), "button {index}");
-            assert!(button.left() >= drag.right(), "button {index}");
-            assert!(button.bottom() <= area.top() + TITLE_BAR);
+        for count in [PLAIN_BUTTONS.len(), PIN_BUTTONS.len()] {
+            let drag = title_drag_rect(area, count);
+            for index in 0..count {
+                let button = window_button_rect(area, index, count);
+                assert!(button.bottom() <= video.top(), "button {index}");
+                assert!(button.left() >= drag.right(), "button {index}");
+                assert!(button.bottom() <= area.top() + TITLE_BAR);
+            }
         }
+    }
+
+    #[test]
+    fn pin_adds_a_fourth_slot_and_keeps_the_row_flush() {
+        let area = window_area();
+        let close = window_button_rect(area, 3, 4);
+        assert_eq!(close.right(), area.right());
+        assert_eq!(window_button_rect(area, 0, 4).left(), area.right() - 160.0);
+        assert_eq!(window_button_rect(area, 0, 3).left(), area.right() - 120.0);
     }
 
     fn callbacks() -> super::UiCallbacks {
@@ -1432,6 +1685,8 @@ mod tests {
             on_speed: Box::new(|_| {}),
             on_loop: Box::new(|_| {}),
             on_fullscreen: Box::new(|| {}),
+            on_stop: Box::new(|| {}),
+            on_pin: Box::new(|| {}),
             on_playlist_select: Box::new(|_| {}),
             on_playlist_remove: Box::new(|_| {}),
             on_track: Box::new(|_, _| {}),
@@ -1512,6 +1767,8 @@ mod tests {
                         &mut callbacks,
                         None,
                         false,
+                        true,
+                        true,
                         &[],
                         &mut thumbs,
                         false,
@@ -1528,6 +1785,7 @@ mod tests {
             "Fullscreen",
             "Playlist",
             "Playback speed",
+            "Always on top",
             "Minimize",
             "Maximize",
             "Close",
@@ -1538,6 +1796,7 @@ mod tests {
             );
         }
         assert_eq!(labeled(&nodes, "Play").role(), egui::Role::Button);
+        assert_eq!(labeled(&nodes, "Always on top").role(), egui::Role::Button);
         assert_eq!(labeled(&nodes, "Seek").role(), egui::Role::Slider);
         assert_eq!(labeled(&nodes, "Seek").numeric_value(), Some(0.0));
         assert_eq!(labeled(&nodes, "Volume").role(), egui::Role::Slider);
