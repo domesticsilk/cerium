@@ -121,6 +121,8 @@ pub enum Action {
     ToggleFullscreen,
     Loop,
     Shuffle,
+    MovePlaylistUp,
+    MovePlaylistDown,
     Rotate,
     FlipHorizontal,
     FlipVertical,
@@ -164,6 +166,8 @@ impl Action {
         Self::ToggleFullscreen,
         Self::Loop,
         Self::Shuffle,
+        Self::MovePlaylistUp,
+        Self::MovePlaylistDown,
         Self::Rotate,
         Self::FlipHorizontal,
         Self::FlipVertical,
@@ -207,6 +211,8 @@ impl Action {
             Self::ToggleFullscreen => "fullscreen",
             Self::Loop => "loop",
             Self::Shuffle => "shuffle",
+            Self::MovePlaylistUp => "playlist_up",
+            Self::MovePlaylistDown => "playlist_down",
             Self::Rotate => "rotate",
             Self::FlipHorizontal => "flip_horizontal",
             Self::FlipVertical => "flip_vertical",
@@ -251,6 +257,8 @@ impl Action {
             Self::ToggleFullscreen => "Fullscreen",
             Self::Loop => "Loop",
             Self::Shuffle => "Shuffle",
+            Self::MovePlaylistUp => "Move playlist item up",
+            Self::MovePlaylistDown => "Move playlist item down",
             Self::Rotate => "Rotate 90° right",
             Self::FlipHorizontal => "Flip horizontally",
             Self::FlipVertical => "Flip vertically",
@@ -295,6 +303,8 @@ impl Action {
             Self::ToggleFullscreen => &["F"],
             Self::Loop => &["L"],
             Self::Shuffle => &["Shift+S"],
+            Self::MovePlaylistUp => &["Alt+Up"],
+            Self::MovePlaylistDown => &["Alt+Down"],
             Self::Rotate => &["R"],
             Self::FlipHorizontal => &["Shift+H"],
             Self::FlipVertical => &["Shift+V"],
@@ -644,6 +654,14 @@ mod tests {
         assert_eq!(
             keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
             Some(Action::TogglePlay)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::ArrowUp, &egui::Modifiers::ALT),
+            Some(Action::MovePlaylistUp)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::ArrowDown, &egui::Modifiers::ALT),
+            Some(Action::MovePlaylistDown)
         );
         assert_eq!(
             keymap.action_for(egui::Key::ArrowLeft, &egui::Modifiers::CTRL),

@@ -115,6 +115,23 @@ impl Playlist {
         }
     }
 
+    /// Move the selected entry by `delta`; the selection follows it.
+    pub fn move_selected(&mut self, delta: isize) -> bool {
+        let Some(current) = self.current else {
+            return false;
+        };
+        let Some(target) = current.checked_add_signed(delta) else {
+            return false;
+        };
+        if target >= self.files.len() {
+            return false;
+        }
+        let path = self.files.remove(current);
+        self.files.insert(target, path);
+        self.current = Some(target);
+        true
+    }
+
     pub fn current(&self) -> Option<&Path> {
         self.current
             .and_then(|i| self.files.get(i))
@@ -200,6 +217,32 @@ mod tests {
         p.push(PathBuf::from("b.mkv"));
         assert_eq!(p.advance(), Some(PathBuf::from("b.mkv")));
         assert_eq!(p.advance(), None);
+    }
+
+    #[test]
+    fn moving_the_selection_reorders_and_follows_it() {
+        let mut p = Playlist::new();
+        for name in ["a.mkv", "b.mkv", "c.mkv"] {
+            p.push(PathBuf::from(name));
+        }
+        p.select(1);
+        assert!(p.move_selected(-1));
+        assert_eq!(
+            p.entries(),
+            &[
+                PathBuf::from("b.mkv"),
+                PathBuf::from("a.mkv"),
+                PathBuf::from("c.mkv")
+            ]
+        );
+        assert_eq!(p.index(), 0);
+        assert!(!p.move_selected(-1));
+        assert!(p.move_selected(1));
+        assert_eq!(p.index(), 1);
+        assert!(!p.move_selected(5));
+
+        let mut empty = Playlist::new();
+        assert!(!empty.move_selected(1));
     }
 
     #[test]

@@ -292,6 +292,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
 | `shuffle` | `Shift+S` | global; session only, the queue keeps its order |
+| `playlist_up` / `playlist_down` | `Alt+Up` / `Alt+Down` | global; moves the current item, saved with the session |
 | `rotate` | `R` | global |
 | `flip_horizontal` / `flip_vertical` | `Shift+H` / `Shift+V` | global |
 | `subtitle_delay_earlier` / `subtitle_delay_later` | `Alt+Left` / `Alt+Right` | global |

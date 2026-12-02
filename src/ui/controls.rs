@@ -869,22 +869,53 @@ fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
     }
 }
 
+/// Case-insensitive file-name match for the playlist filter.
+fn matches_query(name: &str, query: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query)
+}
+
 fn playlist_popup(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     response: &Response,
     playlist: &Playlist,
     callbacks: &mut UiCallbacks,
 ) {
+    let popup_id = egui::Popup::default_response_id(response);
+    let filter_id = popup_id.with("filter");
+    if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        ui.data_mut(|data| data.remove::<String>(filter_id));
+    }
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(310.0);
+            let stored = ui.data(|data| data.get_temp::<String>(filter_id));
+            let first_frame = stored.is_none();
+            let mut filter = stored.unwrap_or_default();
+            if !playlist.is_empty() {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text("Filter playlist…")
+                        .desired_width(f32::INFINITY),
+                );
+                if first_frame {
+                    edit.request_focus();
+                }
+                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+                ui.add_space(4.0);
+            }
+            let query = filter.trim().to_lowercase();
+            let mut shown = 0;
             egui::ScrollArea::vertical()
                 .max_height(300.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (index, path) in playlist.entries().iter().enumerate() {
                         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                        if !matches_query(name, &query) {
+                            continue;
+                        }
+                        shown += 1;
                         let selected = playlist.current() == Some(path.as_path());
                         let (rect, row) =
                             ui.allocate_exact_size(Vec2::new(310.0, 30.0), Sense::click());
@@ -939,6 +970,13 @@ fn playlist_popup(
                             (callbacks.on_playlist_select)(index);
                             ui.close();
                         }
+                    }
+                    if shown == 0 && !playlist.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No matches.")
+                                .font(theme::sans(12.0))
+                                .color(theme::tertiary()),
+                        );
                     }
                 });
             if !playlist.is_empty() {
@@ -1259,5 +1297,13 @@ mod tests {
     fn long_track_names_are_shortened() {
         assert_eq!(short("short", 10), "short");
         assert!(short("a very long track title", 10).ends_with('…'));
+    }
+
+    #[test]
+    fn playlist_filter_matches_case_insensitively() {
+        assert!(matches_query("Clip.MP4", ""));
+        assert!(matches_query("Clip.MP4", "clip"));
+        assert!(matches_query("Clip.MP4", "p.m"));
+        assert!(!matches_query("Clip.MP4", "other"));
     }
 }

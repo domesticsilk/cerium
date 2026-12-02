@@ -79,6 +79,8 @@ flint-spark tick.
   to the logind idle inhibitor; released on pause, stop and exit.
 - One window: a second launch hands its files to the running window over `org.cerium.Cerium` and
   exits; launching with no files brings the running window forward.
+- Playlist popup with a live file-name filter and keyboard reordering (<kbd>Alt</kbd>+<kbd>↑</kbd> /
+  <kbd>↓</kbd>); the order is saved with the session.
 - “Set as default player…” in the app menu, behind a confirmation; it rewrites the associations for
   the MIME types in the installed desktop entry through `xdg-mime`.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
@@ -173,6 +175,7 @@ Multiple paths form a playlist. Default shortcuts:
 | Previous / next chapter | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Frame step | <kbd>.</kbd> / <kbd>,</kbd> |
 | Speed down / up | <kbd>[</kbd> / <kbd>]</kbd> | Reset speed | <kbd>Backspace</kbd> |
 | Loop | <kbd>L</kbd> | Shuffle | <kbd>Shift</kbd>+<kbd>S</kbd> |
+| Playlist item up / down | <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | | |
 | Subtitles | <kbd>V</kbd> | Rotate 90° right | <kbd>R</kbd> |
 | A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Shift</kbd>+<kbd>]</kbd> | Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> |
 | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Media information | <kbd>I</kbd> |

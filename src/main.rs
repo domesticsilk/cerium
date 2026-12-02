@@ -39,6 +39,7 @@ enum Command {
     Speed(f64),
     Loop(LoopMode),
     Shuffle(bool),
+    MovePlaylist(isize),
     Rotate,
     FlipH,
     FlipV,
@@ -1250,6 +1251,13 @@ impl CeriumApp {
                     session.with_player(|player| player.set_loop(mode));
                 }
                 Command::Shuffle(on) => self.state.shuffle = on,
+                Command::MovePlaylist(delta) => {
+                    if self.playlist.move_selected(delta) {
+                        self.sync_playlist();
+                        let direction = if delta < 0 { "up" } else { "down" };
+                        self.state.notice = Some(format!("Playlist item moved {direction}."));
+                    }
+                }
                 Command::Rotate => {
                     self.state.rotation = (self.state.rotation + 90) % 360;
                     let rotation = self.state.rotation;
@@ -1652,6 +1660,9 @@ impl eframe::App for CeriumApp {
             if self.shortcuts.open {
                 continue;
             }
+            if ctx.text_edit_focused() {
+                continue;
+            }
             let seek_step = self.settings.playback.seek_step_seconds as f64;
             let fine_step = self.settings.playback.seek_step_fine_seconds as f64;
             let volume_step = self.settings.playback.volume_step as f64;
@@ -1687,6 +1698,8 @@ impl eframe::App for CeriumApp {
                 Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
                 Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
                 Some(Action::Shuffle) => self.queue.push(Command::Shuffle(!self.state.shuffle)),
+                Some(Action::MovePlaylistUp) => self.queue.push(Command::MovePlaylist(-1)),
+                Some(Action::MovePlaylistDown) => self.queue.push(Command::MovePlaylist(1)),
                 Some(Action::Rotate) => self.queue.push(Command::Rotate),
                 Some(Action::FlipHorizontal) => self.queue.push(Command::FlipH),
                 Some(Action::FlipVertical) => self.queue.push(Command::FlipV),
