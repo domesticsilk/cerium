@@ -4,6 +4,7 @@ pub mod mpris;
 pub mod player;
 pub mod playlist;
 pub mod render;
+pub mod screenshot;
 pub mod session;
 pub mod settings;
 pub mod state;

@@ -1,12 +1,15 @@
 //! The settings screen: typed rows over `Settings`, never a raw mpv option
 //! editor.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::theme;
-use crate::settings::{FrameRate, Hwdec, Settings, SubtitleAuto, Theme, VolumeLimit};
+use crate::settings::{
+    FrameRate, Hwdec, ScreenshotFormat, Settings, SubtitleAuto, Theme, VolumeLimit,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
@@ -37,11 +40,12 @@ enum Section {
     Window,
     Playlist,
     History,
+    Screenshots,
     Shortcuts,
 }
 
 impl Section {
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::Playback,
         Section::Video,
         Section::Audio,
@@ -50,6 +54,7 @@ impl Section {
         Section::Window,
         Section::Playlist,
         Section::History,
+        Section::Screenshots,
         Section::Shortcuts,
     ];
 
@@ -63,6 +68,7 @@ impl Section {
             Self::Window => "Window",
             Self::Playlist => "Playlist",
             Self::History => "History",
+            Self::Screenshots => "Screenshots",
             Self::Shortcuts => "Shortcuts",
         }
     }
@@ -941,6 +947,79 @@ impl SettingsEditor {
                                 number(ui, &mut settings.history.recent_limit, 0..=50, "");
                             if reset(ui, was) {
                                 settings.history.recent_limit = defaults.history.recent_limit;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                }
+                Section::Screenshots => {
+                    if !filter.searching() {
+                        ui.label(section_heading("Screenshots"));
+                    }
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Folder",
+                        "Empty uses Pictures/Cerium.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.screenshots.directory != defaults.screenshots.directory;
+                            let mut folder = settings
+                                .screenshots
+                                .directory
+                                .to_string_lossy()
+                                .into_owned();
+                            let mut changed = false;
+                            ui.horizontal(|ui| {
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut folder)
+                                            .desired_width(140.0)
+                                            .hint_text("Pictures/Cerium"),
+                                    )
+                                    .on_hover_text(&folder)
+                                    .changed();
+                                if ui.button("Choose…").clicked() {
+                                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                        folder = path.to_string_lossy().into_owned();
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            if changed {
+                                settings.screenshots.directory = PathBuf::from(folder);
+                            }
+                            if reset(ui, was) {
+                                settings.screenshots.directory =
+                                    defaults.screenshots.directory.clone();
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Format",
+                        "PNG is lossless; JPEG and WebP are smaller.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.screenshots.format != defaults.screenshots.format;
+                            let mut changed = enum_combo(
+                                ui,
+                                &mut settings.screenshots.format,
+                                &[
+                                    (ScreenshotFormat::Png, "PNG"),
+                                    (ScreenshotFormat::Jpeg, "JPEG"),
+                                    (ScreenshotFormat::Webp, "WebP"),
+                                ],
+                            );
+                            if reset(ui, was) {
+                                settings.screenshots.format = defaults.screenshots.format;
                                 changed = true;
                             }
                             changed

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use libmpv2::events::PropertyData;
 
-use crate::settings::VolumeLimit;
+use crate::settings::{ScreenshotFormat, VolumeLimit};
 use crate::state::{
     AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, SubtitleStyle, TrackInfo,
@@ -395,8 +395,13 @@ impl Player {
         let _ = self.mpv.set_property("hue", picture.hue);
     }
 
+    pub fn set_screenshot_format(&mut self, format: ScreenshotFormat) {
+        let _ = self.mpv.set_property("screenshot-format", format.mpv());
+    }
+
     /// Write the current frame, subtitles included, to `path`.
-    pub fn screenshot(&mut self, path: &Path) -> Result<(), PlayerError> {
+    pub fn screenshot(&mut self, path: &Path, format: ScreenshotFormat) -> Result<(), PlayerError> {
+        self.set_screenshot_format(format);
         let path = path.to_string_lossy();
         self.mpv
             .command("screenshot-to-file", &[path.as_ref(), "subtitles"])
@@ -1075,6 +1080,27 @@ mod tests {
             20.0
         );
         assert_eq!(player.handle().get_property::<f64>("hue").unwrap(), -15.0);
+    }
+
+    #[test]
+    fn screenshot_format_is_applied_before_capture() {
+        let mut player = Player::new().unwrap();
+        player.set_screenshot_format(ScreenshotFormat::Webp);
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("screenshot-format")
+                .unwrap(),
+            "webp"
+        );
+        player.set_screenshot_format(ScreenshotFormat::Jpeg);
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("screenshot-format")
+                .unwrap(),
+            "jpg"
+        );
     }
 
     #[test]

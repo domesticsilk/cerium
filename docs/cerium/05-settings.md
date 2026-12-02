@@ -132,9 +132,11 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `interface.custom_accent` | `#RRGGBB` | unset | live | palette override | Optional accent over the selected theme. Dark values are lightened until they reach 4.5:1 against `bg` and `surface`; the stored value is unchanged. Invalid hex is ignored with a warning. |
 | `playlist.restore` | bool | `true` | live | app | Restore queue and index on launch. |
 | `history.recent_limit` | int 0–50 | `15` | live | app | 0 disables the recent list; clearing history is a separate action. |
+| `screenshots.directory` | path | `""` | live | app | Empty uses `$XDG_PICTURES_DIR/Cerium`; the folder is created on demand. |
+| `screenshots.format` | enum `png`, `jpeg`, `webp` | `png` | live | `screenshot-format` | The file extension follows the choice; an existing shot is never overwritten. |
 
-Fifteen rows. If a proposed Standard row needs an explanation longer than its help text, it belongs
-in Expert.
+The Standard set stays small on purpose. If a proposed Standard row needs an explanation longer
+than its help text, it belongs in Expert.
 
 Themes change background, surface, text, hairline, accent and danger tokens together; the accent
 is tested at 4.5:1 against both `bg` and `surface`. The brand mark is not themed: it keeps the

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::state::SubtitleStyle;
@@ -18,6 +19,7 @@ pub struct Settings {
     pub window: WindowSettings,
     pub playlist: PlaylistSettings,
     pub history: HistorySettings,
+    pub screenshots: ScreenshotSettings,
     pub interface: InterfaceSettings,
     pub shortcuts: ShortcutSettings,
 }
@@ -33,6 +35,7 @@ impl Default for Settings {
             window: WindowSettings::default(),
             playlist: PlaylistSettings::default(),
             history: HistorySettings::default(),
+            screenshots: ScreenshotSettings::default(),
             interface: InterfaceSettings::default(),
             shortcuts: ShortcutSettings::default(),
         }
@@ -204,6 +207,51 @@ pub struct PlaylistSettings {
 impl Default for PlaylistSettings {
     fn default() -> Self {
         Self { restore: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenshotSettings {
+    /// Empty means `$XDG_PICTURES_DIR/Cerium`.
+    pub directory: PathBuf,
+    pub format: ScreenshotFormat,
+}
+
+impl Default for ScreenshotSettings {
+    fn default() -> Self {
+        Self {
+            directory: PathBuf::new(),
+            format: ScreenshotFormat::Png,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl ScreenshotFormat {
+    /// The name mpv expects for `screenshot-format`.
+    pub const fn mpv(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+        }
     }
 }
 
@@ -590,6 +638,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
+            "screenshots" => &["directory", "format"],
             "interface" => &[
                 "scale",
                 "reduced_motion",

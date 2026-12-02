@@ -1007,38 +1007,24 @@ impl CeriumApp {
         });
     }
 
-    /// `Pictures/<name> <hh-mm-ss>.png`, never overwriting an earlier shot.
+    /// `{stem} {hh-mm-ss}.{ext}` in the configured folder, never overwriting a shot.
     fn screenshot_target(&self) -> Result<PathBuf, String> {
         let media = self
             .state
             .path
             .as_deref()
             .ok_or_else(|| "Open a video first.".to_string())?;
-        let stem = media
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("cerium");
-        let total = self.state.position.max(0.0) as u64;
-        let time = format!(
-            "{:02}-{:02}-{:02}",
-            total / 3600,
-            (total % 3600) / 60,
-            total % 60
-        );
-        let dir = std::env::var_os("XDG_PICTURES_DIR")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures")))
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Cerium");
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
-        let mut target = dir.join(format!("{stem} {time}.png"));
-        let mut copy = 2;
-        while target.exists() {
-            target = dir.join(format!("{stem} {time} ({copy}).png"));
-            copy += 1;
-        }
-        Ok(target)
+        let directory = if self.settings.screenshots.directory.as_os_str().is_empty() {
+            cerium::screenshot::default_directory()
+        } else {
+            self.settings.screenshots.directory.clone()
+        };
+        cerium::screenshot::target(
+            media,
+            self.state.position,
+            &directory,
+            self.settings.screenshots.format,
+        )
     }
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
@@ -1365,16 +1351,19 @@ impl CeriumApp {
                     session.with_player(|player| player.apply_subtitle_settings(style));
                 }
                 Command::Screenshot => match self.screenshot_target() {
-                    Ok(target) => match session.with_player(|player| player.screenshot(&target)) {
-                        Some(Ok(())) => {
-                            self.state.notice =
-                                Some(format!("Screenshot saved to {}", target.display()));
+                    Ok(target) => {
+                        let format = self.settings.screenshots.format;
+                        match session.with_player(|player| player.screenshot(&target, format)) {
+                            Some(Ok(())) => {
+                                self.state.notice =
+                                    Some(format!("Screenshot saved to {}", target.display()));
+                            }
+                            Some(Err(error)) => {
+                                self.state.notice = Some(format!("Screenshot failed: {error}"));
+                            }
+                            None => {}
                         }
-                        Some(Err(error)) => {
-                            self.state.notice = Some(format!("Screenshot failed: {error}"));
-                        }
-                        None => {}
-                    },
+                    }
                     Err(message) => self.state.notice = Some(message),
                 },
                 Command::ExportPlaylist => {
