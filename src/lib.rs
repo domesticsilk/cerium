@@ -10,6 +10,7 @@ pub mod render;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
+pub mod shaders;
 pub mod state;
 pub mod thumbs;
 pub mod time;
