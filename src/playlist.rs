@@ -132,6 +132,24 @@ impl Playlist {
         Some(path)
     }
 
+    /// A random index other than the current one; `random` is caller-supplied
+    /// so the pick is testable. `None` with fewer than two entries.
+    pub fn shuffled_index(&self, random: u64) -> Option<usize> {
+        let len = self.files.len();
+        if len < 2 {
+            return None;
+        }
+        let current = self.current.unwrap_or(0);
+        let pick = (random % (len as u64 - 1)) as usize;
+        Some(if pick >= current { pick + 1 } else { pick })
+    }
+
+    pub fn advance_shuffled(&mut self, random: u64) -> Option<PathBuf> {
+        let next = self.shuffled_index(random)?;
+        self.current = Some(next);
+        self.files.get(next).cloned()
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }
@@ -182,6 +200,24 @@ mod tests {
         p.push(PathBuf::from("b.mkv"));
         assert_eq!(p.advance(), Some(PathBuf::from("b.mkv")));
         assert_eq!(p.advance(), None);
+    }
+
+    #[test]
+    fn shuffle_never_picks_the_current_entry() {
+        let mut p = Playlist::new();
+        for name in ["a.mkv", "b.mkv", "c.mkv"] {
+            p.push(PathBuf::from(name));
+        }
+        p.select(1);
+        // len 3: random % 2 picks one of the two others.
+        assert_eq!(p.shuffled_index(0), Some(0));
+        assert_eq!(p.shuffled_index(1), Some(2));
+        assert_eq!(p.advance_shuffled(1), Some(PathBuf::from("c.mkv")));
+        assert_eq!(p.index(), 2);
+        assert_eq!(p.advance_shuffled(0), Some(PathBuf::from("a.mkv")));
+
+        p.replace(vec![PathBuf::from("only.mkv")]);
+        assert_eq!(p.advance_shuffled(7), None);
     }
 
     #[test]

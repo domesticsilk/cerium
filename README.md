@@ -40,7 +40,7 @@ flint-spark tick.
   software fallback.
 - Asynchronous loading; typed error screens with details, a next action and a copy button.
 - Play, pause, stop and replay; frame stepping forward and backward.
-- Speed from 0.25× to 4× with pitch correction; loop off, file or playlist, always visible.
+- Speed from 0.25× to 4× with pitch correction; loop off, file or playlist, plus shuffle, always visible.
 - Seek bar with chapter markers and frame thumbnails on hover; the previous thumbnail stays visible
   and blurs while the next one loads.
 - Chapters list and previous/next chapter, with the current title in the chrome.
@@ -164,13 +164,13 @@ Multiple paths form a playlist. Default shortcuts:
 | Fullscreen | <kbd>F</kbd> | Leave fullscreen | <kbd>Esc</kbd> |
 | Previous / next chapter | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Frame step | <kbd>.</kbd> / <kbd>,</kbd> |
 | Speed down / up | <kbd>[</kbd> / <kbd>]</kbd> | Reset speed | <kbd>Backspace</kbd> |
-| Loop | <kbd>L</kbd> | Subtitles | <kbd>V</kbd> |
-| A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Shift</kbd>+<kbd>]</kbd> | Rotate 90° right | <kbd>R</kbd> |
-| Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| Loop | <kbd>L</kbd> | Shuffle | <kbd>Shift</kbd>+<kbd>S</kbd> |
+| Subtitles | <kbd>V</kbd> | Rotate 90° right | <kbd>R</kbd> |
+| A–B loop: set A / B | <kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Shift</kbd>+<kbd>]</kbd> | Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> |
+| Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Media information | <kbd>I</kbd> |
 | Subtitle delay earlier / later | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Audio delay earlier / later | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> |
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
-| Media information | <kbd>I</kbd> | Picture adjustments | <kbd>P</kbd> |
-| Quit | <kbd>Q</kbd> | | |
+| Picture adjustments | <kbd>P</kbd> | Quit | <kbd>Q</kbd> |
 
 Bindings can be remapped in the shortcut editor; reserved keys stay fixed. The full reference is in
 [`docs/cerium/05-settings.md`](docs/cerium/05-settings.md#9-shortcut-schema).

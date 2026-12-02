@@ -291,6 +291,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `chapter_prev` / `chapter_next` | `Ctrl+Left` / `Ctrl+Right` | global, `playback.chapter_skip` |
 | `frame_step` / `frame_back` | `.` / `,` | global |
 | `loop` | `L` | global |
+| `shuffle` | `Shift+S` | global; session only, the queue keeps its order |
 | `rotate` | `R` | global |
 | `flip_horizontal` / `flip_vertical` | `Shift+H` / `Shift+V` | global |
 | `subtitle_delay_earlier` / `subtitle_delay_later` | `Alt+Left` / `Alt+Right` | global |

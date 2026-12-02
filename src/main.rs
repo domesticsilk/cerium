@@ -36,6 +36,7 @@ enum Command {
     Volume(f64),
     Speed(f64),
     Loop(LoopMode),
+    Shuffle(bool),
     Rotate,
     FlipH,
     FlipV,
@@ -321,6 +322,10 @@ impl CeriumApp {
             on_loop: Box::new({
                 let q = queue.clone();
                 move |mode| q.push(Command::Loop(mode))
+            }),
+            on_shuffle: Box::new({
+                let q = queue.clone();
+                move |on| q.push(Command::Shuffle(on))
             }),
             on_rotate: Box::new({
                 let q = queue.clone();
@@ -931,8 +936,13 @@ impl CeriumApp {
                 mpris::Request::PlayPause => self.queue.push(Command::TogglePlay),
                 mpris::Request::Stop => self.queue.push(Command::Stop),
                 mpris::Request::Next => {
-                    let next = self.playlist.index() + 1;
-                    if next < self.playlist.len() {
+                    let next = if self.state.shuffle {
+                        self.playlist.shuffled_index(random_u64())
+                    } else {
+                        let next = self.playlist.index() + 1;
+                        (next < self.playlist.len()).then_some(next)
+                    };
+                    if let Some(next) = next {
                         self.queue.push(Command::Select(next));
                     }
                 }
@@ -963,6 +973,7 @@ impl CeriumApp {
                     self.queue.push(Command::Volume(fraction * limit));
                 }
                 mpris::Request::SetLoop(mode) => self.queue.push(Command::Loop(mode)),
+                mpris::Request::SetShuffle(on) => self.queue.push(Command::Shuffle(on)),
                 mpris::Request::Raise => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -997,6 +1008,7 @@ impl CeriumApp {
             duration: self.state.duration,
             volume,
             loop_status: self.state.loop_mode,
+            shuffle: self.state.shuffle,
             title,
             artist: self.state.track_artist.clone(),
             album: self.state.track_album.clone(),
@@ -1178,6 +1190,7 @@ impl CeriumApp {
                     self.state.loop_mode = mode;
                     session.with_player(|player| player.set_loop(mode));
                 }
+                Command::Shuffle(on) => self.state.shuffle = on,
                 Command::Rotate => {
                     self.state.rotation = (self.state.rotation + 90) % 360;
                     let rotation = self.state.rotation;
@@ -1431,7 +1444,12 @@ impl CeriumApp {
         let Some(session) = &self.session else {
             return;
         };
-        if let Some(next) = self.playlist.advance() {
+        let next = if self.state.shuffle {
+            self.playlist.advance_shuffled(random_u64())
+        } else {
+            self.playlist.advance()
+        };
+        if let Some(next) = next {
             self.resume_at = self.resume_target(&next);
             let result = session.with_player(|player| player.load(&next, &mut self.state));
             if let Some(Err(error)) = result {
@@ -1586,6 +1604,7 @@ impl eframe::App for CeriumApp {
                 Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                 Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
                 Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
+                Some(Action::Shuffle) => self.queue.push(Command::Shuffle(!self.state.shuffle)),
                 Some(Action::Rotate) => self.queue.push(Command::Rotate),
                 Some(Action::FlipHorizontal) => self.queue.push(Command::FlipH),
                 Some(Action::FlipVertical) => self.queue.push(Command::FlipV),
@@ -1886,6 +1905,14 @@ fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: boo
             geometry.y as f32,
         )));
     }
+}
+
+/// Shuffle only needs a fresh seed per pick, not a PRNG.
+fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
 }
 
 fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {

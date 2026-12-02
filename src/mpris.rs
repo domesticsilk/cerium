@@ -35,6 +35,7 @@ pub enum Request {
     /// 0.0–1.0 against the configured volume limit.
     SetVolume(f64),
     SetLoop(LoopMode),
+    SetShuffle(bool),
     Raise,
     Quit,
 }
@@ -51,6 +52,7 @@ pub struct Snapshot {
     /// Normalized 0.0–1.0 against the configured volume limit.
     pub volume: f64,
     pub loop_status: LoopMode,
+    pub shuffle: bool,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -67,6 +69,7 @@ impl Snapshot {
             && self.duration == other.duration
             && self.volume == other.volume
             && self.loop_status == other.loop_status
+            && self.shuffle == other.shuffle
             && self.title == other.title
             && self.artist == other.artist
             && self.album == other.album
@@ -77,7 +80,7 @@ impl Snapshot {
     }
 
     fn can_go_next(&self) -> bool {
-        self.index + 1 < self.count
+        (self.shuffle && self.count > 1) || self.index + 1 < self.count
     }
 
     fn can_go_previous(&self) -> bool {
@@ -319,7 +322,12 @@ impl Player {
 
     #[zbus(property)]
     fn shuffle(&self) -> bool {
-        false
+        self.snapshot().shuffle
+    }
+
+    #[zbus(property)]
+    fn set_shuffle(&self, shuffle: bool) {
+        send(&self.requests, Request::SetShuffle(shuffle));
     }
 
     #[zbus(property)]
@@ -490,6 +498,7 @@ mod tests {
             duration: 120.0,
             volume: 0.7,
             loop_status: LoopMode::Playlist,
+            shuffle: false,
             title: "clip".to_string(),
             artist: "Artist".to_string(),
             album: "Album".to_string(),

@@ -247,6 +247,8 @@ pub struct PlaybackState {
     pub duration: f64,
     pub speed: f64,
     pub loop_mode: LoopMode,
+    /// Session-only random next selection; the visible queue keeps its order.
+    pub shuffle: bool,
     pub chapters: Vec<Chapter>,
     pub chapter: Option<usize>,
     /// Session-only A and B points for the A–B loop, in seconds.
@@ -297,6 +299,7 @@ impl Default for PlaybackState {
             duration: 0.0,
             speed: 1.0,
             loop_mode: LoopMode::Off,
+            shuffle: false,
             chapters: Vec::new(),
             chapter: None,
             loop_a: None,

@@ -283,6 +283,35 @@ pub fn bottom_bar(
     });
     edge -= gap;
 
+    let shuffle_slot = slot(ui, "shuffle", "Shuffle", egui::pos2(edge - 16.0, row_y));
+    edge -= 32.0;
+    draw_slot(ui, &shuffle_slot, opacity);
+    if shuffle_slot.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    draw_shuffle(
+        &painter,
+        shuffle_slot.rect.center(),
+        state.shuffle,
+        fade(
+            if state.shuffle {
+                theme::accent()
+            } else {
+                theme::foreground()
+            },
+            opacity,
+        ),
+    );
+    if shuffle_slot.clicked() {
+        (callbacks.on_shuffle)(!state.shuffle);
+    }
+    shuffle_slot.on_hover_text(if state.shuffle {
+        "Shuffle: on"
+    } else {
+        "Shuffle: off"
+    });
+    edge -= gap;
+
     if !state.audio_tracks.is_empty() && area.width() >= 560.0 {
         let audio = slot(
             ui,
@@ -1142,6 +1171,21 @@ fn loop_texture(ctx: &egui::Context) -> egui::TextureHandle {
 
 fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {
     painter.text(center, Align2::CENTER_CENTER, "CC", theme::mono(9.5), color);
+}
+
+fn draw_shuffle(painter: &Painter, center: Pos2, active: bool, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    for from_y in [-4.0, 4.0] {
+        let from = center + Vec2::new(-6.0, from_y);
+        let to = center + Vec2::new(6.0, -from_y);
+        painter.line_segment([from, to], stroke);
+        for back_y in [-2.5, 2.5] {
+            painter.line_segment([to, to + Vec2::new(-3.5, back_y)], stroke);
+        }
+    }
+    if active {
+        painter.circle_filled(center + Vec2::new(7.0, 7.0), 2.0, color);
+    }
 }
 
 fn draw_list(painter: &Painter, center: Pos2, color: Color32) {

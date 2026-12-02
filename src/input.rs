@@ -120,6 +120,7 @@ pub enum Action {
     ToggleMute,
     ToggleFullscreen,
     Loop,
+    Shuffle,
     Rotate,
     FlipHorizontal,
     FlipVertical,
@@ -162,6 +163,7 @@ impl Action {
         Self::ToggleMute,
         Self::ToggleFullscreen,
         Self::Loop,
+        Self::Shuffle,
         Self::Rotate,
         Self::FlipHorizontal,
         Self::FlipVertical,
@@ -204,6 +206,7 @@ impl Action {
             Self::ToggleMute => "mute",
             Self::ToggleFullscreen => "fullscreen",
             Self::Loop => "loop",
+            Self::Shuffle => "shuffle",
             Self::Rotate => "rotate",
             Self::FlipHorizontal => "flip_horizontal",
             Self::FlipVertical => "flip_vertical",
@@ -247,6 +250,7 @@ impl Action {
             Self::ToggleMute => "Mute",
             Self::ToggleFullscreen => "Fullscreen",
             Self::Loop => "Loop",
+            Self::Shuffle => "Shuffle",
             Self::Rotate => "Rotate 90° right",
             Self::FlipHorizontal => "Flip horizontally",
             Self::FlipVertical => "Flip vertically",
@@ -290,6 +294,7 @@ impl Action {
             Self::ToggleMute => &["M"],
             Self::ToggleFullscreen => &["F"],
             Self::Loop => &["L"],
+            Self::Shuffle => &["Shift+S"],
             Self::Rotate => &["R"],
             Self::FlipHorizontal => &["Shift+H"],
             Self::FlipVertical => &["Shift+V"],
@@ -628,6 +633,14 @@ mod tests {
     #[test]
     fn default_keymap_maps_the_main_shortcuts() {
         let keymap = Keymap::defaults();
+        assert_eq!(
+            keymap.action_for(egui::Key::S, &egui::Modifiers::SHIFT),
+            Some(Action::Shuffle)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::S, &egui::Modifiers::NONE),
+            Some(Action::Stop)
+        );
         assert_eq!(
             keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
             Some(Action::TogglePlay)
