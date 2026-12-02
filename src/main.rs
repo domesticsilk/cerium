@@ -1655,6 +1655,10 @@ impl CeriumApp {
                 _ => {}
             }
         }
+        if self.settings_debounce.pending() {
+            // A paused player paints no more frames; wake once so the save runs.
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
     }
 
     fn auto_advance(&mut self) {

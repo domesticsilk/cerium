@@ -332,6 +332,10 @@ impl SaveDebounce {
         matches!(self.due, Some(due) if now >= due)
     }
 
+    pub fn pending(&self) -> bool {
+        self.due.is_some()
+    }
+
     pub fn clear(&mut self) {
         self.due = None;
     }
@@ -630,10 +634,12 @@ mod tests {
         let start = Instant::now();
         let mut debounce = SaveDebounce::default();
         debounce.mark(start);
+        assert!(debounce.pending());
         assert!(!debounce.ready(start));
         assert!(!debounce.ready(start + SAVE_DEBOUNCE - Duration::from_millis(1)));
         assert!(debounce.ready(start + SAVE_DEBOUNCE));
         debounce.clear();
+        assert!(!debounce.pending());
         assert!(!debounce.ready(start + SAVE_DEBOUNCE));
     }
 }
