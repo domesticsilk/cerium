@@ -73,6 +73,8 @@ flint-spark tick.
   justification and comma-separated style overrides.
 - Named subtitle profiles for the complete appearance and position, with apply, rename, duplicate,
   delete and reset, plus an approximate live preview you can drag to position.
+- Subtitle settings use two columns on wide windows and a single column when narrow, with the
+  preview pinned above.
 - Audio-only layout with no empty video surface.
 
 ### Interface

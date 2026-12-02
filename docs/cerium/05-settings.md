@@ -294,7 +294,9 @@ The default background is 70% black, drawn with `sub-border-style=background-box
 opacity alpha actually fills the box; `0` leaves the text outline and removes the box. The
 Subtitles section pins an approximate live preview of scale, position, alignment, colours,
 outline, padding and margins; mpv owns font rendering and ASS layout, so the preview is not
-pixel-identical. Track-selection and file-discovery options are marked next-file because mpv
+pixel-identical. On wide windows the section uses two columns — appearance and position on the
+left, behaviour, tracks, ASS, rendering and profiles on the right — and falls back to one column
+on narrow windows. Track-selection and file-discovery options are marked next-file because mpv
 uses them while loading; the appearance and ASS rows re-render the current subtitles.
 
 ASS files carry their own alignment and margins. `force` applies the style above but libass

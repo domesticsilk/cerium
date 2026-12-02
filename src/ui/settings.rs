@@ -307,16 +307,18 @@ impl SettingsEditor {
             );
             ui.separator();
             let preview = !filter.searching() && self.section == Section::Subtitles;
+            let height = ui.available_height().max(200.0);
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 470.0),
+                Vec2::new(ui.available_width(), height),
                 Layout::top_down(Align::LEFT),
                 |ui| {
                     if preview {
                         changed |= subtitle_preview(ui, &mut settings.subtitles);
                         ui.add_space(8.0);
                     }
+                    let scroll_height = ui.available_height().max(120.0);
                     egui::ScrollArea::vertical()
-                        .max_height(if preview { 260.0 } else { 470.0 })
+                        .max_height(scroll_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             changed |= self.content(ui, settings, &defaults, &filter, state);
@@ -351,10 +353,11 @@ impl SettingsEditor {
         state: &PlaybackState,
     ) -> bool {
         let mut changed = false;
-        let sections = if filter.searching() {
-            Section::ALL.as_slice()
+        let current = self.section;
+        let sections: &[Section] = if filter.searching() {
+            &Section::ALL
         } else {
-            std::slice::from_ref(&self.section)
+            std::slice::from_ref(&current)
         };
         for section in sections {
             let mut section_changed = false;
@@ -695,7 +698,6 @@ impl SettingsEditor {
                 }
                 Section::Subtitles => {
                     let mut delay_request = None;
-                    let mut profiles_requested = false;
                     if !filter.searching() {
                         ui.horizontal(|ui| {
                             ui.label(section_heading("Subtitles"));
@@ -707,587 +709,41 @@ impl SettingsEditor {
                             });
                         });
                     }
-
-                    subtitle_group(ui, filter, "Appearance", Level::Standard);
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Subtitle size",
-                        "Scales the whole subtitle rendering; live on the current file.",
-                        Level::Standard,
-                        &mut settings.subtitles.scale,
-                        defaults.subtitles.scale,
-                        0.5..=2.0,
-                        0.05,
-                        "×",
-                    );
-                    section_changed |= style_text(
-                        ui,
-                        filter,
-                        "Font",
-                        "Fontconfig family name, e.g. Inter or Noto Sans.",
-                        Level::Expert,
-                        &mut settings.subtitles.font,
-                        &defaults.subtitles.font,
-                        "sans-serif",
-                        80,
-                    );
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Font size",
-                        "Base size in pixels before Subtitle size is applied.",
-                        Level::Expert,
-                        &mut settings.subtitles.font_size,
-                        defaults.subtitles.font_size,
-                        8.0..=200.0,
-                        0.5,
-                        " px",
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Bold",
-                        "Use the bold face of the chosen font.",
-                        Level::Expert,
-                        &mut settings.subtitles.bold,
-                        defaults.subtitles.bold,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Italic",
-                        "Use the italic face of the chosen font.",
-                        Level::Expert,
-                        &mut settings.subtitles.italic,
-                        defaults.subtitles.italic,
-                    );
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Line spacing",
-                        "Extra space between lines in pixels.",
-                        Level::Expert,
-                        &mut settings.subtitles.line_spacing,
-                        defaults.subtitles.line_spacing,
-                        -20.0..=20.0,
-                        0.5,
-                        " px",
-                    );
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Letter spacing",
-                        "Extra space between letters in pixels.",
-                        Level::Expert,
-                        &mut settings.subtitles.letter_spacing,
-                        defaults.subtitles.letter_spacing,
-                        -5.0..=5.0,
-                        0.1,
-                        " px",
-                    );
-                    section_changed |= style_color(
-                        ui,
-                        filter,
-                        "Text color",
-                        "Subtitle text colour.",
-                        Level::Expert,
-                        &mut settings.subtitles.text_color,
-                        &defaults.subtitles.text_color,
-                    );
-                    section_changed |= style_int(
-                        ui,
-                        filter,
-                        "Text opacity",
-                        "0 makes the text invisible; 100 is fully opaque.",
-                        Level::Expert,
-                        &mut settings.subtitles.text_opacity,
-                        defaults.subtitles.text_opacity,
-                        0..=100,
-                        " %",
-                    );
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Outline size",
-                        "Text outline in scaled pixels; 0 disables it.",
-                        Level::Expert,
-                        &mut settings.subtitles.border_size,
-                        defaults.subtitles.border_size,
-                        0.0..=10.0,
-                        0.05,
-                        " px",
-                    );
-                    section_changed |= style_color(
-                        ui,
-                        filter,
-                        "Outline color",
-                        "Colour of the text outline.",
-                        Level::Expert,
-                        &mut settings.subtitles.outline_color,
-                        &defaults.subtitles.outline_color,
-                    );
-                    section_changed |= style_color(
-                        ui,
-                        filter,
-                        "Background color",
-                        "Box or shadow colour, depending on Border style.",
-                        Level::Expert,
-                        &mut settings.subtitles.background_color,
-                        &defaults.subtitles.background_color,
-                    );
-                    section_changed |= style_int(
-                        ui,
-                        filter,
-                        "Background opacity",
-                        "Opacity of the background box or shadow.",
-                        Level::Standard,
-                        &mut settings.subtitles.background_opacity,
-                        defaults.subtitles.background_opacity,
-                        0..=100,
-                        " %",
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Border style",
-                        "Outline and shadow, an opaque box, or a padded background box.",
-                        Level::Expert,
-                        &mut settings.subtitles.border_style,
-                        defaults.subtitles.border_style,
-                        &[
-                            (SubtitleBorderStyle::OutlineAndShadow, "Outline and shadow"),
-                            (SubtitleBorderStyle::OpaqueBox, "Opaque box"),
-                            (SubtitleBorderStyle::BackgroundBox, "Background box"),
-                        ],
-                    );
-                    section_changed |= style_number(
-                        ui,
-                        filter,
-                        "Box padding / shadow",
-                        "Padding for a background box; shadow offset for outline-and-shadow.",
-                        Level::Expert,
-                        &mut settings.subtitles.shadow_offset,
-                        defaults.subtitles.shadow_offset,
-                        0.0..=10.0,
-                        0.05,
-                        " px",
-                    );
-
-                    subtitle_group(ui, filter, "Position", Level::Standard);
-                    section_changed |= style_int(
-                        ui,
-                        filter,
-                        "Vertical position",
-                        "0 is the top of the frame and 100 the bottom.",
-                        Level::Standard,
-                        &mut settings.subtitles.position,
-                        defaults.subtitles.position,
-                        0..=100,
-                        " %",
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Horizontal alignment",
-                        "Anchors plain subtitles left, centre or right.",
-                        Level::Expert,
-                        &mut settings.subtitles.align_x,
-                        defaults.subtitles.align_x,
-                        &[
-                            (SubtitleAlignX::Left, "Left"),
-                            (SubtitleAlignX::Center, "Centre"),
-                            (SubtitleAlignX::Right, "Right"),
-                        ],
-                    );
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Position preset",
-                        "Quickly place subtitles at the top, middle or bottom.",
-                        Level::Expert,
-                        None,
-                        |ui| {
-                            let was = settings.subtitles.position != defaults.subtitles.position;
-                            let mut changed = position_preset(ui, &mut settings.subtitles.position);
-                            if reset(ui, was) {
-                                settings.subtitles.position = defaults.subtitles.position;
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
-                    section_changed |= style_int(
-                        ui,
-                        filter,
-                        "Horizontal margin",
-                        "Minimum side margin in pixels.",
-                        Level::Expert,
-                        &mut settings.subtitles.margin_x,
-                        defaults.subtitles.margin_x,
-                        0..=500,
-                        " px",
-                    );
-                    section_changed |= style_int(
-                        ui,
-                        filter,
-                        "Vertical margin",
-                        "Distance from the anchored edge in pixels.",
-                        Level::Expert,
-                        &mut settings.subtitles.margin_y,
-                        defaults.subtitles.margin_y,
-                        0..=500,
-                        " px",
-                    );
-
-                    subtitle_group(ui, filter, "Synchronization", Level::Standard);
-                    if !filter.searching() {
-                        ui.label(
-                            RichText::new(format!(
-                                "Current track: {}",
-                                subtitle_track_label(state)
-                            ))
-                            .font(theme::sans(11.0))
-                            .color(theme::tertiary()),
-                        );
-                        ui.add_space(4.0);
-                    }
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Subtitle delay",
-                        "Positive values show subtitles later. Saved for the current file.",
-                        Level::Standard,
-                        Some("Live"),
-                        |ui| {
-                            let mut value = state.sub_delay;
-                            let mut changed = false;
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if ui.small_button("-1").clicked() {
-                                    delay_request = Some(value - 1.0);
-                                }
-                                if ui.small_button("-0.1").clicked() {
-                                    delay_request = Some(value - 0.1);
-                                }
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut value)
-                                            .range(-10.0..=10.0)
-                                            .speed(0.05)
-                                            .fixed_decimals(2)
-                                            .suffix(" s"),
-                                    )
-                                    .changed()
-                                {
-                                    delay_request = Some(value);
-                                    changed = true;
-                                }
-                                if ui.small_button("+0.1").clicked() {
-                                    delay_request = Some(value + 0.1);
-                                }
-                                if ui.small_button("+1").clicked() {
-                                    delay_request = Some(value + 1.0);
-                                }
-                                if ui.small_button("Reset").clicked() {
-                                    delay_request = Some(0.0);
-                                    changed = true;
-                                }
+                    if !filter.searching()
+                        && filter.level != Level::Standard
+                        && ui.available_width() >= 980.0
+                    {
+                        ui.horizontal_top(|ui| {
+                            let gap = 28.0;
+                            let width = ((ui.available_width() - gap) / 2.0).max(300.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                section_changed |=
+                                    subtitles_appearance(ui, settings, defaults, filter);
                             });
-                            changed
-                        },
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Fix timing",
-                        "Repair overlapping or very short cues when mpv loads them.",
-                        Level::Expert,
-                        &mut settings.subtitles.fix_timing,
-                        defaults.subtitles.fix_timing,
-                    );
-
-                    if subtitle_group(ui, filter, "Tracks and language", Level::Expert) {
-                        ui.label(
-                            RichText::new("These choices apply when the next file loads.")
-                                .font(theme::sans(10.5))
-                                .color(theme::tertiary()),
+                            ui.add_space(gap);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                section_changed |= self.subtitles_behavior(
+                                    ui,
+                                    settings,
+                                    defaults,
+                                    filter,
+                                    state,
+                                    &mut delay_request,
+                                );
+                            });
+                        });
+                    } else {
+                        section_changed |= subtitles_appearance(ui, settings, defaults, filter);
+                        section_changed |= self.subtitles_behavior(
+                            ui,
+                            settings,
+                            defaults,
+                            filter,
+                            state,
+                            &mut delay_request,
                         );
-                        ui.add_space(4.0);
-                    }
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Automatic subtitles",
-                        "How mpv picks subtitle files next to the video.",
-                        Level::Expert,
-                        &mut settings.subtitles.auto,
-                        defaults.subtitles.auto,
-                        &[
-                            (SubtitleAuto::No, "Off"),
-                            (SubtitleAuto::Exact, "Exact name"),
-                            (SubtitleAuto::Fuzzy, "Fuzzy name"),
-                            (SubtitleAuto::All, "All matching"),
-                        ],
-                    );
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Preferred languages",
-                        "Comma-separated ISO codes, preferred first.",
-                        Level::Expert,
-                        Some("Next file"),
-                        |ui| {
-                            let was = settings.playback.subtitle_language
-                                != defaults.playback.subtitle_language;
-                            let mut changed = text(ui, &mut settings.playback.subtitle_language);
-                            if reset(ui, was) {
-                                settings.playback.subtitle_language =
-                                    defaults.playback.subtitle_language.clone();
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Language fallback",
-                        "What mpv does when no preferred language matches.",
-                        Level::Expert,
-                        &mut settings.subtitles.fallback,
-                        defaults.subtitles.fallback,
-                        &[
-                            (SubtitleFallback::No, "No subtitles"),
-                            (SubtitleFallback::Default, "Default track"),
-                            (SubtitleFallback::Yes, "Any subtitle"),
-                        ],
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Forced fallback",
-                        "Whether forced subtitles can stand in for a full track.",
-                        Level::Expert,
-                        &mut settings.subtitles.fallback_forced,
-                        defaults.subtitles.fallback_forced,
-                        &[
-                            (SubtitleForcedFallback::No, "Never"),
-                            (SubtitleForcedFallback::Yes, "When no full track"),
-                            (SubtitleForcedFallback::Always, "Always"),
-                        ],
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Subtitles matching audio",
-                        "Prefer subtitles in the same language as the selected audio.",
-                        Level::Expert,
-                        &mut settings.subtitles.matching_audio,
-                        defaults.subtitles.matching_audio,
-                        &[
-                            (SubtitleMatchingAudio::No, "Off"),
-                            (SubtitleMatchingAudio::Forced, "Forced only"),
-                            (SubtitleMatchingAudio::Yes, "Yes"),
-                        ],
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Prefer the OS language",
-                        "Include the desktop language when choosing a track.",
-                        Level::Expert,
-                        &mut settings.subtitles.match_os_language,
-                        defaults.subtitles.match_os_language,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Remove SDH annotations",
-                        "Strip sound descriptions and speaker labels from subtitles.",
-                        Level::Expert,
-                        &mut settings.subtitles.filter_sdh,
-                        defaults.subtitles.filter_sdh,
-                    );
-
-                    if subtitle_group(ui, filter, "File handling", Level::Advanced) {
-                        ui.label(
-                            RichText::new("Used when mpv loads the next file.")
-                                .font(theme::sans(10.5))
-                                .color(theme::tertiary()),
-                        );
-                        ui.add_space(4.0);
-                    }
-                    section_changed |= style_text(
-                        ui,
-                        filter,
-                        "Extra subtitle folders",
-                        "Colon-separated folders searched for sidecar subtitles.",
-                        Level::Advanced,
-                        &mut settings.subtitles.file_paths,
-                        &defaults.subtitles.file_paths,
-                        "/movies/subs:/tv/subs",
-                        512,
-                    );
-                    section_changed |= style_text(
-                        ui,
-                        filter,
-                        "Subtitle encoding",
-                        "Text encoding for external subtitles; auto lets mpv detect it.",
-                        Level::Advanced,
-                        &mut settings.subtitles.codepage,
-                        &defaults.subtitles.codepage,
-                        "auto",
-                        64,
-                    );
-
-                    subtitle_group(ui, filter, "ASS / SSA", Level::Expert);
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "ASS override",
-                        "ASS files carry their own fonts and alignment. Force applies the style above but libass keeps the file's alignment; Strip removes both.",
-                        Level::Expert,
-                        &mut settings.subtitles.ass_override,
-                        defaults.subtitles.ass_override,
-                        &[
-                            (AssOverride::No, "Keep original styling"),
-                            (AssOverride::Yes, "Apply style, keep position"),
-                            (AssOverride::Scale, "Scale original styling"),
-                            (AssOverride::Force, "Force my style"),
-                            (AssOverride::Strip, "Strip ASS styling"),
-                        ],
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Force ASS margins",
-                        "Ignore the subtitle file's own margins.",
-                        Level::Advanced,
-                        &mut settings.subtitles.ass_force_margins,
-                        defaults.subtitles.ass_force_margins,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Justify ASS text",
-                        "Stretch lines to the subtitle margins.",
-                        Level::Advanced,
-                        &mut settings.subtitles.ass_justify,
-                        defaults.subtitles.ass_justify,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Use embedded fonts",
-                        "Let ASS files use fonts attached to the container.",
-                        Level::Expert,
-                        &mut settings.subtitles.embedded_fonts,
-                        defaults.subtitles.embedded_fonts,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Scale ASS with the window",
-                        "Scale ASS rendering when the window changes size.",
-                        Level::Advanced,
-                        &mut settings.subtitles.ass_scale_with_window,
-                        defaults.subtitles.ass_scale_with_window,
-                    );
-                    section_changed |= style_text(
-                        ui,
-                        filter,
-                        "ASS style overrides",
-                        "Comma-separated ASS parameters, e.g. FontName=Noto Sans,Outline=2.",
-                        Level::Advanced,
-                        &mut settings.subtitles.ass_style_overrides,
-                        &defaults.subtitles.ass_style_overrides,
-                        "FontName=Noto Sans,Outline=2",
-                        512,
-                    );
-
-                    subtitle_group(ui, filter, "Rendering", Level::Advanced);
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Scale with the window",
-                        "Grow and shrink subtitles with the video window.",
-                        Level::Advanced,
-                        &mut settings.subtitles.scale_with_window,
-                        defaults.subtitles.scale_with_window,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Scale by the window",
-                        "Treat Subtitle size as relative to the window.",
-                        Level::Advanced,
-                        &mut settings.subtitles.scale_by_window,
-                        defaults.subtitles.scale_by_window,
-                    );
-                    section_changed |= style_toggle(
-                        ui,
-                        filter,
-                        "Respect video margins",
-                        "Keep subtitles out of the letterbox area.",
-                        Level::Advanced,
-                        &mut settings.subtitles.use_margins,
-                        defaults.subtitles.use_margins,
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Hinting",
-                        "Font hinting for bitmap subtitle rendering.",
-                        Level::Advanced,
-                        &mut settings.subtitles.hinting,
-                        defaults.subtitles.hinting,
-                        &[
-                            (SubtitleHinting::None, "None"),
-                            (SubtitleHinting::Light, "Light"),
-                            (SubtitleHinting::Normal, "Normal"),
-                            (SubtitleHinting::Native, "Native"),
-                        ],
-                    );
-                    section_changed |= style_combo(
-                        ui,
-                        filter,
-                        "Text shaper",
-                        "Complex shaping handles Arabic and Indic scripts better.",
-                        Level::Advanced,
-                        &mut settings.subtitles.shaper,
-                        defaults.subtitles.shaper,
-                        &[
-                            (SubtitleShaper::Simple, "Simple"),
-                            (SubtitleShaper::Complex, "Complex"),
-                        ],
-                    );
-
-                    subtitle_group(ui, filter, "Profiles", Level::Expert);
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Subtitle profiles",
-                        "Save and reuse appearance and position without playback state.",
-                        Level::Expert,
-                        None,
-                        |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} saved",
-                                    settings.subtitle_profiles.len()
-                                ))
-                                .font(theme::sans(11.0))
-                                .color(theme::tertiary()),
-                            );
-                            if ui.button("Manage…").clicked() {
-                                profiles_requested = true;
-                            }
-                            false
-                        },
-                    );
-                    if profiles_requested {
-                        self.subtitle_profiles_open = true;
                     }
                     self.pending_subtitle_delay = delay_request;
                 }
@@ -1602,6 +1058,601 @@ impl SettingsEditor {
         }
         changed
     }
+
+    fn subtitles_behavior(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        defaults: &Settings,
+        filter: &Filter,
+        state: &PlaybackState,
+        delay_request: &mut Option<f64>,
+    ) -> bool {
+        let mut changed = false;
+        subtitle_group(ui, filter, "Synchronization", Level::Standard);
+        if !filter.searching() {
+            ui.label(
+                RichText::new(format!("Current track: {}", subtitle_track_label(state)))
+                    .font(theme::sans(11.0))
+                    .color(theme::tertiary()),
+            );
+            ui.add_space(4.0);
+        }
+        changed |= row(
+            ui,
+            filter,
+            "Subtitle delay",
+            "Positive values show subtitles later. Saved for the current file.",
+            Level::Standard,
+            Some("Live"),
+            |ui| {
+                let mut value = state.sub_delay;
+                let mut changed = false;
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if ui.small_button("-1").clicked() {
+                        *delay_request = Some(value - 1.0);
+                    }
+                    if ui.small_button("-0.1").clicked() {
+                        *delay_request = Some(value - 0.1);
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut value)
+                                .range(-10.0..=10.0)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        *delay_request = Some(value);
+                        changed = true;
+                    }
+                    if ui.small_button("+0.1").clicked() {
+                        *delay_request = Some(value + 0.1);
+                    }
+                    if ui.small_button("+1").clicked() {
+                        *delay_request = Some(value + 1.0);
+                    }
+                    if ui.small_button("Reset").clicked() {
+                        *delay_request = Some(0.0);
+                        changed = true;
+                    }
+                });
+                changed
+            },
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Fix timing",
+            "Repair overlapping or very short cues when mpv loads them.",
+            Level::Expert,
+            &mut settings.subtitles.fix_timing,
+            defaults.subtitles.fix_timing,
+        );
+
+        if subtitle_group(ui, filter, "Tracks and language", Level::Expert) {
+            ui.label(
+                RichText::new("These choices apply when the next file loads.")
+                    .font(theme::sans(10.5))
+                    .color(theme::tertiary()),
+            );
+            ui.add_space(4.0);
+        }
+        changed |= style_combo(
+            ui,
+            filter,
+            "Automatic subtitles",
+            "How mpv picks subtitle files next to the video.",
+            Level::Expert,
+            &mut settings.subtitles.auto,
+            defaults.subtitles.auto,
+            &[
+                (SubtitleAuto::No, "Off"),
+                (SubtitleAuto::Exact, "Exact name"),
+                (SubtitleAuto::Fuzzy, "Fuzzy name"),
+                (SubtitleAuto::All, "All matching"),
+            ],
+        );
+        changed |= row(
+            ui,
+            filter,
+            "Preferred languages",
+            "Comma-separated ISO codes, preferred first.",
+            Level::Expert,
+            Some("Next file"),
+            |ui| {
+                let was =
+                    settings.playback.subtitle_language != defaults.playback.subtitle_language;
+                let mut changed = text(ui, &mut settings.playback.subtitle_language);
+                if reset(ui, was) {
+                    settings.playback.subtitle_language =
+                        defaults.playback.subtitle_language.clone();
+                    changed = true;
+                }
+                changed
+            },
+        );
+        changed |= style_combo(
+            ui,
+            filter,
+            "Language fallback",
+            "What mpv does when no preferred language matches.",
+            Level::Expert,
+            &mut settings.subtitles.fallback,
+            defaults.subtitles.fallback,
+            &[
+                (SubtitleFallback::No, "No subtitles"),
+                (SubtitleFallback::Default, "Default track"),
+                (SubtitleFallback::Yes, "Any subtitle"),
+            ],
+        );
+        changed |= style_combo(
+            ui,
+            filter,
+            "Forced fallback",
+            "Whether forced subtitles can stand in for a full track.",
+            Level::Expert,
+            &mut settings.subtitles.fallback_forced,
+            defaults.subtitles.fallback_forced,
+            &[
+                (SubtitleForcedFallback::No, "Never"),
+                (SubtitleForcedFallback::Yes, "When no full track"),
+                (SubtitleForcedFallback::Always, "Always"),
+            ],
+        );
+        changed |= style_combo(
+            ui,
+            filter,
+            "Subtitles matching audio",
+            "Prefer subtitles in the same language as the selected audio.",
+            Level::Expert,
+            &mut settings.subtitles.matching_audio,
+            defaults.subtitles.matching_audio,
+            &[
+                (SubtitleMatchingAudio::No, "Off"),
+                (SubtitleMatchingAudio::Forced, "Forced only"),
+                (SubtitleMatchingAudio::Yes, "Yes"),
+            ],
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Prefer the OS language",
+            "Include the desktop language when choosing a track.",
+            Level::Expert,
+            &mut settings.subtitles.match_os_language,
+            defaults.subtitles.match_os_language,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Remove SDH annotations",
+            "Strip sound descriptions and speaker labels from subtitles.",
+            Level::Expert,
+            &mut settings.subtitles.filter_sdh,
+            defaults.subtitles.filter_sdh,
+        );
+
+        if subtitle_group(ui, filter, "File handling", Level::Advanced) {
+            ui.label(
+                RichText::new("Used when mpv loads the next file.")
+                    .font(theme::sans(10.5))
+                    .color(theme::tertiary()),
+            );
+            ui.add_space(4.0);
+        }
+        changed |= style_text(
+            ui,
+            filter,
+            "Extra subtitle folders",
+            "Colon-separated folders searched for sidecar subtitles.",
+            Level::Advanced,
+            &mut settings.subtitles.file_paths,
+            &defaults.subtitles.file_paths,
+            "/movies/subs:/tv/subs",
+            512,
+        );
+        changed |= style_text(
+            ui,
+            filter,
+            "Subtitle encoding",
+            "Text encoding for external subtitles; auto lets mpv detect it.",
+            Level::Advanced,
+            &mut settings.subtitles.codepage,
+            &defaults.subtitles.codepage,
+            "auto",
+            64,
+        );
+
+        subtitle_group(ui, filter, "ASS / SSA", Level::Expert);
+        changed |= style_combo(
+            ui,
+            filter,
+            "ASS override",
+            "ASS files carry their own fonts and alignment. Force applies the style above but libass keeps the file's alignment; Strip removes both.",
+            Level::Expert,
+            &mut settings.subtitles.ass_override,
+            defaults.subtitles.ass_override,
+            &[
+                (AssOverride::No, "Keep original styling"),
+                (AssOverride::Yes, "Apply style, keep position"),
+                (AssOverride::Scale, "Scale original styling"),
+                (AssOverride::Force, "Force my style"),
+                (AssOverride::Strip, "Strip ASS styling"),
+            ],
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Force ASS margins",
+            "Ignore the subtitle file's own margins.",
+            Level::Advanced,
+            &mut settings.subtitles.ass_force_margins,
+            defaults.subtitles.ass_force_margins,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Justify ASS text",
+            "Stretch lines to the subtitle margins.",
+            Level::Advanced,
+            &mut settings.subtitles.ass_justify,
+            defaults.subtitles.ass_justify,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Use embedded fonts",
+            "Let ASS files use fonts attached to the container.",
+            Level::Expert,
+            &mut settings.subtitles.embedded_fonts,
+            defaults.subtitles.embedded_fonts,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Scale ASS with the window",
+            "Scale ASS rendering when the window changes size.",
+            Level::Advanced,
+            &mut settings.subtitles.ass_scale_with_window,
+            defaults.subtitles.ass_scale_with_window,
+        );
+        changed |= style_text(
+            ui,
+            filter,
+            "ASS style overrides",
+            "Comma-separated ASS parameters, e.g. FontName=Noto Sans,Outline=2.",
+            Level::Advanced,
+            &mut settings.subtitles.ass_style_overrides,
+            &defaults.subtitles.ass_style_overrides,
+            "FontName=Noto Sans,Outline=2",
+            512,
+        );
+
+        subtitle_group(ui, filter, "Rendering", Level::Advanced);
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Scale with the window",
+            "Grow and shrink subtitles with the video window.",
+            Level::Advanced,
+            &mut settings.subtitles.scale_with_window,
+            defaults.subtitles.scale_with_window,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Scale by the window",
+            "Treat Subtitle size as relative to the window.",
+            Level::Advanced,
+            &mut settings.subtitles.scale_by_window,
+            defaults.subtitles.scale_by_window,
+        );
+        changed |= style_toggle(
+            ui,
+            filter,
+            "Respect video margins",
+            "Keep subtitles out of the letterbox area.",
+            Level::Advanced,
+            &mut settings.subtitles.use_margins,
+            defaults.subtitles.use_margins,
+        );
+        changed |= style_combo(
+            ui,
+            filter,
+            "Hinting",
+            "Font hinting for bitmap subtitle rendering.",
+            Level::Advanced,
+            &mut settings.subtitles.hinting,
+            defaults.subtitles.hinting,
+            &[
+                (SubtitleHinting::None, "None"),
+                (SubtitleHinting::Light, "Light"),
+                (SubtitleHinting::Normal, "Normal"),
+                (SubtitleHinting::Native, "Native"),
+            ],
+        );
+        changed |= style_combo(
+            ui,
+            filter,
+            "Text shaper",
+            "Complex shaping handles Arabic and Indic scripts better.",
+            Level::Advanced,
+            &mut settings.subtitles.shaper,
+            defaults.subtitles.shaper,
+            &[
+                (SubtitleShaper::Simple, "Simple"),
+                (SubtitleShaper::Complex, "Complex"),
+            ],
+        );
+
+        subtitle_group(ui, filter, "Profiles", Level::Expert);
+        changed |= row(
+            ui,
+            filter,
+            "Subtitle profiles",
+            "Save and reuse appearance and position without playback state.",
+            Level::Expert,
+            None,
+            |ui| {
+                ui.label(
+                    RichText::new(format!("{} saved", settings.subtitle_profiles.len()))
+                        .font(theme::sans(11.0))
+                        .color(theme::tertiary()),
+                );
+                if ui.button("Manage…").clicked() {
+                    self.subtitle_profiles_open = true;
+                }
+                false
+            },
+        );
+        changed
+    }
+}
+
+fn subtitles_appearance(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    defaults: &Settings,
+    filter: &Filter,
+) -> bool {
+    let mut changed = false;
+    subtitle_group(ui, filter, "Appearance", Level::Standard);
+    changed |= style_number(
+        ui,
+        filter,
+        "Subtitle size",
+        "Scales the whole subtitle rendering; live on the current file.",
+        Level::Standard,
+        &mut settings.subtitles.scale,
+        defaults.subtitles.scale,
+        0.5..=2.0,
+        0.05,
+        "×",
+    );
+    changed |= style_text(
+        ui,
+        filter,
+        "Font",
+        "Fontconfig family name, e.g. Inter or Noto Sans.",
+        Level::Expert,
+        &mut settings.subtitles.font,
+        &defaults.subtitles.font,
+        "sans-serif",
+        80,
+    );
+    changed |= style_number(
+        ui,
+        filter,
+        "Font size",
+        "Base size in pixels before Subtitle size is applied.",
+        Level::Expert,
+        &mut settings.subtitles.font_size,
+        defaults.subtitles.font_size,
+        8.0..=200.0,
+        0.5,
+        " px",
+    );
+    changed |= style_toggle(
+        ui,
+        filter,
+        "Bold",
+        "Use the bold face of the chosen font.",
+        Level::Expert,
+        &mut settings.subtitles.bold,
+        defaults.subtitles.bold,
+    );
+    changed |= style_toggle(
+        ui,
+        filter,
+        "Italic",
+        "Use the italic face of the chosen font.",
+        Level::Expert,
+        &mut settings.subtitles.italic,
+        defaults.subtitles.italic,
+    );
+    changed |= style_number(
+        ui,
+        filter,
+        "Line spacing",
+        "Extra space between lines in pixels.",
+        Level::Expert,
+        &mut settings.subtitles.line_spacing,
+        defaults.subtitles.line_spacing,
+        -20.0..=20.0,
+        0.5,
+        " px",
+    );
+    changed |= style_number(
+        ui,
+        filter,
+        "Letter spacing",
+        "Extra space between letters in pixels.",
+        Level::Expert,
+        &mut settings.subtitles.letter_spacing,
+        defaults.subtitles.letter_spacing,
+        -5.0..=5.0,
+        0.1,
+        " px",
+    );
+    changed |= style_color(
+        ui,
+        filter,
+        "Text color",
+        "Subtitle text colour.",
+        Level::Expert,
+        &mut settings.subtitles.text_color,
+        &defaults.subtitles.text_color,
+    );
+    changed |= style_int(
+        ui,
+        filter,
+        "Text opacity",
+        "0 makes the text invisible; 100 is fully opaque.",
+        Level::Expert,
+        &mut settings.subtitles.text_opacity,
+        defaults.subtitles.text_opacity,
+        0..=100,
+        " %",
+    );
+    changed |= style_number(
+        ui,
+        filter,
+        "Outline size",
+        "Text outline in scaled pixels; 0 disables it.",
+        Level::Expert,
+        &mut settings.subtitles.border_size,
+        defaults.subtitles.border_size,
+        0.0..=10.0,
+        0.05,
+        " px",
+    );
+    changed |= style_color(
+        ui,
+        filter,
+        "Outline color",
+        "Colour of the text outline.",
+        Level::Expert,
+        &mut settings.subtitles.outline_color,
+        &defaults.subtitles.outline_color,
+    );
+    changed |= style_color(
+        ui,
+        filter,
+        "Background color",
+        "Box or shadow colour, depending on Border style.",
+        Level::Expert,
+        &mut settings.subtitles.background_color,
+        &defaults.subtitles.background_color,
+    );
+    changed |= style_int(
+        ui,
+        filter,
+        "Background opacity",
+        "Opacity of the background box or shadow.",
+        Level::Standard,
+        &mut settings.subtitles.background_opacity,
+        defaults.subtitles.background_opacity,
+        0..=100,
+        " %",
+    );
+    changed |= style_combo(
+        ui,
+        filter,
+        "Border style",
+        "Outline and shadow, an opaque box, or a padded background box.",
+        Level::Expert,
+        &mut settings.subtitles.border_style,
+        defaults.subtitles.border_style,
+        &[
+            (SubtitleBorderStyle::OutlineAndShadow, "Outline and shadow"),
+            (SubtitleBorderStyle::OpaqueBox, "Opaque box"),
+            (SubtitleBorderStyle::BackgroundBox, "Background box"),
+        ],
+    );
+    changed |= style_number(
+        ui,
+        filter,
+        "Box padding / shadow",
+        "Padding for a background box; shadow offset for outline-and-shadow.",
+        Level::Expert,
+        &mut settings.subtitles.shadow_offset,
+        defaults.subtitles.shadow_offset,
+        0.0..=10.0,
+        0.05,
+        " px",
+    );
+
+    subtitle_group(ui, filter, "Position", Level::Standard);
+    changed |= style_int(
+        ui,
+        filter,
+        "Vertical position",
+        "0 is the top of the frame and 100 the bottom.",
+        Level::Standard,
+        &mut settings.subtitles.position,
+        defaults.subtitles.position,
+        0..=100,
+        " %",
+    );
+    changed |= style_combo(
+        ui,
+        filter,
+        "Horizontal alignment",
+        "Anchors plain subtitles left, centre or right.",
+        Level::Expert,
+        &mut settings.subtitles.align_x,
+        defaults.subtitles.align_x,
+        &[
+            (SubtitleAlignX::Left, "Left"),
+            (SubtitleAlignX::Center, "Centre"),
+            (SubtitleAlignX::Right, "Right"),
+        ],
+    );
+    changed |= row(
+        ui,
+        filter,
+        "Position preset",
+        "Quickly place subtitles at the top, middle or bottom.",
+        Level::Expert,
+        None,
+        |ui| {
+            let was = settings.subtitles.position != defaults.subtitles.position;
+            let mut changed = position_preset(ui, &mut settings.subtitles.position);
+            if reset(ui, was) {
+                settings.subtitles.position = defaults.subtitles.position;
+                changed = true;
+            }
+            changed
+        },
+    );
+    changed |= style_int(
+        ui,
+        filter,
+        "Horizontal margin",
+        "Minimum side margin in pixels.",
+        Level::Expert,
+        &mut settings.subtitles.margin_x,
+        defaults.subtitles.margin_x,
+        0..=500,
+        " px",
+    );
+    changed |= style_int(
+        ui,
+        filter,
+        "Vertical margin",
+        "Distance from the anchored edge in pixels.",
+        Level::Expert,
+        &mut settings.subtitles.margin_y,
+        defaults.subtitles.margin_y,
+        0..=500,
+        " px",
+    );
+
+    changed
 }
 
 fn section_heading(title: &str) -> RichText {
