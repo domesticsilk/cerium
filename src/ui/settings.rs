@@ -8,8 +8,10 @@ use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2
 
 use super::theme;
 use crate::settings::{
-    FrameRate, Hwdec, ScreenshotFormat, Settings, SubtitleAuto, Theme, VolumeLimit,
+    FrameRate, Hwdec, ScreenshotFormat, Settings, SubtitleAuto, SubtitleSettings, Theme,
+    VolumeLimit,
 };
+use crate::state::AssOverride;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
@@ -288,6 +290,10 @@ impl SettingsEditor {
                 Vec2::new(ui.available_width(), 470.0),
                 Layout::top_down(Align::LEFT),
                 |ui| {
+                    if !filter.searching() && self.section == Section::Subtitles {
+                        subtitle_preview(ui, &settings.subtitles);
+                        ui.add_space(8.0);
+                    }
                     egui::ScrollArea::vertical()
                         .max_height(470.0)
                         .auto_shrink([false, true])
@@ -752,6 +758,146 @@ impl SettingsEditor {
                             changed
                         },
                     );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Subtitle font",
+                        "Fontconfig family name, e.g. Inter or Noto Sans.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.subtitles.font != defaults.subtitles.font;
+                            let mut changed = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut settings.subtitles.font)
+                                        .desired_width(240.0)
+                                        .hint_text("sans-serif")
+                                        .char_limit(80),
+                                )
+                                .changed();
+                            if reset(ui, was) {
+                                settings.subtitles.font = defaults.subtitles.font.clone();
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Outline size",
+                        "Text outline in scaled pixels; 0 disables it.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.subtitles.border_size != defaults.subtitles.border_size;
+                            let mut changed = ui
+                                .add(
+                                    egui::DragValue::new(&mut settings.subtitles.border_size)
+                                        .range(0.0..=10.0)
+                                        .speed(0.05)
+                                        .fixed_decimals(2)
+                                        .suffix(" px"),
+                                )
+                                .changed();
+                            if reset(ui, was) {
+                                settings.subtitles.border_size = defaults.subtitles.border_size;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Box padding",
+                        "Space between the text and its background box.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.subtitles.shadow_offset
+                                != defaults.subtitles.shadow_offset;
+                            let mut changed = ui
+                                .add(
+                                    egui::DragValue::new(&mut settings.subtitles.shadow_offset)
+                                        .range(0.0..=10.0)
+                                        .speed(0.05)
+                                        .fixed_decimals(2)
+                                        .suffix(" px"),
+                                )
+                                .changed();
+                            if reset(ui, was) {
+                                settings.subtitles.shadow_offset = defaults.subtitles.shadow_offset;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Horizontal margin",
+                        "Minimum side margin in pixels.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.subtitles.margin_x != defaults.subtitles.margin_x;
+                            let mut changed =
+                                number(ui, &mut settings.subtitles.margin_x, 0..=500, " px");
+                            if reset(ui, was) {
+                                settings.subtitles.margin_x = defaults.subtitles.margin_x;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Vertical margin",
+                        "Distance from the bottom edge in pixels.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.subtitles.margin_y != defaults.subtitles.margin_y;
+                            let mut changed =
+                                number(ui, &mut settings.subtitles.margin_y, 0..=500, " px");
+                            if reset(ui, was) {
+                                settings.subtitles.margin_y = defaults.subtitles.margin_y;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "ASS styling",
+                        "How much of an ASS subtitle's own styling mpv keeps.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.subtitles.ass_override != defaults.subtitles.ass_override;
+                            let mut changed = enum_combo(
+                                ui,
+                                &mut settings.subtitles.ass_override,
+                                &[
+                                    (AssOverride::No, "Keep ASS styling"),
+                                    (AssOverride::Yes, "Apply my style"),
+                                    (AssOverride::Scale, "Scale ASS styling"),
+                                    (AssOverride::Force, "Force my style"),
+                                    (AssOverride::Strip, "Strip ASS styling"),
+                                ],
+                            );
+                            if reset(ui, was) {
+                                settings.subtitles.ass_override = defaults.subtitles.ass_override;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
                 }
                 Section::Interface => {
                     if !filter.searching() {
@@ -1072,6 +1218,113 @@ fn section_heading(title: &str) -> RichText {
         .color(theme::foreground())
 }
 
+/// A pinned preview for the Subtitles section. The real font and ASS overrides
+/// are applied by mpv; this shows the layout the settings describe.
+fn subtitle_preview(ui: &mut Ui, subtitles: &SubtitleSettings) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Preview")
+                .font(theme::sans(12.0))
+                .color(theme::secondary()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new("Approximate: mpv applies the chosen font and ASS overrides.")
+                    .font(theme::sans(10.5))
+                    .color(theme::tertiary()),
+            );
+        });
+    });
+    ui.add_space(4.0);
+    let width = ui.available_width().max(240.0);
+    let height = 150.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 8.0, Color32::from_rgb(16, 18, 22));
+    let scene = rect.shrink(2.0);
+    let split = scene.width() * 0.38;
+    painter.rect_filled(
+        egui::Rect::from_min_size(scene.min, Vec2::new(split, scene.height())),
+        0.0,
+        Color32::from_rgb(29, 45, 49),
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(scene.left() + split, scene.top()),
+            Vec2::new(scene.width() - split, scene.height()),
+        ),
+        0.0,
+        Color32::from_rgb(47, 38, 29),
+    );
+    painter.circle_filled(
+        rect.center() + Vec2::new(-rect.width() * 0.18, 0.0),
+        rect.height() * 0.42,
+        Color32::from_white_alpha(7),
+    );
+
+    let size = (13.0_f32 * subtitles.scale as f32).clamp(9.0, 26.0);
+    let font = theme::sans(size);
+    let color = Color32::from_rgb(245, 245, 245);
+    let line1 = painter.layout_no_wrap("Subtitle preview".to_string(), font.clone(), color);
+    let line2 = painter.layout_no_wrap("Background and outline".to_string(), font.clone(), color);
+    let gap = size * 0.8;
+    let line_height = size * 1.4;
+    let block = Vec2::new(line1.size().x.max(line2.size().x), line_height * 2.0 + gap);
+    let (origin, background) = preview_layout(rect, subtitles, block);
+    let outline = (subtitles.border_size as f32 * size / 38.0).clamp(0.0, 4.0);
+    let alpha = (subtitles.background_opacity as f32 / 100.0 * 255.0).round() as u8;
+    if alpha > 0 {
+        painter.rect_filled(background, 3.0, Color32::from_black_alpha(alpha));
+    }
+    if outline > 0.2 {
+        // egui text has no stroke, so dilate the glyphs with a small disc of
+        // offset copies. A ring of eight is not enough at large outline sizes.
+        let steps = outline.ceil() as i32;
+        let step = outline / steps as f32;
+        for ix in -steps..=steps {
+            for iy in -steps..=steps {
+                if ix * ix + iy * iy > steps * steps {
+                    continue;
+                }
+                let offset = Vec2::new(ix as f32 * step, iy as f32 * step);
+                painter.galley(origin + offset, line1.clone(), Color32::BLACK);
+                painter.galley(
+                    origin + offset + Vec2::new(0.0, line_height + gap),
+                    line2.clone(),
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+    painter.galley(origin, line1, color);
+    painter.galley(origin + Vec2::new(0.0, line_height + gap), line2, color);
+}
+
+/// Text origin and background box for a preview of `block`.
+fn preview_layout(
+    rect: egui::Rect,
+    subtitles: &SubtitleSettings,
+    block: Vec2,
+) -> (egui::Pos2, egui::Rect) {
+    let inset = 10.0;
+    let margin_x =
+        (subtitles.margin_x as f32 * rect.width() / 1280.0).clamp(0.0, rect.width() * 0.3);
+    let margin_y =
+        (subtitles.margin_y as f32 * rect.height() / 720.0).clamp(0.0, rect.height() * 0.3);
+    let top = rect.top() + inset;
+    let bottom = rect.bottom() - inset - margin_y;
+    let travel = (bottom - top - block.y).max(0.0);
+    let position = subtitles.position.clamp(0, 100) as f32 / 100.0;
+    let y = top + travel * position;
+    let x = (rect.center().x - block.x / 2.0)
+        .max(rect.left() + inset + margin_x)
+        .min(rect.right() - inset - margin_x - block.x);
+    let pad = (subtitles.shadow_offset as f32 * rect.width() / 1280.0).clamp(0.0, 12.0);
+    let background =
+        egui::Rect::from_min_size(egui::pos2(x - pad, y - pad), block + Vec2::splat(pad * 2.0));
+    (egui::pos2(x, y), background)
+}
+
 fn row(
     ui: &mut Ui,
     filter: &Filter,
@@ -1262,6 +1515,24 @@ mod tests {
         };
         assert!(advanced.matches("Volume limit", "", Level::Expert));
         assert!(advanced.matches("Hardware decoding", "", Level::Advanced));
+    }
+
+    #[test]
+    fn subtitle_preview_stays_inside_its_frame() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 112.0));
+        let block = Vec2::new(300.0, 40.0);
+        let mut subtitles = SubtitleSettings::default();
+        let mut tops = Vec::new();
+        for position in [0, 50, 100] {
+            subtitles.position = position;
+            let (origin, background) = preview_layout(rect, &subtitles, block);
+            assert!(origin.y >= rect.top());
+            assert!(origin.y + block.y <= rect.bottom());
+            assert!(background.left() >= rect.left());
+            assert!(background.right() <= rect.right());
+            tops.push(origin.y);
+        }
+        assert!(tops[0] < tops[1] && tops[1] < tops[2]);
     }
 
     #[test]

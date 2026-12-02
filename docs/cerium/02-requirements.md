@@ -45,7 +45,7 @@ not every control.
 | PLY-07 | Loop off, file, or playlist. Loop state is visible in the UI. | P1 | Maps to `loop-file`/`loop-playlist`; no hidden loop. |
 | PLY-08 | Chapters: list, display markers on the seek bar, previous/next Chapter, current chapter title in the chrome. | P1 | Skip gracefully when a file has no chapters. |
 | PLY-09 | Audio track selection, including “no audio”; remember the preferred language. | P1 | Track list from mpv; no guessed labels. |
-| PLY-10 | Subtitle track selection, off, external subtitle auto-load, preferred language list, visibility, size, vertical position, background opacity. | P1 | Basic styling only; ASS override and advanced styling are P2. |
+| PLY-10 | Subtitle track selection, off, external subtitle auto-load, preferred language list, visibility, size, vertical position, background opacity, font, outline, box padding, margins and ASS override. | P1 | Standard covers size, position and background; the rest are Expert. Settings previews the layout; mpv owns font rendering and ASS styling. |
 | PLY-11 | Resume the last position per file; show a recent list; clear history. | P1 | Key by canonical path + size + mtime; ignore if the file changed. |
 | PLY-12 | Choose the audio output device from the devices mpv reports; fall back to automatic on failure. | P1 | PipeWire/Pulse/ALSA devices; list is live. |
 | PLY-13 | Show media information: container, codecs, resolution, frame rate, duration, tracks, current hardware decoder, renderer. | P1 | Read-only; copyable; no fake graphs. |
@@ -135,7 +135,6 @@ not every control.
 - MPRIS, media keys, single instance, screensaver inhibit, default-player action.
 - Screenshots, A-B loop, subtitle/audio delay persistence, shuffle.
 - Playlist reorder and search, batch operations.
-- Advanced subtitle styling (ASS override, borders, shadow, margins, font selection).
 - HDR/ICC investigation, display-sync modes, renderer diagnostics.
 - File logging, local crash report, settings import/export.
 - Flatpak and a second distribution package.

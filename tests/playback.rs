@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cerium::player::Player;
-use cerium::state::{view_for_state, MediaInfo, PlaybackState, SubtitleStyle, View};
+use cerium::state::{view_for_state, AssOverride, MediaInfo, PlaybackState, SubtitleStyle, View};
 
 fn make_silent_wav(seconds: f64) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -139,9 +139,36 @@ fn subtitle_settings_apply_and_reset() {
         scale: 1.5,
         position: 80,
         background_opacity: 0,
+        font: "DejaVu Sans".to_string(),
+        border_size: 2.5,
+        shadow_offset: 1.5,
+        margin_x: 30,
+        margin_y: 40,
+        ass_override: AssOverride::No,
     });
     assert_eq!(read(&player, "sub-scale"), 1.5);
     assert_eq!(read(&player, "sub-pos"), 80.0);
+    assert!((read(&player, "sub-outline-size") - 2.5).abs() < 0.001);
+    assert_eq!(read(&player, "sub-shadow-offset"), 1.5);
+    assert_eq!(
+        player.handle().get_property::<i64>("sub-margin-x").unwrap(),
+        30
+    );
+    assert_eq!(
+        player.handle().get_property::<i64>("sub-margin-y").unwrap(),
+        40
+    );
+    assert_eq!(
+        player.handle().get_property::<String>("sub-font").unwrap(),
+        "DejaVu Sans"
+    );
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("sub-ass-override")
+            .unwrap(),
+        "no"
+    );
     assert_eq!(
         player
             .handle()
@@ -160,6 +187,15 @@ fn subtitle_settings_apply_and_reset() {
     player.apply_subtitle_settings(SubtitleStyle::default());
     assert_eq!(read(&player, "sub-scale"), 1.0);
     assert_eq!(read(&player, "sub-pos"), 95.0);
+    assert!((read(&player, "sub-outline-size") - 1.65).abs() < 0.001);
+    assert_eq!(read(&player, "sub-shadow-offset"), 0.0);
+    assert_eq!(
+        player
+            .handle()
+            .get_property::<String>("sub-ass-override")
+            .unwrap(),
+        "scale"
+    );
     assert_eq!(
         player
             .handle()

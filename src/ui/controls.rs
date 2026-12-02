@@ -773,7 +773,7 @@ fn subtitle_popup(
                 }
             }
             ui.separator();
-            let mut style = state.subtitle_style;
+            let mut style = state.subtitle_style.clone();
             let mut changed = false;
             changed |= style_slider(ui, "Size", &mut style.scale, 0.5..=2.0, 2);
             let mut position = style.position;
@@ -787,7 +787,7 @@ fn subtitle_popup(
                 changed = true;
             }
             if changed {
-                (callbacks.on_subtitle_style)(style);
+                (callbacks.on_subtitle_style)(style.clone());
             }
             if menu_row(ui, "Reset subtitles", style == SubtitleStyle::default()) {
                 (callbacks.on_subtitle_style)(SubtitleStyle::default());

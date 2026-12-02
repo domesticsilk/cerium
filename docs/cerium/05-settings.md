@@ -62,6 +62,12 @@ auto = "exact"
 scale = 1.0
 position = 95
 background_opacity = 70
+font = "sans-serif"
+border_size = 1.65
+shadow_offset = 0.0
+margin_x = 19
+margin_y = 34
+ass_override = "scale"
 
 [interface]
 scale = 1.0
@@ -189,11 +195,20 @@ product avoids.
 | --- | --- | --- | --- | --- |
 | `subtitles.position` | int 0–100 | `95` | live | `sub-pos` |
 | `subtitles.background_opacity` | int 0–100 | `70` | live | alpha of `sub-back-color` |
+| `subtitles.font` | string (max 80) | `sans-serif` | live | `sub-font` | Fontconfig family name; a blank value falls back to `sans-serif`. |
+| `subtitles.border_size` | float 0–10 | `1.65` | live | `sub-outline-size` | Outline thickness in scaled pixels; `0` disables it. |
+| `subtitles.shadow_offset` | float 0–10 | `0` | live | `sub-shadow-offset` | With `background-box`, this is the box padding; `0` draws no padding. |
+| `subtitles.margin_x` | int 0–500 | `19` | live | `sub-margin-x` | Minimum side margin. |
+| `subtitles.margin_y` | int 0–500 | `34` | live | `sub-margin-y` | Distance from the bottom edge. |
+| `subtitles.ass_override` | enum `no`, `yes`, `scale`, `force`, `strip` | `scale` | live | `sub-ass-override` | How much of an ASS file's own styling mpv keeps. |
 
 The default background is 70% black, drawn with `sub-border-style=background-box` so the
-opacity alpha actually fills the box; `0` leaves the text outline and removes the box. The colour
-itself, font family, outline and bold/italic are not exposed in 1.0; see §7. Subtitle delay is a
-session control, not a persisted setting; persistence is P2.
+opacity alpha actually fills the box; `0` leaves the text outline and removes the box. Font
+family, outline, box padding, margins and ASS override are Expert. The Subtitles section pins an
+approximate live preview of scale, position, background, padding, outline and margins; mpv owns
+font rendering and ASS overrides, so those are not pixel-identical. Colours, bold/italic and
+per-style overrides remain unexposed; see §7. Subtitle delay is stored per file in the session
+state, not in `settings.toml`.
 
 ### Interface and window
 
@@ -241,6 +256,12 @@ A profile is a named snapshot of the session shape a person wants to reuse:
 | `subtitle_scale` | 0.5–2.0 | Written back to `subtitles.scale`. |
 | `subtitle_position` | 0–100 | Written back to `subtitles.position`. |
 | `subtitle_background_opacity` | 0–100 | Written back to `subtitles.background_opacity`. |
+| `subtitle_font` | string (max 80) | Written back to `subtitles.font`. |
+| `subtitle_border_size` | 0–10 | Written back to `subtitles.border_size`. |
+| `subtitle_shadow_offset` | 0–10 | Written back to `subtitles.shadow_offset`. |
+| `subtitle_margin_x` | 0–500 | Written back to `subtitles.margin_x`. |
+| `subtitle_margin_y` | 0–500 | Written back to `subtitles.margin_y`. |
+| `subtitle_ass_override` | `no`, `yes`, `scale`, `force`, `strip` | Written back to `subtitles.ass_override`. |
 | `picture` | zoom ±2, colour −100–100 | Same fields as the Picture panel. |
 
 Stored as `[[profiles]]` in `settings.toml`, at most 20. Loading clamps every field and drops
@@ -263,7 +284,7 @@ per-file audio/subtitle delays, or track choices.
 | Always-on-top at startup | It is a session toggle, not a preference. The window remembers it only while running. | P2 if requested |
 | Window position | Wayland compositors own placement; saving it creates a lie. X11 position is saved only when `remember_geometry` is on. | Already covered |
 | Screenshot format/directory | Current frame saves as PNG to `$XDG_PICTURES_DIR/Cerium/`; neither is a setting. | P2 for format choice |
-| Subtitle font family, colours, ASS override | Basic styling only in 1.0; a full subtitle style editor is P2. | P2 |
+| Subtitle colours, bold/italic, per-style overrides | The Expert style covers font, outline, padding, margins and ASS override; a full colour and per-style editor is P2. | P2 |
 | Telemetry, crash upload | Product refuses it. | Never |
 
 ## 9. Unsupported and degraded states

@@ -886,11 +886,29 @@ impl Player {
             "sub-back-color",
             subtitle_background_color(style.background_opacity),
         );
+        let font = style.font.trim();
+        let font = if font.is_empty() { "sans-serif" } else { font };
+        let _ = self.mpv.set_property("sub-font", font);
+        let _ = self.mpv.set_property("sub-outline-size", style.border_size);
+        let _ = self
+            .mpv
+            .set_property("sub-shadow-offset", style.shadow_offset);
+        let _ = self.mpv.set_property("sub-margin-x", style.margin_x as i64);
+        let _ = self.mpv.set_property("sub-margin-y", style.margin_y as i64);
+        let _ = self
+            .mpv
+            .set_property("sub-ass-override", style.ass_override.as_str());
         log::debug!(
-            "subtitles: scale {} position {} background {}",
+            "subtitles: scale {} position {} background {} font {:?} outline {} shadow {} margins {}x{} ass {}",
             style.scale,
             style.position,
-            style.background_opacity
+            style.background_opacity,
+            font,
+            style.border_size,
+            style.shadow_offset,
+            style.margin_x,
+            style.margin_y,
+            style.ass_override.as_str()
         );
     }
 

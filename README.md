@@ -66,6 +66,8 @@ flint-spark tick.
   language selection.
 - Audio output device picker built from the devices mpv reports, with automatic fallback.
 - Subtitle visibility, size, vertical position and background opacity, applied live.
+- Expert subtitle styling: font family, outline, box padding, margins and ASS override, with a
+  live layout preview in Settings.
 - Audio-only layout with no empty video surface.
 
 ### Interface

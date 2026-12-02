@@ -177,11 +177,53 @@ impl AudioDevice {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssOverride {
+    No,
+    Yes,
+    #[default]
+    Scale,
+    Force,
+    Strip,
+}
+
+impl AssOverride {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Yes => "yes",
+            Self::Scale => "scale",
+            Self::Force => "force",
+            Self::Strip => "strip",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AssOverride {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim() {
+            "no" => Self::No,
+            "yes" => Self::Yes,
+            "force" => Self::Force,
+            "strip" => Self::Strip,
+            _ => Self::Scale,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubtitleStyle {
     pub scale: f64,
     pub position: i32,
     pub background_opacity: i32,
+    pub font: String,
+    pub border_size: f64,
+    pub shadow_offset: f64,
+    pub margin_x: i32,
+    pub margin_y: i32,
+    pub ass_override: AssOverride,
 }
 
 impl Default for SubtitleStyle {
@@ -190,6 +232,12 @@ impl Default for SubtitleStyle {
             scale: 1.0,
             position: 95,
             background_opacity: 70,
+            font: "sans-serif".to_string(),
+            border_size: 1.65,
+            shadow_offset: 0.0,
+            margin_x: 19,
+            margin_y: 34,
+            ass_override: AssOverride::Scale,
         }
     }
 }

@@ -1180,6 +1180,12 @@ impl CeriumApp {
                             subtitle_scale: self.settings.subtitles.scale,
                             subtitle_position: self.settings.subtitles.position,
                             subtitle_background_opacity: self.settings.subtitles.background_opacity,
+                            subtitle_font: self.settings.subtitles.font.clone(),
+                            subtitle_border_size: self.settings.subtitles.border_size,
+                            subtitle_shadow_offset: self.settings.subtitles.shadow_offset,
+                            subtitle_margin_x: self.settings.subtitles.margin_x,
+                            subtitle_margin_y: self.settings.subtitles.margin_y,
+                            subtitle_ass_override: self.settings.subtitles.ass_override,
                             picture: self.state.picture,
                         };
                         if let Some(existing) = self
@@ -1215,6 +1221,12 @@ impl CeriumApp {
                     self.settings.subtitles.position = profile.subtitle_position.clamp(0, 100);
                     self.settings.subtitles.background_opacity =
                         profile.subtitle_background_opacity.clamp(0, 100);
+                    self.settings.subtitles.font = profile.subtitle_font.clone();
+                    self.settings.subtitles.border_size = profile.subtitle_border_size;
+                    self.settings.subtitles.shadow_offset = profile.subtitle_shadow_offset;
+                    self.settings.subtitles.margin_x = profile.subtitle_margin_x;
+                    self.settings.subtitles.margin_y = profile.subtitle_margin_y;
+                    self.settings.subtitles.ass_override = profile.subtitle_ass_override;
                     self.state.subtitle_style = self.settings.subtitles.style();
                     self.save_settings_now();
                     if let Some(session) = &self.session {
@@ -1222,7 +1234,7 @@ impl CeriumApp {
                         session.with_player(|player| {
                             player.set_speed(state.speed);
                             player.set_loop(state.loop_mode);
-                            player.apply_subtitle_settings(state.subtitle_style);
+                            player.apply_subtitle_settings(state.subtitle_style.clone());
                             player.apply_picture(state.picture);
                         });
                     }
@@ -1550,10 +1562,16 @@ impl CeriumApp {
                     session.with_player(|player| player.toggle_subtitles());
                 }
                 Command::SubtitleStyle(style) => {
-                    self.state.subtitle_style = style;
                     self.settings.subtitles.scale = style.scale;
                     self.settings.subtitles.position = style.position;
                     self.settings.subtitles.background_opacity = style.background_opacity;
+                    self.settings.subtitles.font = style.font.clone();
+                    self.settings.subtitles.border_size = style.border_size;
+                    self.settings.subtitles.shadow_offset = style.shadow_offset;
+                    self.settings.subtitles.margin_x = style.margin_x;
+                    self.settings.subtitles.margin_y = style.margin_y;
+                    self.settings.subtitles.ass_override = style.ass_override;
+                    self.state.subtitle_style = style.clone();
                     self.settings_debounce.mark(Instant::now());
                     session.with_player(|player| player.apply_subtitle_settings(style));
                 }

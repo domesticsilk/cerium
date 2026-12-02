@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::state::{LoopMode, Picture, SubtitleStyle};
+use crate::state::{AssOverride, LoopMode, Picture, SubtitleStyle};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_MAX_BYTES: usize = 1024 * 1024;
@@ -59,6 +59,12 @@ pub struct PlaybackProfile {
     pub subtitle_scale: f64,
     pub subtitle_position: i32,
     pub subtitle_background_opacity: i32,
+    pub subtitle_font: String,
+    pub subtitle_border_size: f64,
+    pub subtitle_shadow_offset: f64,
+    pub subtitle_margin_x: i32,
+    pub subtitle_margin_y: i32,
+    pub subtitle_ass_override: AssOverride,
     pub picture: Picture,
 }
 
@@ -72,6 +78,12 @@ impl Default for PlaybackProfile {
             subtitle_scale: 1.0,
             subtitle_position: 95,
             subtitle_background_opacity: 70,
+            subtitle_font: "sans-serif".to_string(),
+            subtitle_border_size: 1.65,
+            subtitle_shadow_offset: 0.0,
+            subtitle_margin_x: 19,
+            subtitle_margin_y: 34,
+            subtitle_ass_override: AssOverride::Scale,
             picture: Picture::default(),
         }
     }
@@ -196,6 +208,12 @@ pub struct SubtitleSettings {
     pub scale: f64,
     pub position: i32,
     pub background_opacity: i32,
+    pub font: String,
+    pub border_size: f64,
+    pub shadow_offset: f64,
+    pub margin_x: i32,
+    pub margin_y: i32,
+    pub ass_override: AssOverride,
 }
 
 impl Default for SubtitleSettings {
@@ -205,6 +223,12 @@ impl Default for SubtitleSettings {
             scale: 1.0,
             position: 95,
             background_opacity: 70,
+            font: "sans-serif".to_string(),
+            border_size: 1.65,
+            shadow_offset: 0.0,
+            margin_x: 19,
+            margin_y: 34,
+            ass_override: AssOverride::Scale,
         }
     }
 }
@@ -215,6 +239,12 @@ impl SubtitleSettings {
             scale: self.scale,
             position: self.position,
             background_opacity: self.background_opacity,
+            font: self.font.clone(),
+            border_size: self.border_size,
+            shadow_offset: self.shadow_offset,
+            margin_x: self.margin_x,
+            margin_y: self.margin_y,
+            ass_override: self.ass_override,
         }
     }
 }
@@ -530,6 +560,51 @@ impl Settings {
         }
         self.subtitles.background_opacity = opacity;
 
+        let font = clamp_font(&self.subtitles.font);
+        if font != self.subtitles.font {
+            warnings.push(format!(
+                "subtitles.font {:?} replaced with {font:?}",
+                self.subtitles.font
+            ));
+        }
+        self.subtitles.font = font;
+
+        let border = clamp_float(self.subtitles.border_size, 0.0, 10.0, 1.65);
+        if border != self.subtitles.border_size {
+            warnings.push(format!(
+                "subtitles.border_size {} clamped to {border}",
+                self.subtitles.border_size
+            ));
+        }
+        self.subtitles.border_size = border;
+
+        let shadow = clamp_float(self.subtitles.shadow_offset, 0.0, 10.0, 0.0);
+        if shadow != self.subtitles.shadow_offset {
+            warnings.push(format!(
+                "subtitles.shadow_offset {} clamped to {shadow}",
+                self.subtitles.shadow_offset
+            ));
+        }
+        self.subtitles.shadow_offset = shadow;
+
+        let margin_x = self.subtitles.margin_x.clamp(0, 500);
+        if margin_x != self.subtitles.margin_x {
+            warnings.push(format!(
+                "subtitles.margin_x {} clamped to {margin_x}",
+                self.subtitles.margin_x
+            ));
+        }
+        self.subtitles.margin_x = margin_x;
+
+        let margin_y = self.subtitles.margin_y.clamp(0, 500);
+        if margin_y != self.subtitles.margin_y {
+            warnings.push(format!(
+                "subtitles.margin_y {} clamped to {margin_y}",
+                self.subtitles.margin_y
+            ));
+        }
+        self.subtitles.margin_y = margin_y;
+
         let resume_min_seconds = self.playback.resume_min_seconds.min(3_600);
         if resume_min_seconds != self.playback.resume_min_seconds {
             warnings.push(format!(
@@ -621,6 +696,17 @@ impl Settings {
     }
 }
 
+const SUBTITLE_FONT_MAX: usize = 80;
+
+fn clamp_font(font: &str) -> String {
+    let trimmed: String = font.trim().chars().take(SUBTITLE_FONT_MAX).collect();
+    if trimmed.is_empty() {
+        "sans-serif".to_string()
+    } else {
+        trimmed
+    }
+}
+
 fn clamp_profiles(profiles: &mut Vec<PlaybackProfile>) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut kept: Vec<PlaybackProfile> = Vec::with_capacity(profiles.len().min(PROFILE_LIMIT));
@@ -647,6 +733,12 @@ fn clamp_profiles(profiles: &mut Vec<PlaybackProfile>) -> Vec<String> {
         profile.subtitle_scale = clamp_float(profile.subtitle_scale, 0.5, 2.0, 1.0);
         profile.subtitle_position = profile.subtitle_position.clamp(0, 100);
         profile.subtitle_background_opacity = profile.subtitle_background_opacity.clamp(0, 100);
+        profile.subtitle_font = clamp_font(&profile.subtitle_font);
+        profile.subtitle_border_size = clamp_float(profile.subtitle_border_size, 0.0, 10.0, 1.65);
+        profile.subtitle_shadow_offset =
+            clamp_float(profile.subtitle_shadow_offset, 0.0, 10.0, 0.0);
+        profile.subtitle_margin_x = profile.subtitle_margin_x.clamp(0, 500);
+        profile.subtitle_margin_y = profile.subtitle_margin_y.clamp(0, 500);
         profile.picture = profile.picture.clamped();
         kept.push(profile);
     }
@@ -703,7 +795,18 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             ],
             "video" => &["hwdec"],
             "audio" => &["volume", "mute", "volume_limit", "device"],
-            "subtitles" => &["auto", "scale", "position", "background_opacity"],
+            "subtitles" => &[
+                "auto",
+                "scale",
+                "position",
+                "background_opacity",
+                "font",
+                "border_size",
+                "shadow_offset",
+                "margin_x",
+                "margin_y",
+                "ass_override",
+            ],
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
             "history" => &["recent_limit"],
@@ -756,6 +859,22 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_advanced_fields_clamp_and_fall_back() {
+        let mut settings: Settings = toml::from_str(
+            "[subtitles]\nfont = \"  \"\nborder_size = 99.0\nshadow_offset = -2.0\nmargin_x = 900\nmargin_y = -1\nass_override = \"bogus\"\n",
+        )
+        .unwrap();
+        assert_eq!(settings.subtitles.ass_override, AssOverride::Scale);
+        let warnings = settings.clamp();
+        assert_eq!(settings.subtitles.font, "sans-serif");
+        assert_eq!(settings.subtitles.border_size, 10.0);
+        assert_eq!(settings.subtitles.shadow_offset, 0.0);
+        assert_eq!(settings.subtitles.margin_x, 500);
+        assert_eq!(settings.subtitles.margin_y, 0);
+        assert!(warnings.len() >= 5, "{warnings:?}");
+    }
+
+    #[test]
     fn profiles_round_trip_and_clamp() {
         let mut settings = Settings::default();
         settings.profiles.push(PlaybackProfile {
@@ -766,6 +885,12 @@ mod tests {
             subtitle_scale: 3.0,
             subtitle_position: -4,
             subtitle_background_opacity: 200,
+            subtitle_font: "  ".into(),
+            subtitle_border_size: 99.0,
+            subtitle_shadow_offset: -3.0,
+            subtitle_margin_x: 900,
+            subtitle_margin_y: -1,
+            subtitle_ass_override: AssOverride::Force,
             picture: Picture {
                 zoom: 9.0,
                 brightness: -200.0,
@@ -783,6 +908,15 @@ mod tests {
         assert_eq!(settings.profiles[0].subtitle_scale, 2.0);
         assert_eq!(settings.profiles[0].subtitle_position, 0);
         assert_eq!(settings.profiles[0].subtitle_background_opacity, 100);
+        assert_eq!(settings.profiles[0].subtitle_font, "sans-serif");
+        assert_eq!(settings.profiles[0].subtitle_border_size, 10.0);
+        assert_eq!(settings.profiles[0].subtitle_shadow_offset, 0.0);
+        assert_eq!(settings.profiles[0].subtitle_margin_x, 500);
+        assert_eq!(settings.profiles[0].subtitle_margin_y, 0);
+        assert_eq!(
+            settings.profiles[0].subtitle_ass_override,
+            AssOverride::Force
+        );
         assert_eq!(settings.profiles[0].picture.zoom, 2.0);
         assert_eq!(settings.profiles[0].picture.brightness, -100.0);
         assert!(warnings.iter().any(|w| w.contains("duplicate profile")));
@@ -883,6 +1017,7 @@ mod tests {
                 scale: 1.5,
                 position: 80,
                 background_opacity: 0,
+                ..Default::default()
             }
         );
     }
