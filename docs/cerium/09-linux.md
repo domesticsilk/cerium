@@ -320,7 +320,8 @@ behaviour, fullscreen, monitor hotplug, suspend/resume, audio device switch, err
 - No native window shadow on Linux frameless windows; the hairline is the edge.
 - No window position restore on Wayland.
 - No HDR passthrough, ICC profile handling, or Dolby Vision output.
-- No single instance or screensaver inhibit (P2). MPRIS is available on the session bus.
+- No single instance (P2). The screensaver is inhibited while playing through
+  `org.freedesktop.ScreenSaver`, with a logind fallback; MPRIS is available on the session bus.
 - No Flatpak in 1.0; source/PKGBUILD first.
 - Hardware decoding depends on driver/display-handle support; software fallback is always
   available.

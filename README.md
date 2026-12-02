@@ -72,7 +72,9 @@ flint-spark tick.
 - Right-click menu for playback, audio and subtitle tracks, fullscreen, Settings and About. Pin
   always-on-top on X11; Wayland hides the control instead of shipping a dead button.
 - MPRIS `org.mpris.MediaPlayer2.cerium`: play/pause/stop, next/previous, seek, position, volume,
-  loop status, metadata, Raise and Quit for desktop media widgets and media keys.
+  loop status, shuffle, metadata, Raise and Quit for desktop media widgets and media keys.
+- The screensaver is inhibited while playing through `org.freedesktop.ScreenSaver`, falling back
+  to the logind idle inhibitor; released on pause, stop and exit.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.

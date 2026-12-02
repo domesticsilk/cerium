@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use raw_window_handle::HasDisplayHandle;
 
 use cerium::brand;
+use cerium::inhibit::Inhibitor;
 use cerium::input::{
     handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
 };
@@ -132,6 +133,7 @@ struct CeriumApp {
     about_text: String,
     restart_requested: bool,
     thumbnails: Thumbnailer,
+    inhibitor: Inhibitor,
     mpris: Option<mpris::Service>,
 }
 
@@ -522,6 +524,7 @@ impl CeriumApp {
             about_text: String::new(),
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
+            inhibitor: Inhibitor::start(),
             mpris: mpris::Service::start(),
         };
         if !app.playlist.is_empty() {
@@ -1696,6 +1699,7 @@ impl eframe::App for CeriumApp {
         }
         self.track_session();
         self.auto_advance();
+        self.inhibitor.set(self.state.playing);
         self.apply_commands(&ctx);
         self.publish_mpris();
         self.flush_saves();
