@@ -10,8 +10,8 @@ use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2
 use super::theme;
 use crate::settings::schema::{PROFILE_LIMIT, PROFILE_NAME_MAX};
 use crate::settings::{
-    FrameRate, Hwdec, ScreenshotFormat, Settings, SubtitleAuto, SubtitleProfile, SubtitleSettings,
-    Theme, VolumeLimit,
+    FrameRate, Hwdec, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto, SubtitleProfile,
+    SubtitleSettings, Theme, VolumeLimit,
 };
 use crate::state::{
     AssOverride, PlaybackState, SubtitleAlignX, SubtitleBorderStyle, SubtitleFallback,
@@ -603,6 +603,27 @@ impl SettingsEditor {
                             );
                             if reset(ui, was) {
                                 settings.video.hwdec = defaults.video.hwdec;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Anime shaders",
+                        "Anime4K upscales; FSRCNNX keeps line art. Higher tiers cost more GPU; applies to the current file.",
+                        Level::Advanced,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.video.shader_preset != defaults.video.shader_preset;
+                            let options =
+                                ShaderPreset::ALL.map(|preset| (preset, preset.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.video.shader_preset, &options);
+                            if reset(ui, was) {
+                                settings.video.shader_preset = defaults.video.shader_preset;
                                 changed = true;
                             }
                             changed
