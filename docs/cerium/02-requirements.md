@@ -45,7 +45,7 @@ not every control.
 | PLY-07 | Loop off, file, or playlist. Loop state is visible in the UI. | P1 | Maps to `loop-file`/`loop-playlist`; no hidden loop. |
 | PLY-08 | Chapters: list, display markers on the seek bar, previous/next Chapter, current chapter title in the chrome. | P1 | Skip gracefully when a file has no chapters. |
 | PLY-09 | Audio track selection, including “no audio”; remember the preferred language. | P1 | Track list from mpv; no guessed labels. |
-| PLY-10 | Subtitle track selection, off, external subtitle auto-load, preferred language list, visibility, size, vertical position, background opacity, font, outline, box padding, margins and ASS override. | P1 | Standard covers size, position and background; the rest are Expert. Settings previews the layout; mpv owns font rendering and ASS styling. |
+| PLY-10 | Subtitle track selection, off, external subtitle auto-load and search paths, preferred language and fallback rules, forced and audio-matching preferences, SDH filtering, visibility, scale, position, alignment, colours, font, bold/italic, spacing, outline/box, margins, ASS override, embedded fonts, ASS margins/justification/style overrides, timing repair, rendering hinting/shaper/margins, and named subtitle profiles. | P1 | Standard covers size, position, background opacity and delay; the rest are Expert or Advanced. The preview is approximate; mpv owns font rendering and ASS layout. |
 | PLY-11 | Resume the last position per file; show a recent list; clear history. | P1 | Key by canonical path + size + mtime; ignore if the file changed. |
 | PLY-12 | Choose the audio output device from the devices mpv reports; fall back to automatic on failure. | P1 | PipeWire/Pulse/ALSA devices; list is live. |
 | PLY-13 | Show media information: container, codecs, resolution, frame rate, duration, tracks, current hardware decoder, renderer. | P1 | Read-only; copyable; no fake graphs. |
@@ -56,7 +56,7 @@ not every control.
 | PLY-18 | Subtitle and audio delay adjustment, persisted per file. | P2 | Session controls in 1.0 may expose subtitle delay without persistence. |
 | PLY-19 | Shuffle. | P2 | Does not reorder the visible playlist permanently. |
 | PLY-20 | External audio file loading. | P2 | Expert setting; no fake “audio track” entry. |
-| PLY-21 | Named playback profiles: save and apply speed, loop, shuffle, subtitle style and picture adjustments together. | P2 | Stored in `settings.toml`; up to 20 profiles; no per-file delays or track choices. |
+| PLY-21 | Named playback profiles: save and apply speed, loop, shuffle, subtitle style and picture adjustments together. | P2 | Stored in `settings.toml`; up to 20 profiles; no per-file delays or track choices. Playback profiles keep the legacy subtitle subset; `[[subtitle_profiles]]` captures the full style separately. |
 
 ### Window and display
 

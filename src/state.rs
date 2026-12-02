@@ -120,6 +120,8 @@ pub struct TrackInfo {
     pub codec: String,
     pub channels: i64,
     pub external: bool,
+    pub forced: bool,
+    pub default: bool,
 }
 
 impl TrackInfo {
@@ -142,6 +144,12 @@ impl TrackInfo {
         }
         if !format.is_empty() {
             parts.push(format);
+        }
+        if self.forced {
+            parts.push("forced".to_string());
+        }
+        if self.default {
+            parts.push("default".to_string());
         }
         if self.external {
             parts.push("external".to_string());
@@ -213,16 +221,161 @@ impl<'de> Deserialize<'de> for AssOverride {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleBorderStyle {
+    OutlineAndShadow,
+    OpaqueBox,
+    #[default]
+    BackgroundBox,
+}
+
+impl SubtitleBorderStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OutlineAndShadow => "outline-and-shadow",
+            Self::OpaqueBox => "opaque-box",
+            Self::BackgroundBox => "background-box",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleAlignX {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl SubtitleAlignX {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleFallback {
+    No,
+    #[default]
+    Default,
+    Yes,
+}
+
+impl SubtitleFallback {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Default => "default",
+            Self::Yes => "yes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleForcedFallback {
+    No,
+    #[default]
+    Yes,
+    Always,
+}
+
+impl SubtitleForcedFallback {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Yes => "yes",
+            Self::Always => "always",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleMatchingAudio {
+    No,
+    Forced,
+    #[default]
+    Yes,
+}
+
+impl SubtitleMatchingAudio {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Forced => "forced",
+            Self::Yes => "yes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleShaper {
+    Simple,
+    #[default]
+    Complex,
+}
+
+impl SubtitleShaper {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Complex => "complex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleHinting {
+    #[default]
+    None,
+    Light,
+    Normal,
+    Native,
+}
+
+impl SubtitleHinting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Light => "light",
+            Self::Normal => "normal",
+            Self::Native => "native",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SubtitleStyle {
     pub scale: f64,
     pub position: i32,
     pub background_opacity: i32,
     pub font: String,
+    pub font_size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub line_spacing: f64,
+    pub letter_spacing: f64,
+    pub text_color: String,
+    pub text_opacity: i32,
     pub border_size: f64,
+    pub outline_color: String,
+    pub background_color: String,
+    pub border_style: SubtitleBorderStyle,
     pub shadow_offset: f64,
     pub margin_x: i32,
     pub margin_y: i32,
+    pub align_x: SubtitleAlignX,
     pub ass_override: AssOverride,
 }
 
@@ -233,10 +386,21 @@ impl Default for SubtitleStyle {
             position: 95,
             background_opacity: 70,
             font: "sans-serif".to_string(),
+            font_size: 38.0,
+            bold: false,
+            italic: false,
+            line_spacing: 0.0,
+            letter_spacing: 0.0,
+            text_color: "#FFFFFF".to_string(),
+            text_opacity: 100,
             border_size: 1.65,
+            outline_color: "#000000".to_string(),
+            background_color: "#000000".to_string(),
+            border_style: SubtitleBorderStyle::BackgroundBox,
             shadow_offset: 0.0,
             margin_x: 19,
             margin_y: 34,
+            align_x: SubtitleAlignX::Center,
             ass_override: AssOverride::Scale,
         }
     }
@@ -622,8 +786,10 @@ mod tests {
             codec: "aac".into(),
             channels: 6,
             external: false,
+            forced: false,
+            default: true,
         };
-        assert_eq!(audio.label(), "Track 2 · eng · AAC 5.1");
+        assert_eq!(audio.label(), "Track 2 · eng · AAC 5.1 · default");
 
         let subtitle = TrackInfo {
             id: 1,
@@ -632,8 +798,13 @@ mod tests {
             codec: "subrip".into(),
             channels: 0,
             external: true,
+            forced: true,
+            default: false,
         };
-        assert_eq!(subtitle.label(), "English · eng · SUBRIP · external");
+        assert_eq!(
+            subtitle.label(),
+            "English · eng · SUBRIP · forced · external"
+        );
 
         let mono = TrackInfo {
             id: 3,
@@ -642,6 +813,8 @@ mod tests {
             codec: "opus".into(),
             channels: 1,
             external: false,
+            forced: false,
+            default: false,
         };
         assert_eq!(mono.label(), "Commentary · OPUS mono");
     }

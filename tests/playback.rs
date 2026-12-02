@@ -5,7 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cerium::player::Player;
-use cerium::state::{view_for_state, AssOverride, MediaInfo, PlaybackState, SubtitleStyle, View};
+use cerium::settings::{SubtitleAuto, SubtitleSettings};
+use cerium::state::{
+    view_for_state, AssOverride, MediaInfo, PlaybackState, SubtitleAlignX, SubtitleBorderStyle,
+    SubtitleFallback, SubtitleForcedFallback, SubtitleMatchingAudio, View,
+};
 
 fn make_silent_wav(seconds: f64) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -131,25 +135,59 @@ fn set_track_selects_audio_track() {
 
 #[test]
 fn subtitle_settings_apply_and_reset() {
-    fn read(player: &Player, name: &str) -> f64 {
+    fn read_f64(player: &Player, name: &str) -> f64 {
         player.handle().get_property::<f64>(name).unwrap()
     }
+    fn read_str(player: &Player, name: &str) -> String {
+        player.handle().get_property::<String>(name).unwrap()
+    }
     let mut player = Player::new().unwrap();
-    player.apply_subtitle_settings(SubtitleStyle {
+    let mut subtitles = SubtitleSettings {
         scale: 1.5,
         position: 80,
-        background_opacity: 0,
+        background_opacity: 55,
         font: "DejaVu Sans".to_string(),
+        font_size: 52.0,
+        bold: true,
+        italic: true,
+        line_spacing: 4.0,
+        letter_spacing: 1.5,
+        text_color: "#FFCC00".to_string(),
+        text_opacity: 80,
         border_size: 2.5,
+        outline_color: "#112233".to_string(),
+        background_color: "#445566".to_string(),
+        border_style: SubtitleBorderStyle::OpaqueBox,
         shadow_offset: 1.5,
         margin_x: 30,
         margin_y: 40,
+        align_x: SubtitleAlignX::Right,
         ass_override: AssOverride::No,
-    });
-    assert_eq!(read(&player, "sub-scale"), 1.5);
-    assert_eq!(read(&player, "sub-pos"), 80.0);
-    assert!((read(&player, "sub-outline-size") - 2.5).abs() < 0.001);
-    assert_eq!(read(&player, "sub-shadow-offset"), 1.5);
+        auto: SubtitleAuto::Fuzzy,
+        fallback: SubtitleFallback::Yes,
+        fallback_forced: SubtitleForcedFallback::Always,
+        matching_audio: SubtitleMatchingAudio::Forced,
+        ..Default::default()
+    };
+    player.apply_subtitle_settings(&subtitles);
+    assert_eq!(read_f64(&player, "sub-scale"), 1.5);
+    assert_eq!(read_f64(&player, "sub-pos"), 80.0);
+    assert!((read_f64(&player, "sub-font-size") - 52.0).abs() < 0.001);
+    assert!(player.handle().get_property::<bool>("sub-bold").unwrap());
+    assert!(player.handle().get_property::<bool>("sub-italic").unwrap());
+    assert!((read_f64(&player, "sub-line-spacing") - 4.0).abs() < 0.001);
+    assert!((read_f64(&player, "sub-spacing") - 1.5).abs() < 0.001);
+    assert_eq!(read_str(&player, "sub-color"), "#CCFFCC00");
+    assert_eq!(read_str(&player, "sub-outline-color"), "#FF112233");
+    assert_eq!(read_str(&player, "sub-back-color"), "#8C445566");
+    assert_eq!(read_str(&player, "sub-align-x"), "right");
+    assert_eq!(read_str(&player, "sub-border-style"), "opaque-box");
+    assert_eq!(read_str(&player, "sub-auto"), "fuzzy");
+    assert_eq!(read_str(&player, "subs-fallback"), "yes");
+    assert_eq!(read_str(&player, "subs-fallback-forced"), "always");
+    assert_eq!(read_str(&player, "subs-with-matching-audio"), "forced");
+    assert!((read_f64(&player, "sub-outline-size") - 2.5).abs() < 0.001);
+    assert_eq!(read_f64(&player, "sub-shadow-offset"), 1.5);
     assert_eq!(
         player.handle().get_property::<i64>("sub-margin-x").unwrap(),
         30
@@ -158,51 +196,31 @@ fn subtitle_settings_apply_and_reset() {
         player.handle().get_property::<i64>("sub-margin-y").unwrap(),
         40
     );
-    assert_eq!(
-        player.handle().get_property::<String>("sub-font").unwrap(),
-        "DejaVu Sans"
-    );
-    assert_eq!(
-        player
-            .handle()
-            .get_property::<String>("sub-ass-override")
-            .unwrap(),
-        "no"
-    );
-    assert_eq!(
-        player
-            .handle()
-            .get_property::<String>("sub-border-style")
-            .unwrap(),
-        "background-box"
-    );
-    assert_eq!(
-        player
-            .handle()
-            .get_property::<String>("sub-back-color")
-            .unwrap(),
-        "#00000000"
-    );
+    assert_eq!(read_str(&player, "sub-font"), "DejaVu Sans");
+    assert_eq!(read_str(&player, "sub-ass-override"), "no");
 
-    player.apply_subtitle_settings(SubtitleStyle::default());
-    assert_eq!(read(&player, "sub-scale"), 1.0);
-    assert_eq!(read(&player, "sub-pos"), 95.0);
-    assert!((read(&player, "sub-outline-size") - 1.65).abs() < 0.001);
-    assert_eq!(read(&player, "sub-shadow-offset"), 0.0);
-    assert_eq!(
-        player
-            .handle()
-            .get_property::<String>("sub-ass-override")
-            .unwrap(),
-        "scale"
-    );
-    assert_eq!(
-        player
-            .handle()
-            .get_property::<String>("sub-back-color")
-            .unwrap(),
-        "#B3000000"
-    );
+    subtitles.text_color = "#FFFFFF".into();
+    subtitles.text_opacity = 100;
+    subtitles.background_color = "#000000".into();
+    subtitles.background_opacity = 70;
+    subtitles.border_style = SubtitleBorderStyle::BackgroundBox;
+    subtitles.align_x = SubtitleAlignX::Center;
+    subtitles.ass_override = AssOverride::Scale;
+    player.apply_subtitle_settings(&subtitles);
+    assert_eq!(read_f64(&player, "sub-scale"), 1.5);
+    assert_eq!(read_str(&player, "sub-color"), "#FFFFFFFF");
+    assert_eq!(read_str(&player, "sub-back-color"), "#B3000000");
+    assert_eq!(read_str(&player, "sub-border-style"), "background-box");
+    assert_eq!(read_str(&player, "sub-align-x"), "center");
+    assert_eq!(read_str(&player, "sub-ass-override"), "scale");
+
+    player.apply_subtitle_settings(&SubtitleSettings::default());
+    assert_eq!(read_f64(&player, "sub-scale"), 1.0);
+    assert_eq!(read_f64(&player, "sub-pos"), 95.0);
+    assert!((read_f64(&player, "sub-outline-size") - 1.65).abs() < 0.001);
+    assert_eq!(read_f64(&player, "sub-shadow-offset"), 0.0);
+    assert_eq!(read_str(&player, "sub-ass-override"), "scale");
+    assert_eq!(read_str(&player, "sub-back-color"), "#B3000000");
 }
 
 #[test]

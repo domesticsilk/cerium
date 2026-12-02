@@ -260,14 +260,11 @@ impl CeriumApp {
                     let _ = player
                         .handle_mut()
                         .set_property("keep-open", settings.playback.keep_open);
-                    let _ = player
-                        .handle_mut()
-                        .set_property("sub-auto", settings.subtitles.auto.as_str());
                     player.set_languages(
                         &settings.playback.audio_language,
                         &settings.playback.subtitle_language,
                     );
-                    player.apply_subtitle_settings(settings.subtitles.style());
+                    player.apply_subtitle_settings(&settings.subtitles);
                     match player.set_audio_device(&settings.audio.device) {
                         Ok(device) => state.audio_device = device,
                         Err(message) => {
@@ -888,11 +885,6 @@ impl CeriumApp {
                         .handle_mut()
                         .set_property("keep-open", after.playback.keep_open);
                 }
-                if after.subtitles.auto != before.subtitles.auto {
-                    let _ = player
-                        .handle_mut()
-                        .set_property("sub-auto", after.subtitles.auto.as_str());
-                }
                 if after.playback.audio_language != before.playback.audio_language
                     || after.playback.subtitle_language != before.playback.subtitle_language
                 {
@@ -901,8 +893,8 @@ impl CeriumApp {
                         &after.playback.subtitle_language,
                     );
                 }
-                if after.subtitles.style() != before.subtitles.style() {
-                    player.apply_subtitle_settings(after.subtitles.style());
+                if after.subtitles != before.subtitles {
+                    player.apply_subtitle_settings(&after.subtitles);
                 }
             });
             if after.audio.device != before.audio.device {
@@ -1229,12 +1221,13 @@ impl CeriumApp {
                     self.settings.subtitles.ass_override = profile.subtitle_ass_override;
                     self.state.subtitle_style = self.settings.subtitles.style();
                     self.save_settings_now();
+                    let subtitles = self.settings.subtitles.clone();
                     if let Some(session) = &self.session {
                         let state = &self.state;
                         session.with_player(|player| {
                             player.set_speed(state.speed);
                             player.set_loop(state.loop_mode);
-                            player.apply_subtitle_settings(state.subtitle_style.clone());
+                            player.apply_subtitle_settings(&subtitles);
                             player.apply_picture(state.picture);
                         });
                     }
@@ -1562,18 +1555,11 @@ impl CeriumApp {
                     session.with_player(|player| player.toggle_subtitles());
                 }
                 Command::SubtitleStyle(style) => {
-                    self.settings.subtitles.scale = style.scale;
-                    self.settings.subtitles.position = style.position;
-                    self.settings.subtitles.background_opacity = style.background_opacity;
-                    self.settings.subtitles.font = style.font.clone();
-                    self.settings.subtitles.border_size = style.border_size;
-                    self.settings.subtitles.shadow_offset = style.shadow_offset;
-                    self.settings.subtitles.margin_x = style.margin_x;
-                    self.settings.subtitles.margin_y = style.margin_y;
-                    self.settings.subtitles.ass_override = style.ass_override;
-                    self.state.subtitle_style = style.clone();
+                    self.settings.subtitles.set_style(&style);
+                    self.state.subtitle_style = self.settings.subtitles.style();
                     self.settings_debounce.mark(Instant::now());
-                    session.with_player(|player| player.apply_subtitle_settings(style));
+                    let subtitles = self.settings.subtitles.clone();
+                    session.with_player(|player| player.apply_subtitle_settings(&subtitles));
                 }
                 Command::Screenshot => match self.screenshot_target() {
                     Ok(target) => {
@@ -1953,6 +1939,7 @@ impl eframe::App for CeriumApp {
                 &mut self.callbacks,
                 &mut self.settings_editor,
                 &mut self.settings,
+                &self.state,
             );
             self.settings.clamp();
             if self.settings != before {
@@ -1960,6 +1947,9 @@ impl eframe::App for CeriumApp {
                 self.settings_debounce.mark(Instant::now());
                 // The settings page is static; without a frame the debounced save never runs.
                 ctx.request_repaint_after(Duration::from_millis(350));
+            }
+            if let Some(delay) = response.subtitle_delay {
+                self.nudge_delay(false, delay - self.state.sub_delay);
             }
             if response.open_shortcuts {
                 self.shortcuts.toggle();

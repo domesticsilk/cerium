@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 
 use libmpv2::events::PropertyData;
 
-use crate::settings::{ScreenshotFormat, VolumeLimit};
+use crate::settings::{schema::normalize_hex, ScreenshotFormat, SubtitleSettings, VolumeLimit};
 use crate::state::{
     AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, Picture,
-    PlaybackState, SubtitleStyle, TrackInfo,
+    PlaybackState, TrackInfo,
 };
 use crate::time::clock;
 
@@ -24,6 +24,8 @@ struct RawTrack {
     codec: String,
     channels: i64,
     external: bool,
+    forced: bool,
+    default: bool,
 }
 
 struct TrackReport {
@@ -53,10 +55,11 @@ impl From<PropertyData<'_>> for Value {
     }
 }
 
-/// mpv colours are `#AARRGGBB`; opacity is a percentage of black.
-fn subtitle_background_color(opacity: i32) -> String {
+/// mpv colours are `#AARRGGBB`; opacity is a percentage.
+fn subtitle_color(color: &str, opacity: i32) -> String {
+    let rgb = normalize_hex(color).unwrap_or_else(|| "#000000".to_string());
     let alpha = (opacity.clamp(0, 100) * 255 + 50) / 100;
-    format!("#{alpha:02X}000000")
+    format!("#{alpha:02X}{}", &rgb[1..])
 }
 
 fn has_real_video(tracks: &[RawTrack]) -> bool {
@@ -769,6 +772,14 @@ impl Player {
                         .mpv
                         .get_property(&format!("{prefix}/external"))
                         .unwrap_or(false),
+                    forced: self
+                        .mpv
+                        .get_property(&format!("{prefix}/forced"))
+                        .unwrap_or(false),
+                    default: self
+                        .mpv
+                        .get_property(&format!("{prefix}/default"))
+                        .unwrap_or(false),
                 }
             })
             .collect();
@@ -784,6 +795,8 @@ impl Player {
                 codec: track.codec,
                 channels: track.channels,
                 external: track.external,
+                forced: track.forced,
+                default: track.default,
             };
             match track.kind.as_str() {
                 "audio" => audio.push(info),
@@ -876,39 +889,101 @@ impl Player {
         let _ = self.mpv.set_property("slang", subtitles);
     }
 
-    pub fn apply_subtitle_settings(&mut self, style: SubtitleStyle) {
-        // Subtitle background is the `sub-back-color` box; the default border style only
-        // uses it as a shadow, which would make the opacity control nearly invisible.
-        let _ = self.mpv.set_property("sub-border-style", "background-box");
-        let _ = self.mpv.set_property("sub-scale", style.scale);
-        let _ = self.mpv.set_property("sub-pos", style.position as i64);
-        let _ = self.mpv.set_property(
-            "sub-back-color",
-            subtitle_background_color(style.background_opacity),
-        );
+    pub fn apply_subtitle_settings(&mut self, subtitles: &SubtitleSettings) {
+        let style = subtitles.style();
         let font = style.font.trim();
         let font = if font.is_empty() { "sans-serif" } else { font };
-        let _ = self.mpv.set_property("sub-font", font);
-        let _ = self.mpv.set_property("sub-outline-size", style.border_size);
-        let _ = self
-            .mpv
-            .set_property("sub-shadow-offset", style.shadow_offset);
-        let _ = self.mpv.set_property("sub-margin-x", style.margin_x as i64);
-        let _ = self.mpv.set_property("sub-margin-y", style.margin_y as i64);
-        let _ = self
-            .mpv
-            .set_property("sub-ass-override", style.ass_override.as_str());
+        let text = subtitle_color(&style.text_color, style.text_opacity);
+        let outline = subtitle_color(&style.outline_color, 100);
+        let background = subtitle_color(&style.background_color, style.background_opacity);
+        for (name, value) in [
+            ("sub-border-style", style.border_style.as_str()),
+            ("sub-ass-override", style.ass_override.as_str()),
+            ("sub-align-x", style.align_x.as_str()),
+        ] {
+            let _ = self.mpv.set_property(name, value);
+        }
+        for (name, value) in [
+            ("sub-scale", style.scale),
+            ("sub-pos", style.position as f64),
+            ("sub-font-size", style.font_size),
+            ("sub-line-spacing", style.line_spacing),
+            ("sub-spacing", style.letter_spacing),
+            ("sub-outline-size", style.border_size),
+            ("sub-shadow-offset", style.shadow_offset),
+        ] {
+            let _ = self.mpv.set_property(name, value);
+        }
+        for (name, value) in [
+            ("sub-margin-x", style.margin_x as i64),
+            ("sub-margin-y", style.margin_y as i64),
+        ] {
+            let _ = self.mpv.set_property(name, value);
+        }
+        for (name, value) in [
+            ("sub-font", font),
+            ("sub-color", text.as_str()),
+            ("sub-outline-color", outline.as_str()),
+            ("sub-back-color", background.as_str()),
+        ] {
+            let _ = self.mpv.set_property(name, value);
+        }
+        let _ = self.mpv.set_property("sub-bold", style.bold);
+        let _ = self.mpv.set_property("sub-italic", style.italic);
+
+        let behavior = [
+            ("sub-auto", subtitles.auto.as_str()),
+            ("subs-fallback", subtitles.fallback.as_str()),
+            ("subs-fallback-forced", subtitles.fallback_forced.as_str()),
+            (
+                "subs-with-matching-audio",
+                subtitles.matching_audio.as_str(),
+            ),
+            ("sub-shaper", subtitles.shaper.as_str()),
+            ("sub-hinting", subtitles.hinting.as_str()),
+            ("sub-codepage", subtitles.codepage.as_str()),
+        ];
+        for (name, value) in behavior {
+            let _ = self.mpv.set_property(name, value);
+        }
+        for (name, value) in [
+            ("subs-match-os-language", subtitles.match_os_language),
+            ("sub-filter-sdh", subtitles.filter_sdh),
+            ("sub-fix-timing", subtitles.fix_timing),
+            ("sub-ass-force-margins", subtitles.ass_force_margins),
+            ("sub-ass-justify", subtitles.ass_justify),
+            ("embeddedfonts", subtitles.embedded_fonts),
+            ("sub-ass-scale-with-window", subtitles.ass_scale_with_window),
+            ("sub-use-margins", subtitles.use_margins),
+            ("sub-scale-with-window", subtitles.scale_with_window),
+            ("sub-scale-by-window", subtitles.scale_by_window),
+        ] {
+            let _ = self.mpv.set_property(name, value);
+        }
+
+        // List properties take a string; the separators differ in mpv.
+        let paths = subtitles.file_paths.trim();
+        let _ = self.mpv.set_property("sub-file-paths", paths);
+        let overrides = subtitles.ass_style_overrides.trim();
+        let _ = self.mpv.set_property("sub-ass-style-overrides", overrides);
+
         log::debug!(
-            "subtitles: scale {} position {} background {} font {:?} outline {} shadow {} margins {}x{} ass {}",
+            "subtitles: scale {} position {} background {}x{} font {:?} {}px outline {} shadow {} margins {}x{} align {} ass {} fallback {} forced {} audio {}",
             style.scale,
             style.position,
+            style.background_color,
             style.background_opacity,
             font,
+            style.font_size,
             style.border_size,
             style.shadow_offset,
             style.margin_x,
             style.margin_y,
-            style.ass_override.as_str()
+            style.align_x.as_str(),
+            style.ass_override.as_str(),
+            subtitles.fallback.as_str(),
+            subtitles.fallback_forced.as_str(),
+            subtitles.matching_audio.as_str()
         );
     }
 
@@ -1248,6 +1323,8 @@ mod tests {
                 codec: String::new(),
                 channels: 0,
                 external: false,
+                forced: false,
+                default: false,
             }],
             subtitle_tracks: vec![TrackInfo {
                 id: 1,
@@ -1256,6 +1333,8 @@ mod tests {
                 codec: String::new(),
                 channels: 0,
                 external: false,
+                forced: false,
+                default: false,
             }],
             has_video: true,
             ..Default::default()
@@ -1289,15 +1368,19 @@ mod tests {
             codec: String::new(),
             channels: 0,
             external: false,
+            forced: false,
+            default: false,
         }
     }
 
     #[test]
-    fn subtitle_background_maps_opacity_to_argb() {
-        assert_eq!(subtitle_background_color(0), "#00000000");
-        assert_eq!(subtitle_background_color(70), "#B3000000");
-        assert_eq!(subtitle_background_color(100), "#FF000000");
-        assert_eq!(subtitle_background_color(140), "#FF000000");
+    fn subtitle_color_maps_rgb_and_opacity_to_argb() {
+        assert_eq!(subtitle_color("#000000", 0), "#00000000");
+        assert_eq!(subtitle_color("#000000", 70), "#B3000000");
+        assert_eq!(subtitle_color("#000000", 100), "#FF000000");
+        assert_eq!(subtitle_color("#000000", 140), "#FF000000");
+        assert_eq!(subtitle_color("#ffcc00", 80), "#CCFFCC00");
+        assert_eq!(subtitle_color("not a color", 100), "#FF000000");
     }
 
     #[test]

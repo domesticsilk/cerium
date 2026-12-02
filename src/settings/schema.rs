@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::state::{AssOverride, LoopMode, Picture, SubtitleStyle};
+use crate::state::{
+    AssOverride, LoopMode, Picture, SubtitleAlignX, SubtitleBorderStyle, SubtitleFallback,
+    SubtitleForcedFallback, SubtitleHinting, SubtitleMatchingAudio, SubtitleShaper, SubtitleStyle,
+};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_MAX_BYTES: usize = 1024 * 1024;
@@ -24,6 +27,8 @@ pub struct Settings {
     pub shortcuts: ShortcutSettings,
     /// Saved playback shapes; not registry rows, but validated like settings.
     pub profiles: Vec<PlaybackProfile>,
+    /// Subtitle-only style snapshots.
+    pub subtitle_profiles: Vec<SubtitleProfile>,
 }
 
 impl Default for Settings {
@@ -41,6 +46,7 @@ impl Default for Settings {
             interface: InterfaceSettings::default(),
             shortcuts: ShortcutSettings::default(),
             profiles: Vec::new(),
+            subtitle_profiles: Vec::new(),
         }
     }
 }
@@ -87,6 +93,16 @@ impl Default for PlaybackProfile {
             picture: Picture::default(),
         }
     }
+}
+
+/// A named subtitle appearance and position. Playback and track behaviour stay
+/// in `[subtitles]`, so applying a profile never changes what gets selected.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleProfile {
+    pub name: String,
+    #[serde(flatten)]
+    pub style: SubtitleStyle,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,30 +221,89 @@ impl Default for AudioSettings {
 #[serde(default)]
 pub struct SubtitleSettings {
     pub auto: SubtitleAuto,
+    pub fallback: SubtitleFallback,
+    pub fallback_forced: SubtitleForcedFallback,
+    pub matching_audio: SubtitleMatchingAudio,
+    pub match_os_language: bool,
+    pub filter_sdh: bool,
+    /// Extra folders searched for sidecar subtitles, colon-separated.
+    pub file_paths: String,
+    pub codepage: String,
+    pub fix_timing: bool,
     pub scale: f64,
     pub position: i32,
     pub background_opacity: i32,
     pub font: String,
+    pub font_size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub line_spacing: f64,
+    pub letter_spacing: f64,
+    pub text_color: String,
+    pub text_opacity: i32,
     pub border_size: f64,
+    pub outline_color: String,
+    pub background_color: String,
+    pub border_style: SubtitleBorderStyle,
     pub shadow_offset: f64,
     pub margin_x: i32,
     pub margin_y: i32,
+    pub align_x: SubtitleAlignX,
     pub ass_override: AssOverride,
+    pub ass_force_margins: bool,
+    pub ass_justify: bool,
+    pub embedded_fonts: bool,
+    pub ass_scale_with_window: bool,
+    pub ass_style_overrides: String,
+    pub shaper: SubtitleShaper,
+    pub hinting: SubtitleHinting,
+    pub use_margins: bool,
+    pub scale_with_window: bool,
+    pub scale_by_window: bool,
 }
 
 impl Default for SubtitleSettings {
     fn default() -> Self {
         Self {
             auto: SubtitleAuto::default(),
+            fallback: SubtitleFallback::default(),
+            fallback_forced: SubtitleForcedFallback::default(),
+            matching_audio: SubtitleMatchingAudio::default(),
+            match_os_language: true,
+            filter_sdh: false,
+            file_paths: String::new(),
+            codepage: "auto".to_string(),
+            fix_timing: false,
             scale: 1.0,
             position: 95,
             background_opacity: 70,
             font: "sans-serif".to_string(),
+            font_size: 38.0,
+            bold: false,
+            italic: false,
+            line_spacing: 0.0,
+            letter_spacing: 0.0,
+            text_color: "#FFFFFF".to_string(),
+            text_opacity: 100,
             border_size: 1.65,
+            outline_color: "#000000".to_string(),
+            background_color: "#000000".to_string(),
+            border_style: SubtitleBorderStyle::BackgroundBox,
             shadow_offset: 0.0,
             margin_x: 19,
             margin_y: 34,
+            align_x: SubtitleAlignX::Center,
             ass_override: AssOverride::Scale,
+            ass_force_margins: false,
+            ass_justify: false,
+            embedded_fonts: true,
+            ass_scale_with_window: false,
+            ass_style_overrides: String::new(),
+            shaper: SubtitleShaper::default(),
+            hinting: SubtitleHinting::default(),
+            use_margins: true,
+            scale_with_window: true,
+            scale_by_window: true,
         }
     }
 }
@@ -240,12 +315,47 @@ impl SubtitleSettings {
             position: self.position,
             background_opacity: self.background_opacity,
             font: self.font.clone(),
+            font_size: self.font_size,
+            bold: self.bold,
+            italic: self.italic,
+            line_spacing: self.line_spacing,
+            letter_spacing: self.letter_spacing,
+            text_color: self.text_color.clone(),
+            text_opacity: self.text_opacity,
             border_size: self.border_size,
+            outline_color: self.outline_color.clone(),
+            background_color: self.background_color.clone(),
+            border_style: self.border_style,
             shadow_offset: self.shadow_offset,
             margin_x: self.margin_x,
             margin_y: self.margin_y,
+            align_x: self.align_x,
             ass_override: self.ass_override,
         }
+    }
+
+    /// Copy appearance and position, leaving track and file behaviour alone.
+    pub fn set_style(&mut self, style: &SubtitleStyle) {
+        self.scale = style.scale;
+        self.position = style.position;
+        self.background_opacity = style.background_opacity;
+        self.font = style.font.clone();
+        self.font_size = style.font_size;
+        self.bold = style.bold;
+        self.italic = style.italic;
+        self.line_spacing = style.line_spacing;
+        self.letter_spacing = style.letter_spacing;
+        self.text_color = style.text_color.clone();
+        self.text_opacity = style.text_opacity;
+        self.border_size = style.border_size;
+        self.outline_color = style.outline_color.clone();
+        self.background_color = style.background_color.clone();
+        self.border_style = style.border_style;
+        self.shadow_offset = style.shadow_offset;
+        self.margin_x = style.margin_x;
+        self.margin_y = style.margin_y;
+        self.align_x = style.align_x;
+        self.ass_override = style.ass_override;
     }
 }
 
@@ -533,77 +643,27 @@ impl Settings {
         }
         self.audio.volume = volume;
 
-        let scale = clamp_float(self.subtitles.scale, 0.5, 2.0, 1.0);
-        if scale != self.subtitles.scale {
-            warnings.push(format!(
-                "subtitles.scale {} clamped to {scale}",
-                self.subtitles.scale
-            ));
-        }
-        self.subtitles.scale = scale;
+        let mut style = self.subtitles.style();
+        clamp_subtitle_style(&mut style, &mut warnings, "subtitles");
+        self.subtitles.set_style(&style);
 
-        let position = self.subtitles.position.clamp(0, 100);
-        if position != self.subtitles.position {
-            warnings.push(format!(
-                "subtitles.position {} clamped to {position}",
-                self.subtitles.position
-            ));
+        let file_paths = normalize_path_list(&self.subtitles.file_paths);
+        if file_paths != self.subtitles.file_paths {
+            warnings.push(format!("subtitles.file_paths normalized to {file_paths:?}"));
         }
-        self.subtitles.position = position;
+        self.subtitles.file_paths = file_paths;
 
-        let opacity = self.subtitles.background_opacity.clamp(0, 100);
-        if opacity != self.subtitles.background_opacity {
-            warnings.push(format!(
-                "subtitles.background_opacity {} clamped to {opacity}",
-                self.subtitles.background_opacity
-            ));
+        let codepage = clamp_text(&self.subtitles.codepage, 64, "auto");
+        if codepage != self.subtitles.codepage {
+            warnings.push(format!("subtitles.codepage normalized to {codepage:?}"));
         }
-        self.subtitles.background_opacity = opacity;
+        self.subtitles.codepage = codepage;
 
-        let font = clamp_font(&self.subtitles.font);
-        if font != self.subtitles.font {
-            warnings.push(format!(
-                "subtitles.font {:?} replaced with {font:?}",
-                self.subtitles.font
-            ));
+        let overrides = clamp_text(&self.subtitles.ass_style_overrides, 512, "");
+        if overrides != self.subtitles.ass_style_overrides {
+            warnings.push("subtitles.ass_style_overrides was trimmed".to_string());
         }
-        self.subtitles.font = font;
-
-        let border = clamp_float(self.subtitles.border_size, 0.0, 10.0, 1.65);
-        if border != self.subtitles.border_size {
-            warnings.push(format!(
-                "subtitles.border_size {} clamped to {border}",
-                self.subtitles.border_size
-            ));
-        }
-        self.subtitles.border_size = border;
-
-        let shadow = clamp_float(self.subtitles.shadow_offset, 0.0, 10.0, 0.0);
-        if shadow != self.subtitles.shadow_offset {
-            warnings.push(format!(
-                "subtitles.shadow_offset {} clamped to {shadow}",
-                self.subtitles.shadow_offset
-            ));
-        }
-        self.subtitles.shadow_offset = shadow;
-
-        let margin_x = self.subtitles.margin_x.clamp(0, 500);
-        if margin_x != self.subtitles.margin_x {
-            warnings.push(format!(
-                "subtitles.margin_x {} clamped to {margin_x}",
-                self.subtitles.margin_x
-            ));
-        }
-        self.subtitles.margin_x = margin_x;
-
-        let margin_y = self.subtitles.margin_y.clamp(0, 500);
-        if margin_y != self.subtitles.margin_y {
-            warnings.push(format!(
-                "subtitles.margin_y {} clamped to {margin_y}",
-                self.subtitles.margin_y
-            ));
-        }
-        self.subtitles.margin_y = margin_y;
+        self.subtitles.ass_style_overrides = overrides;
 
         let resume_min_seconds = self.playback.resume_min_seconds.min(3_600);
         if resume_min_seconds != self.playback.resume_min_seconds {
@@ -692,6 +752,7 @@ impl Settings {
         }
         self.history.recent_limit = recent_limit;
         warnings.append(&mut clamp_profiles(&mut self.profiles));
+        warnings.append(&mut clamp_subtitle_profiles(&mut self.subtitle_profiles));
         warnings
     }
 }
@@ -705,6 +766,199 @@ fn clamp_font(font: &str) -> String {
     } else {
         trimmed
     }
+}
+
+fn clamp_subtitle_style(style: &mut SubtitleStyle, warnings: &mut Vec<String>, path: &str) {
+    let scale = clamp_float(style.scale, 0.5, 2.0, 1.0);
+    if scale != style.scale {
+        warnings.push(format!("{path}.scale {} clamped to {scale}", style.scale));
+    }
+    style.scale = scale;
+
+    let position = style.position.clamp(0, 100);
+    if position != style.position {
+        warnings.push(format!(
+            "{path}.position {} clamped to {position}",
+            style.position
+        ));
+    }
+    style.position = position;
+
+    let opacity = style.background_opacity.clamp(0, 100);
+    if opacity != style.background_opacity {
+        warnings.push(format!(
+            "{path}.background_opacity {} clamped to {opacity}",
+            style.background_opacity
+        ));
+    }
+    style.background_opacity = opacity;
+
+    let font = clamp_font(&style.font);
+    if font != style.font {
+        warnings.push(format!(
+            "{path}.font {:?} replaced with {font:?}",
+            style.font
+        ));
+    }
+    style.font = font;
+
+    let font_size = clamp_float(style.font_size, 1.0, 9000.0, 38.0);
+    if font_size != style.font_size {
+        warnings.push(format!(
+            "{path}.font_size {} clamped to {font_size}",
+            style.font_size
+        ));
+    }
+    style.font_size = font_size;
+
+    let line_spacing = clamp_float(style.line_spacing, -1000.0, 1000.0, 0.0);
+    if line_spacing != style.line_spacing {
+        warnings.push(format!(
+            "{path}.line_spacing {} clamped to {line_spacing}",
+            style.line_spacing
+        ));
+    }
+    style.line_spacing = line_spacing;
+
+    let letter_spacing = clamp_float(style.letter_spacing, -10.0, 10.0, 0.0);
+    if letter_spacing != style.letter_spacing {
+        warnings.push(format!(
+            "{path}.letter_spacing {} clamped to {letter_spacing}",
+            style.letter_spacing
+        ));
+    }
+    style.letter_spacing = letter_spacing;
+
+    let text_opacity = style.text_opacity.clamp(0, 100);
+    if text_opacity != style.text_opacity {
+        warnings.push(format!(
+            "{path}.text_opacity {} clamped to {text_opacity}",
+            style.text_opacity
+        ));
+    }
+    style.text_opacity = text_opacity;
+
+    let border = clamp_float(style.border_size, 0.0, 10.0, 1.65);
+    if border != style.border_size {
+        warnings.push(format!(
+            "{path}.border_size {} clamped to {border}",
+            style.border_size
+        ));
+    }
+    style.border_size = border;
+
+    let shadow = clamp_float(style.shadow_offset, 0.0, 10.0, 0.0);
+    if shadow != style.shadow_offset {
+        warnings.push(format!(
+            "{path}.shadow_offset {} clamped to {shadow}",
+            style.shadow_offset
+        ));
+    }
+    style.shadow_offset = shadow;
+
+    let margin_x = style.margin_x.clamp(0, 500);
+    if margin_x != style.margin_x {
+        warnings.push(format!(
+            "{path}.margin_x {} clamped to {margin_x}",
+            style.margin_x
+        ));
+    }
+    style.margin_x = margin_x;
+
+    let margin_y = style.margin_y.clamp(0, 500);
+    if margin_y != style.margin_y {
+        warnings.push(format!(
+            "{path}.margin_y {} clamped to {margin_y}",
+            style.margin_y
+        ));
+    }
+    style.margin_y = margin_y;
+
+    clamp_color(
+        &mut style.text_color,
+        "#FFFFFF",
+        warnings,
+        &format!("{path}.text_color"),
+    );
+    clamp_color(
+        &mut style.outline_color,
+        "#000000",
+        warnings,
+        &format!("{path}.outline_color"),
+    );
+    clamp_color(
+        &mut style.background_color,
+        "#000000",
+        warnings,
+        &format!("{path}.background_color"),
+    );
+}
+
+fn clamp_color(value: &mut String, fallback: &str, warnings: &mut Vec<String>, path: &str) {
+    match normalize_hex(value) {
+        Some(color) => *value = color,
+        None => {
+            warnings.push(format!("{path} {value:?} is not #RRGGBB; using {fallback}"));
+            *value = fallback.to_string();
+        }
+    }
+}
+
+/// Extra folders are a colon-separated mpv list; accept semicolons too.
+fn normalize_path_list(value: &str) -> String {
+    value
+        .split([':', ';'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .take(8)
+        .map(|part| part.chars().take(256).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn clamp_text(value: &str, max: usize, fallback: &str) -> String {
+    let trimmed: String = value.trim().chars().take(max).collect();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn clamp_subtitle_profiles(profiles: &mut Vec<SubtitleProfile>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut kept: Vec<SubtitleProfile> = Vec::with_capacity(profiles.len().min(PROFILE_LIMIT));
+    for mut profile in std::mem::take(profiles) {
+        profile.name = profile.name.trim().chars().take(PROFILE_NAME_MAX).collect();
+        if profile.name.is_empty() {
+            warnings.push("subtitle profile with an empty name was dropped".to_string());
+            continue;
+        }
+        if kept
+            .iter()
+            .any(|other| other.name.eq_ignore_ascii_case(&profile.name))
+        {
+            warnings.push(format!(
+                "duplicate subtitle profile {:?} was dropped",
+                profile.name
+            ));
+            continue;
+        }
+        if kept.len() == PROFILE_LIMIT {
+            warnings.push(format!(
+                "more than {PROFILE_LIMIT} subtitle profiles; extra entries were dropped"
+            ));
+            break;
+        }
+        clamp_subtitle_style(
+            &mut profile.style,
+            &mut warnings,
+            &format!("subtitle_profiles[{:?}]", profile.name),
+        );
+        kept.push(profile);
+    }
+    *profiles = kept;
+    warnings
 }
 
 fn clamp_profiles(profiles: &mut Vec<PlaybackProfile>) -> Vec<String> {
@@ -797,15 +1051,44 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "audio" => &["volume", "mute", "volume_limit", "device"],
             "subtitles" => &[
                 "auto",
+                "fallback",
+                "fallback_forced",
+                "matching_audio",
+                "match_os_language",
+                "filter_sdh",
+                "file_paths",
+                "codepage",
+                "fix_timing",
                 "scale",
                 "position",
                 "background_opacity",
                 "font",
+                "font_size",
+                "bold",
+                "italic",
+                "line_spacing",
+                "letter_spacing",
+                "text_color",
+                "text_opacity",
                 "border_size",
+                "outline_color",
+                "background_color",
+                "border_style",
                 "shadow_offset",
                 "margin_x",
                 "margin_y",
+                "align_x",
                 "ass_override",
+                "ass_force_margins",
+                "ass_justify",
+                "embedded_fonts",
+                "ass_scale_with_window",
+                "ass_style_overrides",
+                "shaper",
+                "hinting",
+                "use_margins",
+                "scale_with_window",
+                "scale_by_window",
             ],
             "window" => &["remember_geometry"],
             "playlist" => &["restore"],
@@ -820,8 +1103,9 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             ],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
-            // Profile fields are validated by `clamp_profiles`.
-            "profiles" => continue,
+            // Profile fields are validated by `clamp_profiles` and
+            // `clamp_subtitle_profiles`.
+            "profiles" | "subtitle_profiles" => continue,
             _ => {
                 unknown.push(key.clone());
                 continue;
@@ -924,6 +1208,87 @@ mod tests {
         let text = toml::to_string_pretty(&settings).unwrap();
         let parsed: Settings = toml::from_str(&text).unwrap();
         assert_eq!(parsed.profiles, settings.profiles);
+    }
+
+    #[test]
+    fn subtitle_profiles_round_trip_and_clamp() {
+        let mut settings = Settings::default();
+        settings.subtitles.font = "Noto Sans".into();
+        settings.subtitles.text_color = "#ffcc00".into();
+        settings.subtitles.position = 80;
+        let style = settings.subtitles.style();
+        settings.subtitle_profiles.push(SubtitleProfile {
+            name: "  Cinema ".into(),
+            style: style.clone(),
+        });
+        settings.subtitle_profiles.push(SubtitleProfile {
+            name: "cinema".into(),
+            ..Default::default()
+        });
+        settings.subtitle_profiles.push(SubtitleProfile {
+            name: "  ".into(),
+            ..Default::default()
+        });
+        let warnings = settings.clamp();
+        assert_eq!(settings.subtitle_profiles.len(), 1);
+        assert_eq!(settings.subtitle_profiles[0].name, "Cinema");
+        assert_eq!(settings.subtitle_profiles[0].style.text_color, "#FFCC00");
+        assert_eq!(settings.subtitle_profiles[0].style.position, 80);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("duplicate subtitle profile")),
+            "{warnings:?}"
+        );
+
+        settings.subtitle_profiles[0].style.background_color = "red".into();
+        settings.subtitle_profiles[0].style.align_x = SubtitleAlignX::Right;
+        settings.clamp();
+        assert_eq!(
+            settings.subtitle_profiles[0].style.background_color,
+            "#000000"
+        );
+
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.subtitle_profiles, settings.subtitle_profiles);
+    }
+
+    #[test]
+    fn subtitle_style_round_trips_without_touching_behaviour() {
+        let style = SubtitleStyle {
+            font: "Noto Sans".into(),
+            text_color: "#ffcc00".into(),
+            bold: true,
+            align_x: SubtitleAlignX::Right,
+            border_style: SubtitleBorderStyle::OpaqueBox,
+            ass_override: AssOverride::No,
+            ..Default::default()
+        };
+        let mut subtitles = SubtitleSettings {
+            auto: SubtitleAuto::All,
+            fix_timing: true,
+            ..Default::default()
+        };
+        subtitles.set_style(&style);
+        assert_eq!(subtitles.style(), style);
+        assert_eq!(subtitles.auto, SubtitleAuto::All);
+        assert!(subtitles.fix_timing);
+    }
+
+    #[test]
+    fn subtitle_behavior_round_trips_through_toml() {
+        let mut settings = Settings::default();
+        settings.subtitles.file_paths = "/media/subs:/tv/subs".into();
+        settings.subtitles.ass_style_overrides = "FontName=Noto Sans,Outline=2".into();
+        settings.subtitles.fallback = SubtitleFallback::Yes;
+        settings.subtitles.fallback_forced = SubtitleForcedFallback::Always;
+        settings.subtitles.matching_audio = SubtitleMatchingAudio::Forced;
+        settings.subtitles.shaper = SubtitleShaper::Simple;
+        settings.subtitles.hinting = SubtitleHinting::Light;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.subtitles, settings.subtitles);
     }
 
     #[test]

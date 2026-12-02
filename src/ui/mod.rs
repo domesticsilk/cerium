@@ -861,6 +861,7 @@ pub fn settings_page(
     callbacks: &mut UiCallbacks,
     editor: &mut settings::SettingsEditor,
     settings: &mut Settings,
+    state: &PlaybackState,
 ) -> settings::SettingsResponse {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
@@ -901,7 +902,7 @@ pub fn settings_page(
     );
     let response = ui
         .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            editor.page(ui, settings)
+            editor.page(ui, settings, state)
         })
         .inner;
 
@@ -2403,6 +2404,7 @@ mod tests {
                         &mut callbacks,
                         &mut editor,
                         &mut settings,
+                        &PlaybackState::default(),
                     ));
                 });
         });

@@ -65,9 +65,14 @@ flint-spark tick.
 - Embedded and sidecar subtitle tracks, audio track selection including "no audio", and preferred
   language selection.
 - Audio output device picker built from the devices mpv reports, with automatic fallback.
-- Subtitle visibility, size, vertical position and background opacity, applied live.
-- Expert subtitle styling: font family, outline, box padding, margins and ASS override, with a
-  live layout preview in Settings.
+- Subtitle visibility, track and language selection, auto-load and fallback rules, SDH filtering,
+  encoding and timing repair.
+- Full subtitle appearance applied live: scale, font and size, bold/italic, spacing, text, outline
+  and background colours with opacity, outline size, border style, padding, margins and alignment.
+- ASS/SSA control: keep, scale, force or strip the file's styling; embedded fonts, margins,
+  justification and comma-separated style overrides.
+- Named subtitle profiles for the complete appearance and position, with apply, rename, duplicate,
+  delete and reset, plus an approximate live preview you can drag to position.
 - Audio-only layout with no empty video surface.
 
 ### Interface

@@ -59,15 +59,52 @@ replaygain = "no"
 
 [subtitles]
 auto = "exact"
+fallback = "default"
+fallback_forced = "yes"
+matching_audio = "yes"
+match_os_language = true
+filter_sdh = false
+file_paths = ""
+codepage = "auto"
+fix_timing = false
 scale = 1.0
 position = 95
 background_opacity = 70
 font = "sans-serif"
+font_size = 38.0
+bold = false
+italic = false
+line_spacing = 0.0
+letter_spacing = 0.0
+text_color = "#FFFFFF"
+text_opacity = 100
 border_size = 1.65
+outline_color = "#000000"
+background_color = "#000000"
+border_style = "background-box"
 shadow_offset = 0.0
 margin_x = 19
 margin_y = 34
+align_x = "center"
 ass_override = "scale"
+ass_force_margins = false
+ass_justify = false
+embedded_fonts = true
+ass_scale_with_window = false
+ass_style_overrides = ""
+shaper = "complex"
+hinting = "none"
+use_margins = true
+scale_with_window = true
+scale_by_window = true
+
+# Optional: a style-only profile, independent of playback profiles.
+[[subtitle_profiles]]
+name = "Cinema"
+position = 80
+font_size = 44.0
+text_color = "#FFE9A8"
+border_style = "background-box"
 
 [interface]
 scale = 1.0
@@ -129,8 +166,9 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `video.hwdec` | enum `auto-safe`, `off`, `auto`, `vaapi`, `nvdec`, `vulkan` | `auto-safe` | next-file | `hwdec` | Curated list filtered by what mpv reports for this machine; `auto-safe` never enables unsafe decoders. |
 | `audio.device` | enum from `audio-device-list` + `auto` | `auto` | live | `audio-device` | The list is live; a removed device falls back to `auto` with a message. |
 | `audio.volume_limit` | enum `100`, `130` | `100` | live | `volume-max` + app clamp | 130 unlocks the UI above 100%; mpv’s own default is 130. |
-| `subtitles.auto` | enum `no`, `exact`, `fuzzy`, `all` | `exact` | next-file | `sub-auto` | External subtitle auto-load. |
 | `subtitles.scale` | float 0.5–2.0 | `1.0` | live | `sub-scale` | 100% is mpv’s subtitle scale. |
+| `subtitles.position` | int 0–100 | `95` | live | `sub-pos` | 0 is the top of the frame and 100 the bottom. |
+| `subtitles.background_opacity` | int 0–100 | `70` | live | alpha of `sub-back-color` | 0 removes the background box. |
 | `interface.scale` | float 0.75–2.0 | `1.0` | live | `egui::Context::set_zoom_factor` | Interface zoom, not video zoom. |
 | `interface.reduced_motion` | bool | `false` | live | app | Disables chrome fades and non-essential motion. |
 | `interface.frame_rate` | enum `auto`, `30`, `60`, `90`, `120`, `144` | `auto` | live | app repaint timer | Minimum UI redraw rate while playing. `auto` repaints every frame, paced by vsync; `30`–`144` set a minimum redraw interval, with the display and vsync as the ceiling. An unknown value falls back to `auto`. |
@@ -191,24 +229,80 @@ product avoids.
 
 ### Subtitles
 
+Appearance:
+
 | Key | Type | Default | Apply | Mapping |
 | --- | --- | --- | --- | --- |
-| `subtitles.position` | int 0–100 | `95` | live | `sub-pos` |
-| `subtitles.background_opacity` | int 0–100 | `70` | live | alpha of `sub-back-color` |
 | `subtitles.font` | string (max 80) | `sans-serif` | live | `sub-font` | Fontconfig family name; a blank value falls back to `sans-serif`. |
-| `subtitles.border_size` | float 0–10 | `1.65` | live | `sub-outline-size` | Outline thickness in scaled pixels; `0` disables it. |
-| `subtitles.shadow_offset` | float 0–10 | `0` | live | `sub-shadow-offset` | With `background-box`, this is the box padding; `0` draws no padding. |
-| `subtitles.margin_x` | int 0–500 | `19` | live | `sub-margin-x` | Minimum side margin. |
-| `subtitles.margin_y` | int 0–500 | `34` | live | `sub-margin-y` | Distance from the bottom edge. |
-| `subtitles.ass_override` | enum `no`, `yes`, `scale`, `force`, `strip` | `scale` | live | `sub-ass-override` | How much of an ASS file's own styling mpv keeps. |
+| `subtitles.font_size` | float 8–200 px | `38.0` | live | `sub-font-size` | Base size before `subtitles.scale` is applied. |
+| `subtitles.bold` | bool | `false` | live | `sub-bold` |
+| `subtitles.italic` | bool | `false` | live | `sub-italic` |
+| `subtitles.line_spacing` | float −20–20 px | `0` | live | `sub-line-spacing` |
+| `subtitles.letter_spacing` | float −5–5 px | `0` | live | `sub-spacing` |
+| `subtitles.text_color` | `#RRGGBB` | `#FFFFFF` | live | `sub-color` | Combined with `text_opacity` as the alpha channel. |
+| `subtitles.text_opacity` | int 0–100 | `100` | live | alpha of `sub-color` | 0 makes the text invisible. |
+| `subtitles.border_size` | float 0–10 px | `1.65` | live | `sub-outline-size` | Outline thickness in scaled pixels; `0` disables it. |
+| `subtitles.outline_color` | `#RRGGBB` | `#000000` | live | `sub-outline-color` |
+| `subtitles.background_color` | `#RRGGBB` | `#000000` | live | `sub-back-color` | Box or shadow colour, depending on border style. |
+| `subtitles.border_style` | enum `outline-and-shadow`, `opaque-box`, `background-box` | `background-box` | live | `sub-border-style` | Background box fills behind the text and uses the padding. |
+| `subtitles.shadow_offset` | float 0–10 px | `0` | live | `sub-shadow-offset` | Padding for `background-box`; shadow offset otherwise. |
+| `subtitles.margin_x` | int 0–500 px | `19` | live | `sub-margin-x` | Minimum side margin. |
+| `subtitles.margin_y` | int 0–500 px | `34` | live | `sub-margin-y` | Distance from the anchored edge. |
+| `subtitles.align_x` | enum `left`, `center`, `right` | `center` | live | `sub-align-x` | Plain subtitles only; ASS files keep their own alignment unless stripped. |
+
+Behaviour:
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `subtitles.auto` | enum `no`, `exact`, `fuzzy`, `all` | `exact` | next-file | `sub-auto` | External subtitle discovery when a file loads. |
+| `subtitles.fallback` | enum `no`, `default`, `yes` | `default` | next-file | `subs-fallback` | Track choice when no preferred language matches. |
+| `subtitles.fallback_forced` | enum `no`, `yes`, `always` | `yes` | next-file | `subs-fallback-forced` | Whether forced tracks can stand in for full ones. |
+| `subtitles.matching_audio` | enum `no`, `forced`, `yes` | `yes` | next-file | `subs-with-matching-audio` | Prefer subtitles in the selected audio language. |
+| `subtitles.match_os_language` | bool | `true` | next-file | `subs-match-os-language` | Include the desktop language in the preference list. |
+| `subtitles.filter_sdh` | bool | `false` | next-file | `sub-filter-sdh` | Remove sound descriptions and speaker labels. |
+| `subtitles.fix_timing` | bool | `false` | next-file | `sub-fix-timing` | Repair overlapping or very short cues on load. |
+
+File handling:
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `subtitles.file_paths` | string (max 512) | `""` | next-file | `sub-file-paths` | Colon-separated extra folders searched for sidecar subtitles. |
+| `subtitles.codepage` | string (max 64) | `auto` | next-file | `sub-codepage` | Encoding for external subtitles; `auto` lets mpv detect it. |
+
+ASS / SSA:
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `subtitles.ass_override` | enum `no`, `yes`, `scale`, `force`, `strip` | `scale` | live | `sub-ass-override` | `no` keeps the file; `yes` applies the `sub-ass-*` overrides; `scale` also applies `sub-scale`; `force` applies the full style above; `strip` removes tags and styles. |
+| `subtitles.ass_force_margins` | bool | `false` | live | `sub-ass-force-margins` | Ignore the file's own margins. |
+| `subtitles.ass_justify` | bool | `false` | live | `sub-ass-justify` | Stretch lines to the subtitle margins. |
+| `subtitles.embedded_fonts` | bool | `true` | live | `embeddedfonts` | Use fonts attached to the container. |
+| `subtitles.ass_scale_with_window` | bool | `false` | live | `sub-ass-scale-with-window` | Scale ASS rendering with the window. |
+| `subtitles.ass_style_overrides` | string (max 512) | `""` | live | `sub-ass-style-overrides` | Comma-separated ASS `Name=Value` pairs, e.g. `FontName=Noto Sans,Outline=2`. |
+
+Rendering:
+
+| Key | Type | Default | Apply | Mapping |
+| --- | --- | --- | --- | --- |
+| `subtitles.use_margins` | bool | `true` | live | `sub-use-margins` | Keep subtitles out of the letterbox area. |
+| `subtitles.scale_with_window` | bool | `true` | live | `sub-scale-with-window` | Grow and shrink with the video window. |
+| `subtitles.scale_by_window` | bool | `true` | live | `sub-scale-by-window` | Treat size as relative to the window. |
+| `subtitles.hinting` | enum `none`, `light`, `normal`, `native` | `none` | live | `sub-hinting` | Font hinting for bitmap subtitle rendering. |
+| `subtitles.shaper` | enum `simple`, `complex` | `complex` | live | `sub-shaper` | Complex shaping handles Arabic and Indic scripts better. |
 
 The default background is 70% black, drawn with `sub-border-style=background-box` so the
-opacity alpha actually fills the box; `0` leaves the text outline and removes the box. Font
-family, outline, box padding, margins and ASS override are Expert. The Subtitles section pins an
-approximate live preview of scale, position, background, padding, outline and margins; mpv owns
-font rendering and ASS overrides, so those are not pixel-identical. Colours, bold/italic and
-per-style overrides remain unexposed; see §7. Subtitle delay is stored per file in the session
-state, not in `settings.toml`.
+opacity alpha actually fills the box; `0` leaves the text outline and removes the box. The
+Subtitles section pins an approximate live preview of scale, position, alignment, colours,
+outline, padding and margins; mpv owns font rendering and ASS layout, so the preview is not
+pixel-identical. Track-selection and file-discovery options are marked next-file because mpv
+uses them while loading; the appearance and ASS rows re-render the current subtitles.
+
+ASS files carry their own alignment and margins. `force` applies the style above but libass
+keeps the file's alignment; `strip` removes the file's styling as well. libass has no rounded
+background corners, and mpv exposes one horizontal and one vertical margin, not four
+independent sides. Plain subtitles cannot be placed at a free horizontal coordinate: alignment
+plus margins is the supported model. Subtitle delay is stored per file in the session state,
+not in `settings.toml`.
 
 ### Interface and window
 
@@ -269,6 +363,19 @@ empty or duplicate names with a warning. App menu → “Playback profiles…”
 applies a row live, or deletes it. Applying a profile does not change the queue order, volume,
 per-file audio/subtitle delays, or track choices.
 
+### Subtitle profiles
+
+`[[subtitle_profiles]]` stores appearance and position only, so it can be applied to any file
+without changing the queue, volume, speed, track choice or delay. Each entry has a `name`
+(1–40 characters, case-insensitive unique, at most 20) plus the appearance keys from
+`[subtitles]`: scale, position, background opacity, font, font size, bold, italic, spacing,
+colours, outline, border style, padding, margins, alignment and ASS override.
+
+Settings → Expert → Subtitles → Profiles saves the current style, applies, renames, duplicates,
+deletes or resets it. Applying a profile writes the style back into `[subtitles]` and saves
+immediately; Reset style returns only the style rows to defaults. Playback profiles keep their
+older, smaller subtitle subset for compatibility; the two profile lists are independent.
+
 ## 8. Deliberately not exposed in 1.0
 
 | Not exposed | Why | Revisit |
@@ -284,7 +391,10 @@ per-file audio/subtitle delays, or track choices.
 | Always-on-top at startup | It is a session toggle, not a preference. The window remembers it only while running. | P2 if requested |
 | Window position | Wayland compositors own placement; saving it creates a lie. X11 position is saved only when `remember_geometry` is on. | Already covered |
 | Screenshot format/directory | Current frame saves as PNG to `$XDG_PICTURES_DIR/Cerium/`; neither is a setting. | P2 for format choice |
-| Subtitle colours, bold/italic, per-style overrides | The Expert style covers font, outline, padding, margins and ASS override; a full colour and per-style editor is P2. | P2 |
+| Rounded subtitle background corners | libass draws square boxes; padding and border style are the supported controls. | Never unless libass adds it |
+| Independent four-side subtitle margins | mpv exposes `sub-margin-x` and `sub-margin-y` only. | P2 if mpv adds it |
+| Free horizontal placement of plain subtitles | Plain text anchors by alignment plus margins; ASS files keep their own coordinates. | P2 |
+| Structured per-style ASS override editor | A raw comma-separated `sub-ass-style-overrides` list is exposed; a form for every ASS style is not. | P2 |
 | Telemetry, crash upload | Product refuses it. | Never |
 
 ## 9. Unsupported and degraded states
@@ -308,6 +418,8 @@ Examples of honest copy:
 - “Subtitle scale takes effect on the next file in this build.” (Only if that is measured true;
   otherwise the row is live.)
 - “This build of mpv does not support the selected decoder. Falling back to automatic.”
+- “Force applies your font, colours and outline, but libass keeps the ASS file’s alignment and
+  margins.” (Shown next to the ASS override control.)
 
 ## 10. Shortcut schema
 
