@@ -149,6 +149,38 @@ pub struct ShortcutSettings {
 #[serde(default)]
 pub struct VideoSettings {
     pub hwdec: Hwdec,
+    pub shader_preset: ShaderPreset,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShaderPreset {
+    #[default]
+    Off,
+    Anime4kFast,
+    Anime4kHq,
+    Anime4kUltra,
+    Fsrcnnx,
+}
+
+impl ShaderPreset {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Anime4kFast,
+        Self::Anime4kHq,
+        Self::Anime4kUltra,
+        Self::Fsrcnnx,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Anime4kFast => "Anime4K · Fast",
+            Self::Anime4kHq => "Anime4K · HQ",
+            Self::Anime4kUltra => "Anime4K · Ultra",
+            Self::Fsrcnnx => "FSRCNNX · Anime",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1047,7 +1079,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "seek_step_fine_seconds",
                 "volume_step",
             ],
-            "video" => &["hwdec"],
+            "video" => &["hwdec", "shader_preset"],
             "audio" => &["volume", "mute", "volume_limit", "device"],
             "subtitles" => &[
                 "auto",
@@ -1385,6 +1417,23 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn shader_preset_round_trips() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.video.shader_preset, ShaderPreset::Off);
+        settings.video.shader_preset = ShaderPreset::Anime4kHq;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("shader_preset = \"anime4k-hq\""), "{text}");
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.video.shader_preset, ShaderPreset::Anime4kHq);
+    }
+
+    #[test]
+    fn shader_preset_is_a_known_video_key() {
+        let value: toml::Value = toml::from_str("[video]\nshader_preset = \"off\"\n").unwrap();
+        assert!(unknown_keys(&value).is_empty());
     }
 
     #[test]
