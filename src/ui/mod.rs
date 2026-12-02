@@ -69,6 +69,7 @@ pub struct UiCallbacks {
     pub on_shortcuts: Box<dyn FnMut()>,
     pub on_settings: Box<dyn FnMut()>,
     pub on_about: Box<dyn FnMut()>,
+    pub on_set_default: Box<dyn FnMut()>,
     pub on_open_config: Box<dyn FnMut()>,
     pub on_retry: Box<dyn FnMut()>,
 }
@@ -1012,6 +1013,58 @@ pub fn about_panel(
     if modal.should_close() {
         *open = false;
     }
+}
+
+/// Two-step consent before changing desktop file associations.
+pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
+    if !*open {
+        return false;
+    }
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let mut confirmed = false;
+    let modal = egui::Modal::new(Id::unique("cerium-default-player"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.label(
+                RichText::new("Set as default player")
+                    .font(theme::semibold(15.0))
+                    .color(theme::foreground()),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "Cerium will become the default handler for the video and audio types listed in its desktop entry. This changes your file associations.",
+                )
+                .font(theme::sans(12.0))
+                .color(theme::secondary()),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    *open = false;
+                }
+                let confirm = egui::Button::new(
+                    RichText::new("Set as default")
+                        .font(theme::semibold(12.0))
+                        .color(theme::foreground()),
+                )
+                .fill(theme::raised())
+                .stroke(Stroke::new(1.0, theme::accent()));
+                if ui.add(confirm).clicked() {
+                    *open = false;
+                    confirmed = true;
+                }
+            });
+        });
+    if modal.should_close() {
+        *open = false;
+    }
+    confirmed
 }
 
 fn title(state: &PlaybackState) -> String {
@@ -2106,6 +2159,7 @@ mod tests {
             on_shortcuts: Box::new(|| {}),
             on_settings: Box::new(|| {}),
             on_about: Box::new(|| {}),
+            on_set_default: Box::new(|| {}),
             on_open_config: Box::new(|| {}),
             on_retry: Box::new(|| {}),
         }

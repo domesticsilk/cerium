@@ -35,6 +35,8 @@ Rules:
 - No desktop actions (new window, open recent) in 1.0. A second launch hands its files to the
   running window over `org.cerium.Cerium` and exits.
 - `DBusActivatable` is not set; the session-bus service is only the single-instance hand-off.
+- “Set as default player…” runs `xdg-mime default` for the MIME types in the installed desktop
+  entry; without `xdg-utils` or an installed entry the action reports an error instead of guessing.
 - The desktop file name and the AppStream id must agree. Two options:
   - simple `cerium.desktop` + `cerium.metainfo.xml` for a distro package;
   - reverse-DNS `io.github.<owner>.Cerium.desktop` + matching id for Flathub/AppStream catalogs.

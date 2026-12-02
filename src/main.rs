@@ -27,8 +27,8 @@ use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
-    about_panel, display_text, gallery, media_info_panel, picture_panel, root_ui,
-    set_reduced_motion, settings_page, theme, UiCallbacks,
+    about_panel, default_player_panel, display_text, gallery, media_info_panel, picture_panel,
+    root_ui, set_reduced_motion, settings_page, theme, UiCallbacks,
 };
 
 enum Command {
@@ -67,6 +67,8 @@ enum Command {
     Settings,
     About,
     OpenConfig,
+    SetDefaultPlayer,
+    ApplyDefaultPlayer,
     Retry,
     SubtitleStyle(SubtitleStyle),
     Maximize,
@@ -133,6 +135,7 @@ struct CeriumApp {
     gallery: bool,
     about_open: bool,
     about_text: String,
+    confirm_default: bool,
     restart_requested: bool,
     thumbnails: Thumbnailer,
     inhibitor: Inhibitor,
@@ -487,6 +490,10 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::OpenConfig)
             }),
+            on_set_default: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::SetDefaultPlayer)
+            }),
             on_retry: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Retry)
@@ -534,6 +541,7 @@ impl CeriumApp {
             gallery: args.gallery,
             about_open: false,
             about_text: String::new(),
+            confirm_default: false,
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
             inhibitor: Inhibitor::start(),
@@ -1112,6 +1120,21 @@ impl CeriumApp {
                     {
                         self.state.notice =
                             Some(format!("Could not open the config folder: {error}"));
+                    }
+                    continue;
+                }
+                Command::SetDefaultPlayer => {
+                    self.confirm_default = true;
+                    continue;
+                }
+                Command::ApplyDefaultPlayer => {
+                    match cerium::defaults::set_default_player() {
+                        Ok(count) => {
+                            self.state.notice = Some(format!(
+                                "Cerium is now the default player for {count} file types."
+                            ));
+                        }
+                        Err(message) => self.state.notice = Some(message),
                     }
                     continue;
                 }
@@ -1843,6 +1866,9 @@ impl eframe::App for CeriumApp {
             &mut self.about_open,
             &mut self.callbacks.on_open_config,
         );
+        if default_player_panel(&ctx, &mut self.confirm_default) {
+            self.queue.push(Command::ApplyDefaultPlayer);
+        }
         if self.shortcuts.open {
             if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {
                 self.apply_shortcut_edit(edit);

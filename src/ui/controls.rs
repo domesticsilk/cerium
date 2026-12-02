@@ -949,6 +949,10 @@ fn playlist_popup(
                 }
             }
             ui.separator();
+            if menu_row(ui, "Set as default player…", false) {
+                (callbacks.on_set_default)();
+                ui.close();
+            }
             if menu_row(ui, "Settings…", false) {
                 (callbacks.on_settings)();
                 ui.close();

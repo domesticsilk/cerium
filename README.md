@@ -79,6 +79,8 @@ flint-spark tick.
   to the logind idle inhibitor; released on pause, stop and exit.
 - One window: a second launch hands its files to the running window over `org.cerium.Cerium` and
   exits; launching with no files brings the running window forward.
+- “Set as default player…” in the app menu, behind a confirmation; it rewrites the associations for
+  the MIME types in the installed desktop entry through `xdg-mime`.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.
