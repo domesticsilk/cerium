@@ -890,16 +890,35 @@ fn playlist_popup(
             let first_frame = stored.is_none();
             let mut filter = stored.unwrap_or_default();
             if !playlist.is_empty() {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut filter)
-                        .hint_text("Filter playlist…")
-                        .desired_width(f32::INFINITY),
-                );
+                ui.add_space(2.0);
+                let mut edit = None;
+                egui::Frame::new()
+                    .fill(theme::sunken())
+                    .stroke(egui::Stroke::new(1.0, theme::hairline()))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon, _) =
+                                ui.allocate_exact_size(egui::Vec2::splat(13.0), Sense::hover());
+                            draw_search(ui.painter(), icon.center(), theme::tertiary());
+                            edit = Some(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut filter)
+                                        .hint_text("Filter playlist…")
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(f32::INFINITY),
+                                ),
+                            );
+                        });
+                    });
                 if first_frame {
-                    edit.request_focus();
+                    if let Some(edit) = &edit {
+                        edit.request_focus();
+                    }
                 }
                 ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
             let query = filter.trim().to_lowercase();
             let mut shown = 0;
@@ -950,16 +969,18 @@ fn playlist_popup(
                         stopped |= row.drag_stopped();
                         let dragging = drag.is_some_and(|(from, _)| from == index);
                         let hovered = (row.hovered() || remove.hovered()) && !dragging;
-                        if hovered {
-                            ui.painter().rect_filled(rect, 6.0, theme::raised());
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
                         if selected {
-                            ui.painter().circle_filled(
-                                egui::pos2(rect.left() + 11.0, rect.center().y),
-                                2.5,
-                                theme::accent(),
-                            );
+                            let fill = if hovered {
+                                theme::accent_hover()
+                            } else {
+                                theme::accent()
+                            };
+                            ui.painter().rect_filled(rect, 6.0, fill);
+                        } else if hovered {
+                            ui.painter().rect_filled(rect, 6.0, theme::raised());
+                        }
+                        if hovered {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         ui.painter().text(
                             egui::pos2(rect.left() + 22.0, rect.center().y),
@@ -969,7 +990,7 @@ fn playlist_popup(
                             if dragging {
                                 theme::tertiary()
                             } else if selected {
-                                theme::foreground()
+                                theme::background()
                             } else {
                                 theme::secondary()
                             },
@@ -991,7 +1012,15 @@ fn playlist_popup(
                             }
                         }
                         if hovered {
-                            draw_close(ui.painter(), remove_rect.center(), theme::secondary());
+                            draw_close(
+                                ui.painter(),
+                                remove_rect.center(),
+                                if selected {
+                                    theme::background()
+                                } else {
+                                    theme::secondary()
+                                },
+                            );
                         }
                         if remove.clicked() {
                             (callbacks.on_playlist_remove)(index);
@@ -1069,19 +1098,19 @@ pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
     let hover = super::motion(ui.ctx(), response.id.with("hover"), response.hovered(), 0.1);
-    if hover > 0.01 {
+    if selected {
+        let fill = if response.hovered() {
+            theme::accent_hover()
+        } else {
+            theme::accent()
+        };
+        ui.painter().rect_filled(rect, 6.0, fill);
+    } else if hover > 0.01 {
         ui.painter()
             .rect_filled(rect, 6.0, fade(theme::raised(), hover));
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if selected {
-        ui.painter().circle_filled(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
-            2.5,
-            theme::accent(),
-        );
     }
     ui.painter().text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
@@ -1089,7 +1118,7 @@ pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
         short(label, 38),
         theme::sans(12.0),
         if selected {
-            theme::foreground()
+            theme::background()
         } else {
             theme::secondary()
         },
@@ -1312,6 +1341,15 @@ fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     );
     painter.line_segment(
         [center + Vec2::new(4.0, -4.0), center + Vec2::new(-4.0, 4.0)],
+        stroke,
+    );
+}
+
+fn draw_search(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    painter.circle_stroke(center + Vec2::new(-1.0, -1.0), 4.2, stroke);
+    painter.line_segment(
+        [center + Vec2::new(2.2, 2.2), center + Vec2::new(5.5, 5.5)],
         stroke,
     );
 }
