@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::state::SubtitleStyle;
+use crate::state::{LoopMode, Picture, SubtitleStyle};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_MAX_BYTES: usize = 1024 * 1024;
@@ -22,6 +22,8 @@ pub struct Settings {
     pub screenshots: ScreenshotSettings,
     pub interface: InterfaceSettings,
     pub shortcuts: ShortcutSettings,
+    /// Saved playback shapes; not registry rows, but validated like settings.
+    pub profiles: Vec<PlaybackProfile>,
 }
 
 impl Default for Settings {
@@ -38,6 +40,39 @@ impl Default for Settings {
             screenshots: ScreenshotSettings::default(),
             interface: InterfaceSettings::default(),
             shortcuts: ShortcutSettings::default(),
+            profiles: Vec::new(),
+        }
+    }
+}
+
+pub const PROFILE_LIMIT: usize = 20;
+pub const PROFILE_NAME_MAX: usize = 40;
+
+/// A named snapshot of the playback state a person wants to reuse.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackProfile {
+    pub name: String,
+    pub speed: f64,
+    pub loop_mode: LoopMode,
+    pub shuffle: bool,
+    pub subtitle_scale: f64,
+    pub subtitle_position: i32,
+    pub subtitle_background_opacity: i32,
+    pub picture: Picture,
+}
+
+impl Default for PlaybackProfile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            speed: 1.0,
+            loop_mode: LoopMode::Off,
+            shuffle: false,
+            subtitle_scale: 1.0,
+            subtitle_position: 95,
+            subtitle_background_opacity: 70,
+            picture: Picture::default(),
         }
     }
 }
@@ -581,8 +616,42 @@ impl Settings {
             ));
         }
         self.history.recent_limit = recent_limit;
+        warnings.append(&mut clamp_profiles(&mut self.profiles));
         warnings
     }
+}
+
+fn clamp_profiles(profiles: &mut Vec<PlaybackProfile>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut kept: Vec<PlaybackProfile> = Vec::with_capacity(profiles.len().min(PROFILE_LIMIT));
+    for mut profile in std::mem::take(profiles) {
+        profile.name = profile.name.trim().chars().take(PROFILE_NAME_MAX).collect();
+        if profile.name.is_empty() {
+            warnings.push("profile with an empty name was dropped".to_string());
+            continue;
+        }
+        if kept
+            .iter()
+            .any(|other| other.name.eq_ignore_ascii_case(&profile.name))
+        {
+            warnings.push(format!("duplicate profile {:?} was dropped", profile.name));
+            continue;
+        }
+        if kept.len() == PROFILE_LIMIT {
+            warnings.push(format!(
+                "more than {PROFILE_LIMIT} profiles; extra entries were dropped"
+            ));
+            break;
+        }
+        profile.speed = clamp_float(profile.speed, 0.25, 4.0, 1.0);
+        profile.subtitle_scale = clamp_float(profile.subtitle_scale, 0.5, 2.0, 1.0);
+        profile.subtitle_position = profile.subtitle_position.clamp(0, 100);
+        profile.subtitle_background_opacity = profile.subtitle_background_opacity.clamp(0, 100);
+        profile.picture = profile.picture.clamped();
+        kept.push(profile);
+    }
+    *profiles = kept;
+    warnings
 }
 
 /// Uppercase `#RRGGBB`, the only accent format the schema stores.
@@ -648,6 +717,8 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             ],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
+            // Profile fields are validated by `clamp_profiles`.
+            "profiles" => continue,
             _ => {
                 unknown.push(key.clone());
                 continue;
@@ -682,6 +753,43 @@ mod tests {
         assert_eq!(settings.subtitles.position, 100);
         assert_eq!(settings.history.recent_limit, 50);
         assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn profiles_round_trip_and_clamp() {
+        let mut settings = Settings::default();
+        settings.profiles.push(PlaybackProfile {
+            name: "  Anime  ".into(),
+            speed: 9.0,
+            loop_mode: LoopMode::File,
+            shuffle: true,
+            subtitle_scale: 3.0,
+            subtitle_position: -4,
+            subtitle_background_opacity: 200,
+            picture: Picture {
+                zoom: 9.0,
+                brightness: -200.0,
+                ..Default::default()
+            },
+        });
+        settings.profiles.push(PlaybackProfile {
+            name: "anime".into(),
+            ..Default::default()
+        });
+        let warnings = settings.clamp();
+        assert_eq!(settings.profiles.len(), 1);
+        assert_eq!(settings.profiles[0].name, "Anime");
+        assert_eq!(settings.profiles[0].speed, 4.0);
+        assert_eq!(settings.profiles[0].subtitle_scale, 2.0);
+        assert_eq!(settings.profiles[0].subtitle_position, 0);
+        assert_eq!(settings.profiles[0].subtitle_background_opacity, 100);
+        assert_eq!(settings.profiles[0].picture.zoom, 2.0);
+        assert_eq!(settings.profiles[0].picture.brightness, -100.0);
+        assert!(warnings.iter().any(|w| w.contains("duplicate profile")));
+
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.profiles, settings.profiles);
     }
 
     #[test]

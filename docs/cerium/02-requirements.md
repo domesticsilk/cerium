@@ -56,6 +56,7 @@ not every control.
 | PLY-18 | Subtitle and audio delay adjustment, persisted per file. | P2 | Session controls in 1.0 may expose subtitle delay without persistence. |
 | PLY-19 | Shuffle. | P2 | Does not reorder the visible playlist permanently. |
 | PLY-20 | External audio file loading. | P2 | Expert setting; no fake “audio track” entry. |
+| PLY-21 | Named playback profiles: save and apply speed, loop, shuffle, subtitle style and picture adjustments together. | P2 | Stored in `settings.toml`; up to 20 profiles; no per-file delays or track choices. |
 
 ### Window and display
 

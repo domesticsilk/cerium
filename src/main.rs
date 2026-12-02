@@ -19,7 +19,8 @@ use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
-use cerium::settings::{store, Settings};
+use cerium::settings::schema::PROFILE_LIMIT;
+use cerium::settings::{store, PlaybackProfile, Settings};
 use cerium::state::{
     speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
 };
@@ -28,7 +29,7 @@ use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
     about_panel, default_player_panel, display_text, gallery, media_info_panel, picture_panel,
-    root_ui, set_reduced_motion, settings_page, theme, UiCallbacks,
+    profiles_panel, root_ui, set_reduced_motion, settings_page, theme, ProfileAction, UiCallbacks,
 };
 
 enum Command {
@@ -71,6 +72,10 @@ enum Command {
     OpenConfig,
     SetDefaultPlayer,
     ApplyDefaultPlayer,
+    Profiles,
+    SaveProfile(String),
+    ApplyProfile(usize),
+    DeleteProfile(usize),
     Retry,
     SubtitleStyle(SubtitleStyle),
     Maximize,
@@ -138,6 +143,8 @@ struct CeriumApp {
     about_open: bool,
     about_text: String,
     confirm_default: bool,
+    profiles_open: bool,
+    profile_name: String,
     restart_requested: bool,
     thumbnails: Thumbnailer,
     inhibitor: Inhibitor,
@@ -500,6 +507,10 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::SetDefaultPlayer)
             }),
+            on_profiles: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Profiles)
+            }),
             on_retry: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Retry)
@@ -548,6 +559,8 @@ impl CeriumApp {
             about_open: false,
             about_text: String::new(),
             confirm_default: false,
+            profiles_open: false,
+            profile_name: String::new(),
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
             inhibitor: Inhibitor::start(),
@@ -701,6 +714,14 @@ impl CeriumApp {
                 self.session_debounce.mark(now);
             }
         }
+    }
+
+    /// Profile actions are one-shot; write them now instead of waiting for a frame.
+    fn save_settings_now(&mut self) {
+        if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
+            log::warn!("could not save settings: {error}");
+        }
+        self.settings_debounce.clear();
     }
 
     fn flush_saves(&mut self) {
@@ -1141,6 +1162,79 @@ impl CeriumApp {
                             ));
                         }
                         Err(message) => self.state.notice = Some(message),
+                    }
+                    continue;
+                }
+                Command::Profiles => {
+                    self.profiles_open = true;
+                    continue;
+                }
+                Command::SaveProfile(name) => {
+                    let name = name.trim().to_string();
+                    if !name.is_empty() {
+                        let profile = PlaybackProfile {
+                            name: name.clone(),
+                            speed: self.state.speed,
+                            loop_mode: self.state.loop_mode,
+                            shuffle: self.state.shuffle,
+                            subtitle_scale: self.settings.subtitles.scale,
+                            subtitle_position: self.settings.subtitles.position,
+                            subtitle_background_opacity: self.settings.subtitles.background_opacity,
+                            picture: self.state.picture,
+                        };
+                        if let Some(existing) = self
+                            .settings
+                            .profiles
+                            .iter_mut()
+                            .find(|existing| existing.name.eq_ignore_ascii_case(&name))
+                        {
+                            *existing = profile;
+                            self.state.notice = Some(format!("Updated profile “{name}”."));
+                        } else if self.settings.profiles.len() >= PROFILE_LIMIT {
+                            self.state.notice = Some(format!(
+                                "Profile limit reached ({PROFILE_LIMIT}); delete one first."
+                            ));
+                        } else {
+                            self.settings.profiles.push(profile);
+                            self.state.notice = Some(format!("Saved profile “{name}”."));
+                        }
+                        self.profile_name.clear();
+                        self.save_settings_now();
+                    }
+                    continue;
+                }
+                Command::ApplyProfile(index) => {
+                    let Some(profile) = self.settings.profiles.get(*index).cloned() else {
+                        continue;
+                    };
+                    self.state.speed = profile.speed.clamp(0.25, 4.0);
+                    self.state.loop_mode = profile.loop_mode;
+                    self.state.shuffle = profile.shuffle;
+                    self.state.picture = profile.picture.clamped();
+                    self.settings.subtitles.scale = profile.subtitle_scale.clamp(0.5, 2.0);
+                    self.settings.subtitles.position = profile.subtitle_position.clamp(0, 100);
+                    self.settings.subtitles.background_opacity =
+                        profile.subtitle_background_opacity.clamp(0, 100);
+                    self.state.subtitle_style = self.settings.subtitles.style();
+                    self.save_settings_now();
+                    if let Some(session) = &self.session {
+                        let state = &self.state;
+                        session.with_player(|player| {
+                            player.set_speed(state.speed);
+                            player.set_loop(state.loop_mode);
+                            player.apply_subtitle_settings(state.subtitle_style);
+                            player.apply_picture(state.picture);
+                        });
+                    }
+                    self.state.notice = Some(format!("Applied profile “{}”.", profile.name));
+                    self.profiles_open = false;
+                    continue;
+                }
+                Command::DeleteProfile(index) => {
+                    if *index < self.settings.profiles.len() {
+                        let removed = self.settings.profiles.remove(*index);
+                        self.save_settings_now();
+                        self.state.notice = Some(format!("Deleted profile “{}”.", removed.name));
                     }
                     continue;
                 }
@@ -1891,6 +1985,20 @@ impl eframe::App for CeriumApp {
         );
         if default_player_panel(&ctx, &mut self.confirm_default) {
             self.queue.push(Command::ApplyDefaultPlayer);
+        }
+        if let Some(action) = profiles_panel(
+            &ctx,
+            &self.settings.profiles,
+            &mut self.profile_name,
+            &mut self.profiles_open,
+        ) {
+            match action {
+                ProfileAction::Save => self
+                    .queue
+                    .push(Command::SaveProfile(self.profile_name.trim().to_string())),
+                ProfileAction::Apply(index) => self.queue.push(Command::ApplyProfile(index)),
+                ProfileAction::Delete(index) => self.queue.push(Command::DeleteProfile(index)),
+            }
         }
         if self.shortcuts.open {
             if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {

@@ -14,7 +14,7 @@ use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
-use crate::settings::Settings;
+use crate::settings::{PlaybackProfile, Settings};
 use crate::state::{
     view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, SubtitleStyle, View,
@@ -71,6 +71,7 @@ pub struct UiCallbacks {
     pub on_settings: Box<dyn FnMut()>,
     pub on_about: Box<dyn FnMut()>,
     pub on_set_default: Box<dyn FnMut()>,
+    pub on_profiles: Box<dyn FnMut()>,
     pub on_open_config: Box<dyn FnMut()>,
     pub on_retry: Box<dyn FnMut()>,
 }
@@ -1807,6 +1808,122 @@ pub fn picture_panel(
     }
 }
 
+pub enum ProfileAction {
+    Save,
+    Apply(usize),
+    Delete(usize),
+}
+
+/// Saved playback profiles: apply, delete, or capture the current shape.
+pub fn profiles_panel(
+    ctx: &egui::Context,
+    profiles: &[PlaybackProfile],
+    name: &mut String,
+    open: &mut bool,
+) -> Option<ProfileAction> {
+    if !*open {
+        return None;
+    }
+    let mut action = None;
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(Id::unique("cerium-profiles"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Playback profiles")
+                        .font(theme::semibold(15.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Speed, loop, shuffle, subtitle style and picture adjustments, saved together and applied in one click.",
+                )
+                .font(theme::sans(12.0))
+                .color(theme::secondary()),
+            );
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            if profiles.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "No profiles yet. Set playback up the way you like, name it below and save.",
+                    )
+                    .font(theme::sans(12.0))
+                    .color(theme::tertiary()),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (index, profile) in profiles.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&profile.name)
+                                        .font(theme::sans(12.0))
+                                        .color(theme::foreground()),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Delete").clicked() {
+                                            action = Some(ProfileAction::Delete(index));
+                                        }
+                                        if ui.button("Apply").clicked() {
+                                            action = Some(ProfileAction::Apply(index));
+                                            ui.close();
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("Profile name")
+                        .desired_width(220.0)
+                        .char_limit(crate::settings::schema::PROFILE_NAME_MAX),
+                );
+                let can_save = !name.trim().is_empty();
+                if ui
+                    .add_enabled(can_save, egui::Button::new("Save current"))
+                    .clicked()
+                {
+                    action = Some(ProfileAction::Save);
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Saving with an existing name updates it.")
+                    .font(theme::sans(11.0))
+                    .color(theme::tertiary()),
+            );
+        });
+    if modal.should_close() {
+        *open = false;
+    }
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::theme::accent;
@@ -2162,6 +2279,7 @@ mod tests {
             on_settings: Box::new(|| {}),
             on_about: Box::new(|| {}),
             on_set_default: Box::new(|| {}),
+            on_profiles: Box::new(|| {}),
             on_open_config: Box::new(|| {}),
             on_retry: Box::new(|| {}),
         }

@@ -228,7 +228,27 @@ Read-only diagnostics on the same page:
 There is no raw key/value editor, no custom `mpv.conf` include, and no arbitrary command box in
 1.0. Both would bypass validation and make every bug report ambiguous.
 
-## 7. Deliberately not exposed in 1.0
+## 7. Playback profiles
+
+A profile is a named snapshot of the session shape a person wants to reuse:
+
+| Field | Range | Notes |
+| --- | --- | --- |
+| `name` | 1–40 characters | Case-insensitive unique; saving an existing name updates it. |
+| `speed` | 0.25–4.0 | Session state, not the default speed. |
+| `loop_mode` | `off`, `file`, `playlist` | Same values as `L`. |
+| `shuffle` | bool | Session only; the queue order never changes. |
+| `subtitle_scale` | 0.5–2.0 | Written back to `subtitles.scale`. |
+| `subtitle_position` | 0–100 | Written back to `subtitles.position`. |
+| `subtitle_background_opacity` | 0–100 | Written back to `subtitles.background_opacity`. |
+| `picture` | zoom ±2, colour −100–100 | Same fields as the Picture panel. |
+
+Stored as `[[profiles]]` in `settings.toml`, at most 20. Loading clamps every field and drops
+empty or duplicate names with a warning. App menu → “Playback profiles…” saves the current shape,
+applies a row live, or deletes it. Applying a profile does not change the queue order, volume,
+per-file audio/subtitle delays, or track choices.
+
+## 8. Deliberately not exposed in 1.0
 
 | Not exposed | Why | Revisit |
 | --- | --- | --- |
@@ -246,7 +266,7 @@ There is no raw key/value editor, no custom `mpv.conf` include, and no arbitrary
 | Subtitle font family, colours, ASS override | Basic styling only in 1.0; a full subtitle style editor is P2. | P2 |
 | Telemetry, crash upload | Product refuses it. | Never |
 
-## 8. Unsupported and degraded states
+## 9. Unsupported and degraded states
 
 A setting row is never shown as enabled while the engine ignores it. The states:
 
@@ -268,7 +288,7 @@ Examples of honest copy:
   otherwise the row is live.)
 - “This build of mpv does not support the selected decoder. Falling back to automatic.”
 
-## 9. Shortcut schema
+## 10. Shortcut schema
 
 Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 `Modifier+…+Key`, with `Ctrl`, `Shift`, `Alt`, `Meta`; keys are egui key names. Defaults:
@@ -319,7 +339,7 @@ Rules:
 - Reset one action, reset a section, reset all. Reset-all requires confirmation.
 - Unknown actions in the file are ignored with a warning; missing actions take defaults.
 
-## 10. Validation and tests
+## 11. Validation and tests
 
 Each typed value gets a unit test for its boundaries and one round-trip through TOML. The settings
 test matrix includes:
@@ -337,7 +357,7 @@ test matrix includes:
 - Every `live` mapping is exercised against a real player in an integration test where the
   environment allows it; otherwise the test is marked ignored with a reason, not deleted.
 
-## 11. Migration policy
+## 12. Migration policy
 
 - `schema_version` is mandatory. A missing version means version 1 for hand-written files, with a
   warning.

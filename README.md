@@ -51,6 +51,8 @@ flint-spark tick.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio and crop presets from the
   Video menu.
 - Picture adjustments: zoom, brightness, contrast, saturation, gamma and hue from the Video menu.
+- Named playback profiles: save speed, loop, shuffle, subtitle style and picture adjustments together,
+  then apply or delete them from the app menu.
 - Screenshots of the current frame, subtitles included, with a configurable folder and PNG, JPEG
   or WebP output.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
