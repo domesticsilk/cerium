@@ -799,6 +799,15 @@ impl Player {
         }
     }
 
+    /// Adds an external audio file and selects it. mpv drops external tracks
+    /// when the next file loads.
+    pub fn add_external_audio(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.to_string_lossy();
+        self.mpv
+            .command("audio-add", &[&name, "select"])
+            .map_err(|error| error.to_string())
+    }
+
     pub fn set_track(&mut self, kind: &str, id: i64) {
         let property = if kind == "sub" { "sid" } else { "aid" };
         let value = if id == 0 {

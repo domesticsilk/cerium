@@ -46,6 +46,8 @@ flint-spark tick.
 - Chapters list and previous/next chapter, with the current title in the chrome.
 - A–B loop with markers on the seek bar; setting B jumps back to A and starts looping.
 - Audio and subtitle delay from -10 s to +10 s, persisted per file.
+- External audio for the current video; it appears in the track list as a real external track and
+  is dropped when the next file loads.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio and crop presets from the
   Video menu.
 - Picture adjustments: zoom, brightness, contrast, saturation, gamma and hue from the Video menu.

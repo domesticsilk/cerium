@@ -266,7 +266,8 @@ centre button is the same action with a larger target.
   with the reason in a tooltip.
 - Track menus: “No subtitles” / “No audio” first where applicable, then tracks grouped by
   language with a check on the active one. Labels come from mpv metadata; a missing title shows
-  `Track 2 · eng · AAC 5.1`, not `2: `.
+  `Track 2 · eng · AAC 5.1`, not `2: `. The Audio track submenu and the bottom audio menu end
+  with “Load external audio…”, which adds the chosen file as a real external track.
 - Speed menu: 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4; current checked; “Reset” at the bottom.
 - Playlist panel: 320 px wide, full height below the title bar, `surface`; header with count and
   clear; rows with index, title, duration, playing bar; hover reveals remove. Empty state explains

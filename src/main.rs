@@ -59,6 +59,7 @@ enum Command {
     Mute,
     Track(String, i64),
     AudioDevice(String),
+    ExternalAudio,
     ToggleSubtitles,
     MediaInfo,
     Shortcuts,
@@ -426,6 +427,10 @@ impl CeriumApp {
             on_audio_device: Box::new({
                 let q = queue.clone();
                 move |device| q.push(Command::AudioDevice(device))
+            }),
+            on_external_audio: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::ExternalAudio)
             }),
             on_subtitle_style: Box::new({
                 let q = queue.clone();
@@ -1339,6 +1344,29 @@ impl CeriumApp {
                 Command::Track(kind, id) => {
                     session.with_player(|player| player.set_track(&kind, id));
                 }
+                Command::ExternalAudio => {
+                    let dir = self.session_store.last_dir.clone();
+                    if let Some(path) = pick_audio_file(dir.as_deref()) {
+                        match session.with_player(|player| player.add_external_audio(&path)) {
+                            Some(Ok(())) => {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("audio");
+                                self.state.notice = Some(format!("External audio: {name}"));
+                                if let Some(parent) = path.parent() {
+                                    self.session_store.last_dir =
+                                        Some(parent.to_string_lossy().into_owned());
+                                }
+                            }
+                            Some(Err(message)) => {
+                                self.state.notice =
+                                    Some(format!("External audio failed: {message}"));
+                            }
+                            None => {}
+                        }
+                    }
+                }
                 Command::AudioDevice(device) => {
                     match session.with_player(|player| player.set_audio_device(&device)) {
                         Some(Ok(effective)) => {
@@ -1917,6 +1945,20 @@ fn random_u64() -> u64 {
     std::collections::hash_map::RandomState::new()
         .build_hasher()
         .finish()
+}
+
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "ac3", "dts", "mka",
+];
+
+fn pick_audio_file(dir: Option<&str>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter("Audio", AUDIO_EXTENSIONS)
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = dir {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_file()
 }
 
 fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {

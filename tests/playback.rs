@@ -60,6 +60,40 @@ fn audio_only_file_has_duration_and_view() {
 }
 
 #[test]
+fn external_audio_joins_the_track_list_as_selected() {
+    let first = make_silent_wav(0.5);
+    let second = make_silent_wav(0.5);
+    let mut player = Player::new().unwrap();
+    player.handle().set_property("pause", true).unwrap();
+    let mut state = PlaybackState::default();
+    player.load(&first, &mut state).expect("wav must load");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.audio_tracks.is_empty() && Instant::now() < deadline {
+        player.drain_events(&mut state);
+        player.sync_state(&mut state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(state.audio_tracks.len(), 1, "phase {:?}", state.phase);
+
+    player
+        .add_external_audio(&second)
+        .expect("audio-add must succeed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.audio_tracks.len() < 2 && Instant::now() < deadline {
+        player.drain_events(&mut state);
+        player.sync_state(&mut state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(state.audio_tracks.len(), 2, "phase {:?}", state.phase);
+    let external = state
+        .audio_tracks
+        .iter()
+        .find(|track| track.external)
+        .expect("the added track must be marked external");
+    assert_eq!(state.audio_id, Some(external.id));
+}
+
+#[test]
 fn sync_state_keeps_path_when_mpv_has_none() {
     let mut player = Player::new().unwrap();
     let mut state = PlaybackState {

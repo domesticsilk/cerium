@@ -730,6 +730,11 @@ fn audio_popup(
                 }
             }
             ui.separator();
+            if menu_row(ui, "Load external audio…", false) {
+                (callbacks.on_external_audio)();
+                ui.close();
+            }
+            ui.separator();
             section(ui, "Output device");
             let devices = (callbacks.on_audio_devices)();
             egui::ScrollArea::vertical()
@@ -806,6 +811,11 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
                 (callbacks.on_track)("audio", track.id);
                 ui.close();
             }
+        }
+        ui.separator();
+        if menu_row(ui, "Load external audio…", false) {
+            (callbacks.on_external_audio)();
+            ui.close();
         }
     });
     ui.menu_button("Subtitles", |ui| {
