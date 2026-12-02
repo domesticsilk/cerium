@@ -107,6 +107,7 @@ pub fn center_transport(
     clicked
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn bottom_bar(
     ui: &mut Ui,
     area: Rect,

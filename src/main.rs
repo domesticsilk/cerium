@@ -907,9 +907,10 @@ impl CeriumApp {
                 }
             });
             if after.video.shader_preset != before.video.shader_preset {
-                match session.with_player(|player| player.apply_video_shaders(&after.video)) {
-                    Some(Err(error)) => self.state.notice = Some(format!("Shaders: {error}")),
-                    _ => {}
+                if let Some(Err(error)) =
+                    session.with_player(|player| player.apply_video_shaders(&after.video))
+                {
+                    self.state.notice = Some(format!("Shaders: {error}"));
                 }
             }
             if after.audio.device != before.audio.device {
@@ -1580,9 +1581,10 @@ impl CeriumApp {
                     self.settings.video.shader_preset = preset;
                     self.settings_debounce.mark(Instant::now());
                     let video = self.settings.video.clone();
-                    match session.with_player(|player| player.apply_video_shaders(&video)) {
-                        Some(Err(error)) => self.state.notice = Some(format!("Shaders: {error}")),
-                        _ => {}
+                    if let Some(Err(error)) =
+                        session.with_player(|player| player.apply_video_shaders(&video))
+                    {
+                        self.state.notice = Some(format!("Shaders: {error}"));
                     }
                 }
                 Command::Screenshot => match self.screenshot_target() {
