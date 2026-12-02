@@ -32,8 +32,9 @@ Rules:
   the desktop file to the measured value, not the other way around.
 - `StartupNotify=true` only if the startup id is handled; verify on KDE and GNOME. If it causes a
   stuck cursor, set it to `false`.
-- No desktop actions (new window, open recent) in 1.0; single instance is P2.
-- `DBusActivatable` is not set; there is no D-Bus service in 1.0.
+- No desktop actions (new window, open recent) in 1.0. A second launch hands its files to the
+  running window over `org.cerium.Cerium` and exits.
+- `DBusActivatable` is not set; the session-bus service is only the single-instance hand-off.
 - The desktop file name and the AppStream id must agree. Two options:
   - simple `cerium.desktop` + `cerium.metainfo.xml` for a distro package;
   - reverse-DNS `io.github.<owner>.Cerium.desktop` + matching id for Flathub/AppStream catalogs.
@@ -93,7 +94,7 @@ with `appstreamcli validate --no-net`.
 | State | `XDG_STATE_HOME` | `~/.local/state` | `cerium/session.toml`, crash files |
 | Cache | `XDG_CACHE_HOME` | `~/.cache` | `cerium/` (empty in 1.0) |
 | Pictures | `XDG_PICTURES_DIR` | `~/Pictures` | `Cerium/` screenshots |
-| Runtime | `XDG_RUNTIME_DIR` | required | Lock/socket if single instance arrives (P2) |
+| Runtime | `XDG_RUNTIME_DIR` | required | Not used by Cerium; single instance runs on the session bus |
 
 Rules:
 
@@ -320,8 +321,8 @@ behaviour, fullscreen, monitor hotplug, suspend/resume, audio device switch, err
 - No native window shadow on Linux frameless windows; the hairline is the edge.
 - No window position restore on Wayland.
 - No HDR passthrough, ICC profile handling, or Dolby Vision output.
-- No single instance (P2). The screensaver is inhibited while playing through
-  `org.freedesktop.ScreenSaver`, with a logind fallback; MPRIS is available on the session bus.
+- The screensaver is inhibited while playing through `org.freedesktop.ScreenSaver`, with a logind
+  fallback; MPRIS and the single-instance hand-off are available on the session bus.
 - No Flatpak in 1.0; source/PKGBUILD first.
 - Hardware decoding depends on driver/display-handle support; software fallback is always
   available.

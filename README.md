@@ -77,6 +77,8 @@ flint-spark tick.
   loop status, shuffle, metadata, Raise and Quit for desktop media widgets and media keys.
 - The screensaver is inhibited while playing through `org.freedesktop.ScreenSaver`, falling back
   to the logind idle inhibitor; released on pause, stop and exit.
+- One window: a second launch hands its files to the running window over `org.cerium.Cerium` and
+  exits; launching with no files brings the running window forward.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.
@@ -202,8 +204,8 @@ implemented. What remains before 1.0:
 
 A pre-1.0 x86_64 binary is attached to the
 [v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0); building from source
-is still the recommended path. Linux is the target; network streams, a media library, plugins,
-single-instance behaviour and HDR passthrough are deliberately out of 1.0.
+is still the recommended path. Linux is the target; network streams, a media library, plugins and
+HDR passthrough are deliberately out of 1.0.
 
 ## Test
 

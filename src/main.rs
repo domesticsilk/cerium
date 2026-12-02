@@ -11,6 +11,7 @@ use cerium::inhibit::Inhibitor;
 use cerium::input::{
     handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
 };
+use cerium::instance;
 use cerium::mpris;
 use cerium::player::Player;
 use cerium::playlist::Playlist;
@@ -135,11 +136,17 @@ struct CeriumApp {
     restart_requested: bool,
     thumbnails: Thumbnailer,
     inhibitor: Inhibitor,
+    instance: Option<instance::Server>,
     mpris: Option<mpris::Service>,
 }
 
 impl CeriumApp {
-    fn new(cc: &eframe::CreationContext<'_>, started: Instant, args: Args) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        started: Instant,
+        args: Args,
+        instance: Option<instance::Server>,
+    ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
 
         let mut playlist = Playlist::new();
@@ -530,6 +537,7 @@ impl CeriumApp {
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
             inhibitor: Inhibitor::start(),
+            instance,
             mpris: mpris::Service::start(),
         };
         if !app.playlist.is_empty() {
@@ -919,6 +927,26 @@ impl CeriumApp {
                 info.playback.push(("Renderer".to_string(), renderer));
                 state.media_info = info;
             });
+        }
+    }
+
+    fn apply_instance(&mut self, ctx: &egui::Context) {
+        let mut requests = Vec::new();
+        if let Some(server) = &self.instance {
+            while let Some(request) = server.try_recv() {
+                requests.push(request);
+            }
+        }
+        for request in requests {
+            match request {
+                instance::Request::Open(paths) => {
+                    if !paths.is_empty() {
+                        self.open_files(paths);
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
         }
     }
 
@@ -1728,6 +1756,7 @@ impl eframe::App for CeriumApp {
         self.track_session();
         self.auto_advance();
         self.inhibitor.set(self.state.playing);
+        self.apply_instance(&ctx);
         self.apply_commands(&ctx);
         self.publish_mpris();
         self.flush_saves();
@@ -1837,6 +1866,9 @@ impl eframe::App for CeriumApp {
             session.shutdown(gl);
         }
         if self.restart_requested {
+            if let Some(server) = self.instance.take() {
+                server.release_name();
+            }
             match std::env::current_exe() {
                 Ok(exe) => {
                     if let Err(error) = std::process::Command::new(exe).spawn() {
@@ -1867,6 +1899,14 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
+    let instance = match instance::claim(&args.files) {
+        instance::Claim::Primary(server) => Some(server),
+        instance::Claim::Forwarded => {
+            log::info!("another Cerium window is running; handed the files over");
+            return Ok(());
+        }
+        instance::Claim::Unavailable => None,
+    };
     if args.x11 {
         if std::env::var_os("DISPLAY").is_some() {
             std::env::remove_var("WAYLAND_DISPLAY");
@@ -1890,7 +1930,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "cerium",
         options,
-        Box::new(move |cc| Ok(Box::new(CeriumApp::new(cc, started, args)) as Box<dyn eframe::App>)),
+        Box::new(move |cc| {
+            Ok(Box::new(CeriumApp::new(cc, started, args, instance)) as Box<dyn eframe::App>)
+        }),
     )
 }
 

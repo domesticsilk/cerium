@@ -1,6 +1,7 @@
 pub mod brand;
 pub mod inhibit;
 pub mod input;
+pub mod instance;
 pub mod mpris;
 pub mod player;
 pub mod playlist;
