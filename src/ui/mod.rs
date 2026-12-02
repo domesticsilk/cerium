@@ -685,6 +685,7 @@ fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)
     ui.menu_button(
         format!("{name} {}", crate::session::format_delay(value)),
         |ui| {
+            ui.set_width(190.0);
             for (text, delta) in [("-0.5 s", -0.5), ("-0.1 s", -0.1)] {
                 if controls::menu_row(ui, text, false) {
                     callback(delta);
@@ -716,6 +717,7 @@ fn surface_menu(
 ) {
     egui::Popup::context_menu(response).show(|ui| {
         ui.set_width(190.0);
+        ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
         // On a music-sized window the full menu is taller than the window;
         // scroll it rather than letting it run off the edge.
         let max_height = (ui.ctx().content_rect().height() - 24.0).max(120.0);
@@ -747,6 +749,8 @@ fn surface_menu(
                 controls::track_menus(ui, state, callbacks);
                 if state.has_video {
                     ui.menu_button("Video", |ui| {
+                        ui.set_width(200.0);
+                        ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
                         if controls::menu_row(ui, "Rotate 90° right", state.rotation != 0) {
                             (callbacks.on_rotate)();
                             ui.close();
@@ -760,6 +764,7 @@ fn surface_menu(
                             ui.close();
                         }
                         ui.menu_button("Aspect ratio", |ui| {
+                            ui.set_width(160.0);
                             for aspect in AspectMode::ALL {
                                 if controls::menu_row(ui, aspect.label(), state.aspect == *aspect) {
                                     (callbacks.on_aspect)(*aspect);
@@ -768,6 +773,7 @@ fn surface_menu(
                             }
                         });
                         ui.menu_button("Crop", |ui| {
+                            ui.set_width(160.0);
                             for crop in AspectMode::ALL {
                                 let label = if *crop == AspectMode::Auto {
                                     "Off"
@@ -787,6 +793,7 @@ fn surface_menu(
                     });
                 }
                 ui.menu_button("A–B loop", |ui| {
+                    ui.set_width(160.0);
                     if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
                         (callbacks.on_loop_ab_start)();
                         ui.close();

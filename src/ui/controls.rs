@@ -798,8 +798,6 @@ fn subtitle_popup(
 /// Audio and subtitle choices for the surface menu; the footer buttons hide
 /// on narrow windows.
 pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
-    let padding = ui.spacing().button_padding;
-    ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
     ui.menu_button("Audio track", |ui| {
         ui.set_width(240.0);
         if menu_row(ui, "No audio", state.audio_id.is_none()) {
@@ -831,7 +829,6 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
             }
         }
     });
-    ui.spacing_mut().button_padding = padding;
 }
 
 fn style_slider<Num: egui::emath::Numeric>(
