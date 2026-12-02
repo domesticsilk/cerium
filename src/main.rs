@@ -20,7 +20,7 @@ use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
 use cerium::settings::schema::PROFILE_LIMIT;
-use cerium::settings::{store, PlaybackProfile, Settings};
+use cerium::settings::{store, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
     speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
 };
@@ -78,6 +78,7 @@ enum Command {
     DeleteProfile(usize),
     Retry,
     SubtitleStyle(SubtitleStyle),
+    ShaderPreset(ShaderPreset),
     Maximize,
     Minimize,
     Close,
@@ -265,6 +266,10 @@ impl CeriumApp {
                         &settings.playback.subtitle_language,
                     );
                     player.apply_subtitle_settings(&settings.subtitles);
+                    if let Err(error) = player.apply_video_shaders(&settings.video) {
+                        log::warn!("shaders: {error}");
+                        startup_notice = Some(format!("Shaders: {error}"));
+                    }
                     match player.set_audio_device(&settings.audio.device) {
                         Ok(device) => state.audio_device = device,
                         Err(message) => {
@@ -455,6 +460,10 @@ impl CeriumApp {
             on_subtitle_style: Box::new({
                 let q = queue.clone();
                 move |style: SubtitleStyle| q.push(Command::SubtitleStyle(style))
+            }),
+            on_shader_preset: Box::new({
+                let q = queue.clone();
+                move |preset: ShaderPreset| q.push(Command::ShaderPreset(preset))
             }),
             on_maximize: Box::new({
                 let q = queue.clone();
@@ -897,6 +906,12 @@ impl CeriumApp {
                     player.apply_subtitle_settings(&after.subtitles);
                 }
             });
+            if after.video.shader_preset != before.video.shader_preset {
+                match session.with_player(|player| player.apply_video_shaders(&after.video)) {
+                    Some(Err(error)) => self.state.notice = Some(format!("Shaders: {error}")),
+                    _ => {}
+                }
+            }
             if after.audio.device != before.audio.device {
                 match session.with_player(|player| player.set_audio_device(&after.audio.device)) {
                     Some(Ok(effective)) => self.state.audio_device = effective,
@@ -1560,6 +1575,15 @@ impl CeriumApp {
                     self.settings_debounce.mark(Instant::now());
                     let subtitles = self.settings.subtitles.clone();
                     session.with_player(|player| player.apply_subtitle_settings(&subtitles));
+                }
+                Command::ShaderPreset(preset) => {
+                    self.settings.video.shader_preset = preset;
+                    self.settings_debounce.mark(Instant::now());
+                    let video = self.settings.video.clone();
+                    match session.with_player(|player| player.apply_video_shaders(&video)) {
+                        Some(Err(error)) => self.state.notice = Some(format!("Shaders: {error}")),
+                        _ => {}
+                    }
                 }
                 Command::Screenshot => match self.screenshot_target() {
                     Ok(target) => {

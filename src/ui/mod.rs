@@ -14,7 +14,7 @@ use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind
 use crate::playlist::Playlist;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
-use crate::settings::{PlaybackProfile, Settings};
+use crate::settings::{PlaybackProfile, Settings, ShaderPreset};
 use crate::state::{
     view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, SubtitleStyle, View,
@@ -60,6 +60,7 @@ pub struct UiCallbacks {
     pub on_audio_device: Box<dyn FnMut(String)>,
     pub on_external_audio: Box<dyn FnMut()>,
     pub on_subtitle_style: Box<dyn FnMut(SubtitleStyle)>,
+    pub on_shader_preset: Box<dyn FnMut(ShaderPreset)>,
     pub on_maximize: Box<dyn FnMut()>,
     pub on_minimize: Box<dyn FnMut()>,
     pub on_close: Box<dyn FnMut()>,
@@ -2276,6 +2277,7 @@ mod tests {
             on_audio_device: Box::new(|_| {}),
             on_external_audio: Box::new(|| {}),
             on_subtitle_style: Box::new(|_| {}),
+            on_shader_preset: Box::new(|_| {}),
             on_maximize: Box::new(|| {}),
             on_minimize: Box::new(|| {}),
             on_close: Box::new(|| {}),
