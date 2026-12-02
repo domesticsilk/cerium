@@ -760,12 +760,9 @@ impl Settings {
 const SUBTITLE_FONT_MAX: usize = 80;
 
 fn clamp_font(font: &str) -> String {
-    let trimmed: String = font.trim().chars().take(SUBTITLE_FONT_MAX).collect();
-    if trimmed.is_empty() {
-        "sans-serif".to_string()
-    } else {
-        trimmed
-    }
+    // Keep the text exactly as typed: trimming here would eat the space in
+    // "DejaVu Sans" as it is typed. `apply_subtitle_settings` trims before mpv.
+    font.chars().take(SUBTITLE_FONT_MAX).collect()
 }
 
 fn clamp_subtitle_style(style: &mut SubtitleStyle, warnings: &mut Vec<String>, path: &str) {
@@ -988,6 +985,9 @@ fn clamp_profiles(profiles: &mut Vec<PlaybackProfile>) -> Vec<String> {
         profile.subtitle_position = profile.subtitle_position.clamp(0, 100);
         profile.subtitle_background_opacity = profile.subtitle_background_opacity.clamp(0, 100);
         profile.subtitle_font = clamp_font(&profile.subtitle_font);
+        if profile.subtitle_font.trim().is_empty() {
+            profile.subtitle_font = "sans-serif".to_string();
+        }
         profile.subtitle_border_size = clamp_float(profile.subtitle_border_size, 0.0, 10.0, 1.65);
         profile.subtitle_shadow_offset =
             clamp_float(profile.subtitle_shadow_offset, 0.0, 10.0, 0.0);
@@ -1150,12 +1150,12 @@ mod tests {
         .unwrap();
         assert_eq!(settings.subtitles.ass_override, AssOverride::Scale);
         let warnings = settings.clamp();
-        assert_eq!(settings.subtitles.font, "sans-serif");
+        assert_eq!(settings.subtitles.font, "  ");
         assert_eq!(settings.subtitles.border_size, 10.0);
         assert_eq!(settings.subtitles.shadow_offset, 0.0);
         assert_eq!(settings.subtitles.margin_x, 500);
         assert_eq!(settings.subtitles.margin_y, 0);
-        assert!(warnings.len() >= 5, "{warnings:?}");
+        assert!(warnings.len() >= 4, "{warnings:?}");
     }
 
     #[test]

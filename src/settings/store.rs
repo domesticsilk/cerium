@@ -106,6 +106,9 @@ fn failed(warning: String) -> LoadOutcome {
 pub fn save_settings(path: &Path, settings: &Settings) -> io::Result<()> {
     let mut settings = settings.clone();
     settings.schema_version = SCHEMA_VERSION;
+    if settings.subtitles.font.trim().is_empty() {
+        settings.subtitles.font = "sans-serif".to_string();
+    }
     let text = toml::to_string_pretty(&settings).map_err(io::Error::other)?;
     write_atomic(path, text.as_bytes())
 }
@@ -195,6 +198,18 @@ mod tests {
         assert!(!loaded.failed);
         assert!(loaded.warnings.is_empty());
         assert_eq!(loaded.settings, settings);
+    }
+
+    #[test]
+    fn empty_font_is_saved_as_the_default() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut settings = Settings::default();
+        settings.subtitles.font.clear();
+        save_settings(&path, &settings).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("font = \"sans-serif\""), "{text}");
     }
 
     #[test]

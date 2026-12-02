@@ -318,6 +318,7 @@ impl SettingsEditor {
                     }
                     let scroll_height = ui.available_height().max(120.0);
                     egui::ScrollArea::vertical()
+                        .id_salt("settings.content")
                         .max_height(scroll_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -1272,13 +1273,13 @@ impl SettingsEditor {
             ui,
             filter,
             "ASS override",
-            "ASS files carry their own fonts and alignment. Force applies the style above but libass keeps the file's alignment; Strip removes both.",
+            "ASS files carry their own fonts and alignment. Only “Force my style” applies the Appearance fields above; the other modes keep the file's look.",
             Level::Expert,
             &mut settings.subtitles.ass_override,
             defaults.subtitles.ass_override,
             &[
                 (AssOverride::No, "Keep original styling"),
-                (AssOverride::Yes, "Apply style, keep position"),
+                (AssOverride::Yes, "Apply ASS overrides"),
                 (AssOverride::Scale, "Scale original styling"),
                 (AssOverride::Force, "Force my style"),
                 (AssOverride::Strip, "Strip ASS styling"),
@@ -1420,7 +1421,17 @@ fn subtitles_appearance(
     filter: &Filter,
 ) -> bool {
     let mut changed = false;
-    subtitle_group(ui, filter, "Appearance", Level::Standard);
+    if subtitle_group(ui, filter, "Appearance", Level::Standard)
+        && settings.subtitles.ass_override != AssOverride::Force
+    {
+        ui.label(
+            RichText::new(
+                "ASS subtitles keep their own styling until ASS override is “Force my style”.",
+            )
+            .font(theme::sans(10.5))
+            .color(theme::tertiary()),
+        );
+    }
     changed |= style_number(
         ui,
         filter,
@@ -1518,11 +1529,16 @@ fn subtitles_appearance(
         0..=100,
         " %",
     );
+    let outline_style = settings.subtitles.border_style == SubtitleBorderStyle::OutlineAndShadow;
     changed |= style_number(
         ui,
         filter,
         "Outline size",
-        "Text outline in scaled pixels; 0 disables it.",
+        if outline_style {
+            "Text outline in scaled pixels; 0 disables it."
+        } else {
+            "Only applies with Border style “Outline and shadow”."
+        },
         Level::Expert,
         &mut settings.subtitles.border_size,
         defaults.subtitles.border_size,
@@ -1534,7 +1550,11 @@ fn subtitles_appearance(
         ui,
         filter,
         "Outline color",
-        "Colour of the text outline.",
+        if outline_style {
+            "Colour of the text outline."
+        } else {
+            "Only applies with Border style “Outline and shadow”."
+        },
         Level::Expert,
         &mut settings.subtitles.outline_color,
         &defaults.subtitles.outline_color,
@@ -1543,7 +1563,11 @@ fn subtitles_appearance(
         ui,
         filter,
         "Background color",
-        "Box or shadow colour, depending on Border style.",
+        if outline_style {
+            "Shadow colour; visible when Shadow offset is above 0."
+        } else {
+            "Background box colour."
+        },
         Level::Expert,
         &mut settings.subtitles.background_color,
         &defaults.subtitles.background_color,
@@ -1552,7 +1576,11 @@ fn subtitles_appearance(
         ui,
         filter,
         "Background opacity",
-        "Opacity of the background box or shadow.",
+        if outline_style {
+            "Opacity of the text shadow."
+        } else {
+            "Opacity of the background box."
+        },
         Level::Standard,
         &mut settings.subtitles.background_opacity,
         defaults.subtitles.background_opacity,
@@ -1563,7 +1591,7 @@ fn subtitles_appearance(
         ui,
         filter,
         "Border style",
-        "Outline and shadow, an opaque box, or a padded background box.",
+        "Outline options apply only to Outline and shadow; background options only to boxes.",
         Level::Expert,
         &mut settings.subtitles.border_style,
         defaults.subtitles.border_style,
@@ -1576,8 +1604,12 @@ fn subtitles_appearance(
     changed |= style_number(
         ui,
         filter,
-        "Box padding / shadow",
-        "Padding for a background box; shadow offset for outline-and-shadow.",
+        "Shadow offset",
+        if outline_style {
+            "Displacement of the text shadow; 0 disables it."
+        } else {
+            "Only applies with Border style “Outline and shadow”."
+        },
         Level::Expert,
         &mut settings.subtitles.shadow_offset,
         defaults.subtitles.shadow_offset,
@@ -1875,6 +1907,20 @@ fn subtitle_profiles_panel(
 
 fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
     let mut changed = false;
+    let size =
+        (13.0_f32 * subtitles.scale as f32 * (subtitles.font_size as f32 / 38.0)).clamp(8.0, 40.0);
+    let (font, fallback) = preview_font(ui, subtitles, size);
+    let hint = match &fallback {
+        Some((requested, resolved)) => format!(
+            "“{requested}” isn’t installed; using “{resolved}”. Drag to set the vertical position."
+        ),
+        None => "Approximate ASS rendering. Drag to set the vertical position.".to_string(),
+    };
+    let hint_color = if fallback.is_some() {
+        theme::accent()
+    } else {
+        theme::tertiary()
+    };
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Preview")
@@ -1883,11 +1929,9 @@ fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                RichText::new(
-                    "Approximate font and ASS rendering. Drag to set the vertical position.",
-                )
-                .font(theme::sans(10.5))
-                .color(theme::tertiary()),
+                RichText::new(hint)
+                    .font(theme::sans(10.5))
+                    .color(hint_color),
             );
         });
     });
@@ -1930,29 +1974,48 @@ fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
         Color32::from_white_alpha(7),
     );
 
-    let size = (13.0_f32 * subtitles.scale as f32).clamp(9.0, 26.0);
-    let font = theme::sans(size);
     let color = preview_color(&subtitles.text_color, subtitles.text_opacity);
     let outline_color = preview_color(&subtitles.outline_color, 100);
     let box_color = preview_color(&subtitles.background_color, subtitles.background_opacity);
-    let line1 = painter.layout_no_wrap("Subtitle preview".to_string(), font.clone(), color);
-    let line2 = painter.layout_no_wrap("Background and outline".to_string(), font.clone(), color);
-    let gap = size * 0.8;
-    let line_height = size * 1.4;
-    let block = Vec2::new(line1.size().x.max(line2.size().x), line_height * 2.0 + gap);
+    let spacing = (subtitles.letter_spacing as f32 * size / 38.0).clamp(-4.0, 8.0);
+    let line_extra = subtitles.line_spacing as f32 * size / 38.0;
+    let line_height = (size * 1.2 + line_extra).max(size * 0.9);
+    let line1 = preview_galley(&painter, "Subtitle preview", &font, color, spacing);
+    let line2 = preview_galley(&painter, "Background and outline", &font, color, spacing);
+    let block = Vec2::new(line1.size().x.max(line2.size().x), line_height * 2.0);
     let (origin, background) = preview_layout(rect, subtitles, block);
 
-    let shadow = (subtitles.shadow_offset as f32 * size / 38.0).clamp(0.0, 6.0);
     match subtitles.border_style {
         SubtitleBorderStyle::OutlineAndShadow => {
+            let shadow = (subtitles.shadow_offset as f32 * size / 38.0).clamp(0.0, 6.0);
             if shadow > 0.2 {
                 let offset = Vec2::splat(shadow);
                 painter.galley(origin + offset, line1.clone(), box_color);
                 painter.galley(
-                    origin + offset + Vec2::new(0.0, line_height + gap),
+                    origin + offset + Vec2::new(0.0, line_height),
                     line2.clone(),
                     box_color,
                 );
+            }
+            let outline = (subtitles.border_size as f32 * size / 38.0).clamp(0.0, 4.0);
+            if outline > 0.2 {
+                // egui text has no stroke, so dilate the glyphs with offset copies.
+                let steps = outline.ceil() as i32;
+                let step = outline / steps as f32;
+                for ix in -steps..=steps {
+                    for iy in -steps..=steps {
+                        if ix * ix + iy * iy > steps * steps {
+                            continue;
+                        }
+                        let offset = Vec2::new(ix as f32 * step, iy as f32 * step);
+                        painter.galley(origin + offset, line1.clone(), outline_color);
+                        painter.galley(
+                            origin + offset + Vec2::new(0.0, line_height),
+                            line2.clone(),
+                            outline_color,
+                        );
+                    }
+                }
             }
         }
         SubtitleBorderStyle::OpaqueBox => {
@@ -1967,29 +2030,148 @@ fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
         }
     }
 
-    let outline = (subtitles.border_size as f32 * size / 38.0).clamp(0.0, 4.0);
-    if outline > 0.2 {
-        // egui text has no stroke, so dilate the glyphs with offset copies.
-        let steps = outline.ceil() as i32;
-        let step = outline / steps as f32;
-        for ix in -steps..=steps {
-            for iy in -steps..=steps {
-                if ix * ix + iy * iy > steps * steps {
-                    continue;
-                }
-                let offset = Vec2::new(ix as f32 * step, iy as f32 * step);
-                painter.galley(origin + offset, line1.clone(), outline_color);
-                painter.galley(
-                    origin + offset + Vec2::new(0.0, line_height + gap),
-                    line2.clone(),
-                    outline_color,
-                );
-            }
+    painter.galley(origin, line1, color);
+    painter.galley(origin + Vec2::new(0.0, line_height), line2, color);
+    changed
+}
+
+fn preview_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    color: Color32,
+    spacing: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font.clone(),
+            color,
+            extra_letter_spacing: spacing,
+            ..Default::default()
+        },
+    );
+    painter.layout_job(job)
+}
+
+#[derive(Clone)]
+struct PreviewFont {
+    key: String,
+    family: egui::FontFamily,
+    fallback: Option<(String, String)>,
+}
+
+/// Loads the font fontconfig would give mpv, so the preview shows the real face.
+fn preview_font(
+    ui: &Ui,
+    subtitles: &SubtitleSettings,
+    size: f32,
+) -> (egui::FontId, Option<(String, String)>) {
+    let requested = subtitles.font.trim();
+    let requested = if requested.is_empty() {
+        "sans-serif"
+    } else {
+        requested
+    };
+    let key = format!("{requested}|{}|{}", subtitles.bold, subtitles.italic);
+    let cache_id = egui::Id::unique("cerium.subtitle_preview.font");
+    if let Some(cached) = ui.data(|data| data.get_temp::<PreviewFont>(cache_id)) {
+        if cached.key == key {
+            let bound = ui
+                .ctx()
+                .fonts(|fonts| fonts.definitions().families.contains_key(&cached.family));
+            let family = if bound {
+                cached.family
+            } else {
+                // Added last frame; egui binds it at the next pass.
+                egui::FontFamily::Proportional
+            };
+            return (egui::FontId::new(size, family), cached.fallback);
         }
     }
-    painter.galley(origin, line1, color);
-    painter.galley(origin + Vec2::new(0.0, line_height + gap), line2, color);
-    changed
+
+    let mut family = egui::FontFamily::Proportional;
+    let mut fallback = None;
+    if let Some((resolved, path, missing)) =
+        resolve_preview_font(requested, subtitles.bold, subtitles.italic)
+    {
+        if missing {
+            fallback = Some((requested.to_string(), resolved));
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            let name = format!("subtitle-preview-{key}");
+            let named = egui::FontFamily::Name(name.clone().into());
+            ui.ctx().add_font(egui::FontInsert::new(
+                &name,
+                egui::FontData::from_owned(bytes),
+                vec![egui::InsertFontFamily {
+                    family: named.clone(),
+                    priority: egui::FontPriority::Highest,
+                }],
+            ));
+            family = named;
+        }
+    }
+    ui.data_mut(|data| {
+        data.insert_temp(
+            cache_id,
+            PreviewFont {
+                key,
+                family: family.clone(),
+                fallback: fallback.clone(),
+            },
+        );
+    });
+    // The named family is bound on the next pass; draw this frame with the
+    // default so epaint never sees an unbound family.
+    (
+        egui::FontId::new(size, egui::FontFamily::Proportional),
+        fallback,
+    )
+}
+
+/// Mirrors mpv's fontconfig lookup: family, bold/italic face, and the file.
+fn resolve_preview_font(
+    requested: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<(String, String, bool)> {
+    let weight = if bold { "bold" } else { "regular" };
+    let slant = if italic { "italic" } else { "roman" };
+    let pattern = format!("{requested}:weight={weight}:slant={slant}");
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family}\t%{file}", "--", &pattern])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (families, path) = text.split_once('\t')?;
+    let resolved = families.split(',').next()?.trim().to_string();
+    let path = path.trim().to_string();
+    let supported = ["ttf", "otf", "ttc", "otc"].iter().any(|extension| {
+        path.to_ascii_lowercase()
+            .ends_with(&format!(".{extension}"))
+    });
+    if resolved.is_empty() || !supported {
+        return None;
+    }
+    let generic = matches!(
+        requested.to_ascii_lowercase().as_str(),
+        "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui"
+    );
+    let missing = !generic && normalize_family(requested) != normalize_family(&resolved);
+    Some((resolved, path, missing))
+}
+
+fn normalize_family(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 fn preview_color(value: &str, opacity: i32) -> Color32 {
