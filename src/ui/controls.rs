@@ -906,6 +906,10 @@ fn playlist_popup(
             }
             let query = filter.trim().to_lowercase();
             let mut shown = 0;
+            let drag_id = popup_id.with("drag");
+            let mut drag = ui.data(|data| data.get_temp::<(usize, Option<usize>)>(drag_id));
+            let pointer = ui.ctx().pointer_interact_pos();
+            let mut stopped = false;
             egui::ScrollArea::vertical()
                 .max_height(300.0)
                 .auto_shrink([false, true])
@@ -918,7 +922,7 @@ fn playlist_popup(
                         shown += 1;
                         let selected = playlist.current() == Some(path.as_path());
                         let (rect, row) =
-                            ui.allocate_exact_size(Vec2::new(310.0, 30.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(310.0, 30.0), Sense::click_and_drag());
                         let remove_rect = Rect::from_center_size(
                             egui::pos2(rect.right() - 16.0, rect.center().y),
                             Vec2::splat(22.0),
@@ -938,7 +942,17 @@ fn playlist_popup(
                                 format!("Remove {name}"),
                             )
                         });
-                        let hovered = row.hovered() || remove.hovered();
+                        if row.drag_started() {
+                            drag = Some((index, Some(index)));
+                        }
+                        if let Some((from, _)) = drag {
+                            if pointer.is_some_and(|pos| rect.contains(pos)) {
+                                drag = Some((from, Some(index)));
+                            }
+                        }
+                        stopped |= row.drag_stopped();
+                        let dragging = drag.is_some_and(|(from, _)| from == index);
+                        let hovered = (row.hovered() || remove.hovered()) && !dragging;
                         if hovered {
                             ui.painter().rect_filled(rect, 6.0, theme::raised());
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -955,12 +969,30 @@ fn playlist_popup(
                             Align2::LEFT_CENTER,
                             short(&display_text(name), 36),
                             theme::sans(12.0),
-                            if selected {
+                            if dragging {
+                                theme::tertiary()
+                            } else if selected {
                                 theme::foreground()
                             } else {
                                 theme::secondary()
                             },
                         );
+                        if let Some((from, Some(to))) = drag {
+                            if to == index && from != index {
+                                let y = if from > index {
+                                    rect.top()
+                                } else {
+                                    rect.bottom()
+                                };
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(rect.left() + 4.0, y),
+                                        egui::pos2(rect.right() - 28.0, y),
+                                    ],
+                                    egui::Stroke::new(2.0, theme::accent()),
+                                );
+                            }
+                        }
                         if hovered {
                             draw_close(ui.painter(), remove_rect.center(), theme::secondary());
                         }
@@ -978,7 +1010,25 @@ fn playlist_popup(
                                 .color(theme::tertiary()),
                         );
                     }
+                    let released = ui.input(|input| input.pointer.any_released());
+                    if let Some((from, to)) = drag {
+                        if stopped || released {
+                            if let Some(to) = to {
+                                if from != to {
+                                    (callbacks.on_playlist_move)(from, to);
+                                }
+                            }
+                            drag = None;
+                        }
+                    }
                 });
+            ui.data_mut(|data| {
+                if let Some(value) = drag {
+                    data.insert_temp(drag_id, value);
+                } else {
+                    data.remove::<(usize, Option<usize>)>(drag_id);
+                }
+            });
             if !playlist.is_empty() {
                 ui.separator();
                 if menu_row(ui, "Export playlist…", false) {

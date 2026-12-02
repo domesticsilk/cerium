@@ -40,6 +40,7 @@ enum Command {
     Loop(LoopMode),
     Shuffle(bool),
     MovePlaylist(isize),
+    MovePlaylistTo(usize, usize),
     Rotate,
     FlipH,
     FlipV,
@@ -416,6 +417,10 @@ impl CeriumApp {
             on_playlist_remove: Box::new({
                 let q = queue.clone();
                 move |index| q.push(Command::Remove(index))
+            }),
+            on_playlist_move: Box::new({
+                let q = queue.clone();
+                move |from, to| q.push(Command::MovePlaylistTo(from, to))
             }),
             on_playlist_export: Box::new({
                 let q = queue.clone();
@@ -1256,6 +1261,11 @@ impl CeriumApp {
                         self.sync_playlist();
                         let direction = if delta < 0 { "up" } else { "down" };
                         self.state.notice = Some(format!("Playlist item moved {direction}."));
+                    }
+                }
+                Command::MovePlaylistTo(from, to) => {
+                    if self.playlist.move_entry(from, to) {
+                        self.sync_playlist();
                     }
                 }
                 Command::Rotate => {

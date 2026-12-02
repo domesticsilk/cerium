@@ -132,6 +132,27 @@ impl Playlist {
         true
     }
 
+    /// Move the entry at `from` to `to`; the selection follows the moved entry.
+    pub fn move_entry(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.files.len() || to >= self.files.len() {
+            return false;
+        }
+        let path = self.files.remove(from);
+        self.files.insert(to, path);
+        self.current = self.current.map(|current| {
+            if current == from {
+                to
+            } else if from < current && to >= current {
+                current - 1
+            } else if from > current && to <= current {
+                current + 1
+            } else {
+                current
+            }
+        });
+        true
+    }
+
     pub fn current(&self) -> Option<&Path> {
         self.current
             .and_then(|i| self.files.get(i))
@@ -243,6 +264,28 @@ mod tests {
 
         let mut empty = Playlist::new();
         assert!(!empty.move_selected(1));
+    }
+
+    #[test]
+    fn moving_an_entry_keeps_the_selection_on_the_same_file() {
+        let mut p = Playlist::new();
+        for name in ["a.mkv", "b.mkv", "c.mkv", "d.mkv"] {
+            p.push(PathBuf::from(name));
+        }
+        p.select(0);
+        assert!(p.move_entry(0, 2));
+        assert_eq!(p.entries()[2], PathBuf::from("a.mkv"));
+        assert_eq!(p.current(), Some(std::path::Path::new("a.mkv")));
+        assert_eq!(p.index(), 2);
+
+        // Moving another entry across the current one keeps the current file.
+        assert!(p.move_entry(0, 3));
+        assert_eq!(p.current(), Some(std::path::Path::new("a.mkv")));
+        assert_eq!(p.index(), 1);
+
+        assert!(!p.move_entry(1, 1));
+        assert!(!p.move_entry(0, 9));
+        assert!(!p.move_entry(9, 0));
     }
 
     #[test]
