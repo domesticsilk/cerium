@@ -48,6 +48,7 @@ flint-spark tick.
 - Audio and subtitle delay from -10 s to +10 s, persisted per file.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio and crop presets from the
   Video menu.
+- Picture adjustments: zoom, brightness, contrast, saturation, gamma and hue from the Video menu.
 - Screenshots of the current frame, subtitles included, to `$XDG_PICTURES_DIR/Cerium/`.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
 - M3U/M3U8 playlists open from the file picker, command line or drag-and-drop; export from the
@@ -167,7 +168,8 @@ Multiple paths form a playlist. Default shortcuts:
 | Flip horizontal / vertical | <kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>V</kbd> | Screenshot | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
 | Subtitle delay earlier / later | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Audio delay earlier / later | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> |
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
-| Media information | <kbd>I</kbd> | Quit | <kbd>Q</kbd> |
+| Media information | <kbd>I</kbd> | Picture adjustments | <kbd>P</kbd> |
+| Quit | <kbd>Q</kbd> | | |
 
 Bindings can be remapped in the shortcut editor; reserved keys stay fixed. The full reference is in
 [`docs/cerium/05-settings.md`](docs/cerium/05-settings.md#9-shortcut-schema).

@@ -299,6 +299,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `subtitles_toggle` | `V` | global |
 | `screenshot` | `Ctrl+S` | global |
 | `media_info` | `I` | global |
+| `picture` | `P` | global |
 
 Only actions Cerium implements appear here; the registry and this table move together. The
 shortcut editor offers Reset per action and Reset all.

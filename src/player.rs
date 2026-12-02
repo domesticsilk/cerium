@@ -5,8 +5,8 @@ use libmpv2::events::PropertyData;
 
 use crate::settings::VolumeLimit;
 use crate::state::{
-    AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, PlaybackState,
-    SubtitleStyle, TrackInfo,
+    AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, Picture,
+    PlaybackState, SubtitleStyle, TrackInfo,
 };
 use crate::time::clock;
 
@@ -383,6 +383,16 @@ impl Player {
         self.mpv
             .set_property("video-crop", format!("{w}x{h}+{x}+{y}").as_str())
             .map_err(|error| error.to_string())
+    }
+
+    pub fn apply_picture(&mut self, picture: Picture) {
+        let picture = picture.clamped();
+        let _ = self.mpv.set_property("video-zoom", picture.zoom);
+        let _ = self.mpv.set_property("brightness", picture.brightness);
+        let _ = self.mpv.set_property("contrast", picture.contrast);
+        let _ = self.mpv.set_property("saturation", picture.saturation);
+        let _ = self.mpv.set_property("gamma", picture.gamma);
+        let _ = self.mpv.set_property("hue", picture.hue);
     }
 
     /// Write the current frame, subtitles included, to `path`.
@@ -1043,6 +1053,28 @@ mod tests {
         assert_eq!(crop_rect(1920, 800, 16.0 / 9.0), (249, 0, 1422, 800));
         // Narrow sources are cropped vertically instead.
         assert_eq!(crop_rect(360, 640, 16.0 / 9.0), (0, 219, 360, 202));
+    }
+
+    #[test]
+    fn picture_adjustments_are_written_to_mpv() {
+        let mut player = Player::new().unwrap();
+        player.apply_picture(Picture {
+            zoom: 0.5,
+            brightness: 20.0,
+            contrast: -10.0,
+            saturation: 30.0,
+            gamma: 5.0,
+            hue: -15.0,
+        });
+        assert_eq!(
+            player.handle().get_property::<f64>("video-zoom").unwrap(),
+            0.5
+        );
+        assert_eq!(
+            player.handle().get_property::<f64>("brightness").unwrap(),
+            20.0
+        );
+        assert_eq!(player.handle().get_property::<f64>("hue").unwrap(), -15.0);
     }
 
     #[test]

@@ -16,8 +16,8 @@ use crate::render::RenderSession;
 use crate::session::RecentFile;
 use crate::settings::Settings;
 use crate::state::{
-    view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, PlaybackState,
-    SubtitleStyle, View,
+    view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, Picture,
+    PlaybackState, SubtitleStyle, View,
 };
 use crate::thumbs::Thumbnailer;
 use crate::time::clock;
@@ -47,6 +47,8 @@ pub struct UiCallbacks {
     pub on_stop: Box<dyn FnMut()>,
     pub on_screenshot: Box<dyn FnMut()>,
     pub on_media_info: Box<dyn FnMut()>,
+    pub on_picture: Box<dyn FnMut()>,
+    pub on_picture_change: Box<dyn FnMut(Picture)>,
     pub on_pin: Box<dyn FnMut()>,
     pub on_playlist_select: Box<dyn FnMut(usize)>,
     pub on_playlist_remove: Box<dyn FnMut(usize)>,
@@ -773,6 +775,10 @@ fn surface_menu(
                                 }
                             }
                         });
+                        if controls::menu_row(ui, "Picture adjustments…", false) {
+                            (callbacks.on_picture)();
+                            ui.close();
+                        }
                     });
                 }
                 ui.menu_button("A–B loop", |ui| {
@@ -1666,6 +1672,85 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
     }
 }
 
+fn picture_slider(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    ui.add(
+        egui::Slider::new(value, range)
+            .text(label)
+            .trailing_fill(true),
+    );
+}
+
+/// Live video equalizer and zoom; changes apply on the same frame.
+pub fn picture_panel(
+    ctx: &egui::Context,
+    picture: Picture,
+    open: &mut bool,
+    on_change: &mut dyn FnMut(Picture),
+) {
+    let mut next = picture;
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(Id::unique("cerium-picture"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 420.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Picture")
+                        .font(theme::semibold(15.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.spacing_mut().slider_width = 240.0;
+            ui.add(
+                egui::Slider::new(&mut next.zoom, -2.0..=2.0)
+                    .text("Zoom")
+                    .custom_formatter(|v, _| format!("{:.0} %", 100.0 * 2f64.powf(v)))
+                    .trailing_fill(true),
+            );
+            for (label, value) in [
+                ("Brightness", &mut next.brightness),
+                ("Contrast", &mut next.contrast),
+                ("Saturation", &mut next.saturation),
+                ("Gamma", &mut next.gamma),
+                ("Hue", &mut next.hue),
+            ] {
+                ui.add_space(4.0);
+                picture_slider(ui, label, value, -Picture::RANGE..=Picture::RANGE);
+            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Reset").clicked() {
+                    next = Picture::default();
+                }
+                ui.label(
+                    RichText::new("Changes apply immediately.")
+                        .font(theme::sans(11.0))
+                        .color(theme::tertiary()),
+                );
+            });
+        });
+    if next != picture {
+        on_change(next);
+    }
+    if modal.should_close() {
+        *open = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::theme::accent;
@@ -1997,6 +2082,8 @@ mod tests {
             on_stop: Box::new(|| {}),
             on_screenshot: Box::new(|| {}),
             on_media_info: Box::new(|| {}),
+            on_picture: Box::new(|| {}),
+            on_picture_change: Box::new(|_| {}),
             on_pin: Box::new(|| {}),
             on_playlist_select: Box::new(|_| {}),
             on_playlist_remove: Box::new(|_| {}),

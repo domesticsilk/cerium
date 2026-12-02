@@ -262,6 +262,8 @@ pub struct PlaybackState {
     /// Seconds added to audio and subtitles; positive means later.
     pub audio_delay: f64,
     pub sub_delay: f64,
+    /// Session-only picture adjustments; mpv keeps them across files.
+    pub picture: Picture,
     pub volume: f64,
     pub volume_max: f64,
     pub muted: bool,
@@ -306,6 +308,7 @@ impl Default for PlaybackState {
             crop: AspectMode::Auto,
             audio_delay: 0.0,
             sub_delay: 0.0,
+            picture: Picture::default(),
             volume: 0.0,
             volume_max: 100.0,
             muted: false,
@@ -379,6 +382,43 @@ impl LoopMode {
             Self::Off => Self::File,
             Self::File => Self::Playlist,
             Self::Playlist => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Picture {
+    /// `video-zoom`: log2 of the scale, so 0 is 100 %.
+    pub zoom: f64,
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub gamma: f64,
+    pub hue: f64,
+}
+
+impl Picture {
+    pub const RANGE: f64 = 100.0;
+
+    pub fn clamped(self) -> Self {
+        let color = |value: f64| {
+            if value.is_finite() {
+                value.clamp(-Self::RANGE, Self::RANGE)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            zoom: if self.zoom.is_finite() {
+                self.zoom.clamp(-2.0, 2.0)
+            } else {
+                0.0
+            },
+            brightness: color(self.brightness),
+            contrast: color(self.contrast),
+            saturation: color(self.saturation),
+            gamma: color(self.gamma),
+            hue: color(self.hue),
         }
     }
 }
@@ -480,6 +520,25 @@ pub fn view_for_state(state: &PlaybackState) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_values_are_bounded_and_finite() {
+        let picture = Picture {
+            zoom: 9.0,
+            brightness: 400.0,
+            contrast: f64::NAN,
+            saturation: -300.0,
+            gamma: 12.0,
+            hue: -12.0,
+        }
+        .clamped();
+        assert_eq!(picture.zoom, 2.0);
+        assert_eq!(picture.brightness, 100.0);
+        assert_eq!(picture.contrast, 0.0);
+        assert_eq!(picture.saturation, -100.0);
+        assert_eq!(picture.gamma, 12.0);
+        assert_eq!(picture.hue, -12.0);
+    }
 
     #[test]
     fn aspect_modes_map_to_mpv_ratios() {

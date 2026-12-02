@@ -19,14 +19,14 @@ use cerium::session::{
 };
 use cerium::settings::{store, Settings};
 use cerium::state::{
-    speed_step, AspectMode, CeriumError, LoopMode, Phase, PlaybackState, SubtitleStyle,
+    speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
 };
 use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
-    about_panel, display_text, gallery, media_info_panel, root_ui, set_reduced_motion,
-    settings_page, theme, UiCallbacks,
+    about_panel, display_text, gallery, media_info_panel, picture_panel, root_ui,
+    set_reduced_motion, settings_page, theme, UiCallbacks,
 };
 
 enum Command {
@@ -41,6 +41,8 @@ enum Command {
     FlipV,
     Aspect(AspectMode),
     Crop(AspectMode),
+    PicturePanel,
+    ApplyPicture(Picture),
     NudgeAudioDelay(f64),
     NudgeSubtitleDelay(f64),
     LoopABStart,
@@ -120,6 +122,7 @@ struct CeriumApp {
     logged_playback: bool,
     allow_resume: bool,
     media_open: bool,
+    picture_open: bool,
     keymap: Keymap,
     shortcuts: ShortcutEditor,
     settings_editor: SettingsEditor,
@@ -375,6 +378,14 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::MediaInfo)
             }),
+            on_picture: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::PicturePanel)
+            }),
+            on_picture_change: Box::new({
+                let q = queue.clone();
+                move |picture| q.push(Command::ApplyPicture(picture))
+            }),
             on_pin: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Pin)
@@ -497,6 +508,7 @@ impl CeriumApp {
             logged_playback: false,
             allow_resume,
             media_open: false,
+            picture_open: false,
             keymap,
             shortcuts: ShortcutEditor::default(),
             settings_editor: SettingsEditor::default(),
@@ -1204,6 +1216,22 @@ impl CeriumApp {
                     Some(Err(message)) => self.state.notice = Some(message),
                     None => {}
                 },
+                Command::PicturePanel => {
+                    if !self.state.has_video {
+                        self.state.notice = Some("Picture controls need a video.".to_string());
+                    } else {
+                        self.picture_open = !self.picture_open;
+                        if self.picture_open {
+                            let picture = self.state.picture;
+                            session.with_player(|player| player.apply_picture(picture));
+                        }
+                    }
+                }
+                Command::ApplyPicture(picture) => {
+                    self.state.picture = picture.clamped();
+                    let picture = self.state.picture;
+                    session.with_player(|player| player.apply_picture(picture));
+                }
                 Command::NudgeAudioDelay(delta) => self.nudge_delay(true, delta),
                 Command::NudgeSubtitleDelay(delta) => self.nudge_delay(false, delta),
                 Command::LoopABStart => {
@@ -1604,10 +1632,13 @@ impl eframe::App for CeriumApp {
                 Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
                 Some(Action::Screenshot) => self.queue.push(Command::Screenshot),
                 Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
+                Some(Action::Picture) => self.queue.push(Command::PicturePanel),
                 Some(Action::Settings) => self.queue.push(Command::Settings),
                 Some(Action::CloseWindow) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Some(Action::Back) => {
-                    if self.media_open {
+                    if self.picture_open {
+                        self.picture_open = false;
+                    } else if self.media_open {
                         self.media_open = false;
                     } else if egui::Popup::is_any_open(&ctx) {
                         egui::Popup::close_all(&ctx);
@@ -1728,6 +1759,14 @@ impl eframe::App for CeriumApp {
         }
         if self.media_open {
             media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);
+        }
+        if self.picture_open {
+            picture_panel(
+                &ctx,
+                self.state.picture,
+                &mut self.picture_open,
+                &mut *self.callbacks.on_picture_change,
+            );
         }
         about_panel(
             &ctx,
