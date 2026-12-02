@@ -1988,6 +1988,7 @@ impl eframe::App for CeriumApp {
                 ui,
                 &self.state,
                 &self.playlist,
+                self.settings.video.shader_preset,
                 &mut self.callbacks,
                 self.session.as_ref(),
                 self.fullscreen,

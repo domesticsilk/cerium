@@ -466,6 +466,7 @@ pub fn root_ui(
     ui: &mut Ui,
     state: &PlaybackState,
     playlist: &Playlist,
+    shader_preset: ShaderPreset,
     callbacks: &mut UiCallbacks,
     render: Option<&Arc<RenderSession>>,
     fullscreen: bool,
@@ -589,7 +590,15 @@ pub fn root_ui(
         if click.double_clicked() && !center_clicked {
             (callbacks.on_fullscreen)();
         }
-        surface_menu(&click, state, fullscreen, pinned, pin_supported, callbacks);
+        surface_menu(
+            &click,
+            state,
+            shader_preset,
+            fullscreen,
+            pinned,
+            pin_supported,
+            callbacks,
+        );
     } else if view == View::AudioOnly {
         let background = ui.interact(
             area,
@@ -615,6 +624,7 @@ pub fn root_ui(
         surface_menu(
             &background,
             state,
+            shader_preset,
             fullscreen,
             pinned,
             pin_supported,
@@ -629,7 +639,16 @@ pub fn root_ui(
     }
 
     if matches!(view, View::Video | View::AudioOnly) {
-        controls::bottom_bar(ui, area, state, playlist, opacity, callbacks, thumbnails);
+        controls::bottom_bar(
+            ui,
+            area,
+            state,
+            playlist,
+            shader_preset,
+            opacity,
+            callbacks,
+            thumbnails,
+        );
     }
 
     if let Some(notice) = &state.notice {
@@ -711,6 +730,7 @@ fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)
 fn surface_menu(
     response: &egui::Response,
     state: &PlaybackState,
+    shader_preset: ShaderPreset,
     fullscreen: bool,
     pinned: bool,
     pin_supported: bool,
@@ -793,6 +813,9 @@ fn surface_menu(
                         }
                     });
                 }
+                ui.menu_button("Shaders", |ui| {
+                    controls::shader_menu(ui, shader_preset, &mut *callbacks.on_shader_preset);
+                });
                 ui.menu_button("A–B loop", |ui| {
                     ui.set_width(160.0);
                     if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
@@ -1941,6 +1964,7 @@ mod tests {
         resize_direction, title_drag_rect, video_click_rect, window_button_rect, PIN_BUTTONS,
         PLAIN_BUTTONS, TITLE_BAR,
     };
+    use crate::settings::ShaderPreset;
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -2102,6 +2126,7 @@ mod tests {
                         ui,
                         state,
                         playlist,
+                        ShaderPreset::Off,
                         callbacks,
                         None,
                         false,
@@ -2351,6 +2376,7 @@ mod tests {
                         ui,
                         &state,
                         &playlist,
+                        ShaderPreset::Off,
                         &mut callbacks,
                         None,
                         false,

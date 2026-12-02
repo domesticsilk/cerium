@@ -4,6 +4,7 @@ use egui::{
 
 use super::{display_text, theme, UiCallbacks};
 use crate::playlist::Playlist;
+use crate::settings::ShaderPreset;
 use crate::state::{LoopMode, PlaybackState, SubtitleStyle, SPEED_STEPS};
 use crate::thumbs::{bucket_at, Thumbnailer};
 use crate::time::clock;
@@ -111,6 +112,7 @@ pub fn bottom_bar(
     area: Rect,
     state: &PlaybackState,
     playlist: &Playlist,
+    shader_preset: ShaderPreset,
     opacity: f32,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
@@ -229,7 +231,7 @@ pub fn bottom_bar(
         if queue.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        playlist_popup(ui, &queue, playlist, callbacks);
+        playlist_popup(ui, &queue, playlist, shader_preset, callbacks);
         queue.on_hover_text("Playlist");
         edge -= gap;
     }
@@ -875,6 +877,7 @@ fn playlist_popup(
     ui: &mut Ui,
     response: &Response,
     playlist: &Playlist,
+    shader_preset: ShaderPreset,
     callbacks: &mut UiCallbacks,
 ) {
     let popup_id = egui::Popup::default_response_id(response);
@@ -1063,6 +1066,9 @@ fn playlist_popup(
                 }
             }
             ui.separator();
+            ui.menu_button("Shaders", |ui| {
+                shader_menu(ui, shader_preset, &mut *callbacks.on_shader_preset);
+            });
             if menu_row(ui, "Playback profiles…", false) {
                 (callbacks.on_profiles)();
                 ui.close();
@@ -1090,6 +1096,17 @@ fn playlist_popup(
 fn section(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).size(10.5).color(theme::tertiary()));
     ui.add_space(2.0);
+}
+
+pub fn shader_menu(ui: &mut Ui, current: ShaderPreset, callback: &mut dyn FnMut(ShaderPreset)) {
+    ui.set_width(200.0);
+    ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
+    for preset in ShaderPreset::ALL {
+        if menu_row(ui, preset.label(), current == preset) {
+            callback(preset);
+            ui.close();
+        }
+    }
 }
 
 pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
