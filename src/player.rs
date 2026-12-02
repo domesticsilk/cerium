@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use libmpv2::events::PropertyData;
 
-use crate::settings::{schema::normalize_hex, ScreenshotFormat, SubtitleSettings, VolumeLimit};
+use crate::settings::{
+    schema::{normalize_hex, VideoSettings},
+    ScreenshotFormat, ShaderPreset, SubtitleSettings, VolumeLimit,
+};
 use crate::state::{
     AspectMode, AudioDevice, CeriumError, Chapter, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, TrackInfo,
@@ -82,6 +85,7 @@ pub struct Player {
     last_time_poll: Option<Instant>,
     tracks_dirty: bool,
     chapters_dirty: bool,
+    shader_preset: ShaderPreset,
 }
 
 impl Player {
@@ -107,6 +111,7 @@ impl Player {
             last_time_poll: None,
             tracks_dirty: false,
             chapters_dirty: false,
+            shader_preset: ShaderPreset::Off,
         };
         player.observe();
         Ok(player)
@@ -443,6 +448,9 @@ impl Player {
                         .get_property::<String>("hwdec-current")
                         .unwrap_or_default();
                     log::debug!("file loaded (hwdec {hwdec:?})");
+                    if let Err(error) = self.refresh_shaders() {
+                        log::warn!("shaders: {error}");
+                    }
                     self.refresh_playing(state);
                     self.refresh_tags(state);
                     state.media_info = self.media_info(state);
@@ -887,6 +895,29 @@ impl Player {
     pub fn set_languages(&mut self, audio: &str, subtitles: &str) {
         let _ = self.mpv.set_property("alang", audio);
         let _ = self.mpv.set_property("slang", subtitles);
+    }
+
+    pub fn apply_video_shaders(&mut self, video: &VideoSettings) -> Result<(), String> {
+        self.shader_preset = video.shader_preset;
+        self.refresh_shaders()
+    }
+
+    fn refresh_shaders(&mut self) -> Result<(), String> {
+        let height = self
+            .mpv
+            .get_property::<i64>("video-params/h")
+            .unwrap_or(0)
+            .clamp(0, u32::MAX as i64) as u32;
+        let paths = crate::shaders::paths(self.shader_preset, height)?;
+        log::debug!(
+            "shaders: {} for {}p ({} files)",
+            self.shader_preset.label(),
+            height,
+            paths.len()
+        );
+        self.mpv
+            .set_property("glsl-shaders", paths.join(":").as_str())
+            .map_err(|error| error.to_string())
     }
 
     pub fn apply_subtitle_settings(&mut self, subtitles: &SubtitleSettings) {
@@ -1480,5 +1511,30 @@ mod tests {
             state.error.as_ref().map(|error| error.kind),
             Some(ErrorKind::LoadTimeout)
         );
+    }
+
+    #[test]
+    fn glsl_shaders_accepts_a_path_list() {
+        let player = Player::new().unwrap();
+        player
+            .handle()
+            .set_property("glsl-shaders", "/tmp/a.glsl:/tmp/b.glsl")
+            .unwrap();
+        assert_eq!(
+            player.get_option("glsl-shaders").as_deref(),
+            Some("/tmp/a.glsl:/tmp/b.glsl")
+        );
+    }
+
+    #[test]
+    fn video_shaders_clear_without_a_video() {
+        let mut player = Player::new().unwrap();
+        player
+            .apply_video_shaders(&VideoSettings {
+                shader_preset: ShaderPreset::Anime4kFast,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(player.get_option("glsl-shaders").as_deref(), Some(""));
     }
 }
