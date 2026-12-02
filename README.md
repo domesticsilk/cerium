@@ -51,6 +51,8 @@ flint-spark tick.
 - Rotate 90° and flip horizontally or vertically, with aspect-ratio and crop presets from the
   Video menu.
 - Picture adjustments: zoom, brightness, contrast, saturation, gamma and hue from the Video menu.
+- Anime shader presets (Anime4K Fast/HQ/Ultra and FSRCNNX Anime) from mpv-anime-build, applied
+  live to the current file from Settings, the Video right-click menu or the playlist menu.
 - Named playback profiles: save speed, loop, shuffle, subtitle style and picture adjustments together,
   then apply or delete them from the app menu.
 - Screenshots of the current frame, subtitles included, with a configurable folder and PNG, JPEG

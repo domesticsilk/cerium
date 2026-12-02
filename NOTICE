@@ -21,6 +21,16 @@ Bundled assets:
 - Instrument Sans and IBM Plex Mono — SIL Open Font License 1.1. The licence texts are in
   `assets/fonts/`.
 
+Bundled shader files (`assets/shaders/`, source github.com/Chinna95P/mpv-anime-build at commit
+dfaf7df1305ae881232302ac012efb24db0aa324):
+- Anime4K and Anime4K-Ultra — MIT, bloc97; Anime4K-Ultra also includes FidelityFX FSR, MIT,
+  Advanced Micro Devices, Inc., and Anime4K-Ultra, MIT, Th-Underscore.
+- Anime4K AutoDownscalePre — Unlicense (public domain), bloc97.
+- Anime-Line-Thinner — MIT, Chinna95P.
+- FSRCNNX, KrigBilateral, SSimSuperRes, SSimDownscaler — LGPL-3.0-or-later, igv and contributors.
+  The licence text is in `assets/shaders/LICENSE-LGPL-3.0-or-later.txt`.
+- adaptive-sharpen — BSD-3-Clause, bacondither.
+
 Direct dependencies:
 - eframe / egui / egui_glow — MIT OR Apache-2.0
 - libmpv2 — MIT

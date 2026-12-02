@@ -212,6 +212,7 @@ a full token review, not an inverted palette.
 | `video.deband` | bool | `false` | live | `deband` |
 | `video.dither` | enum `fruit`, `ordered`, `error-diffusion`, `no` | `fruit` | live | `dither` |
 | `video.dither_depth` | enum `auto`, `8`, `10` | `auto` | live | `dither-depth` |
+| `video.shader_preset` | enum `off`, `anime4k-fast`, `anime4k-hq`, `anime4k-ultra`, `fsrcnnx` | `off` | live | `glsl-shaders`; files are bundled and written to the state directory. FSRCNNX picks SD, 720p, 1080p or 4K from the video height. |
 
 `auto` in `video.scaler` means “do not set a scaler”; it is not a fake preset. A real quality
 preset would silently change several options, which is exactly the kind of hidden behaviour this
