@@ -19,9 +19,9 @@ The script downloads the pinned mpv dev archive into `target/windows-deps`, veri
 SHA-256, cross-builds with Zig, and writes:
 
 - `dist/cerium-0.2.0-windows-x64.zip` — 51,333,380 bytes,
-  SHA-256 `ee1b3a668161d13c4c0f547c1408c1b2f4f8fcee2cfa8d14ef0ebc7afda5149b`
-- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available) — 38,998,516 bytes,
-  SHA-256 `66b1acd967287ee22d2a125f884c8f24b62d1f9d58fae5a49b1d0a3388edd77e`
+  SHA-256 `3b4ec8911f3bdb0fcdb006094f550bfb82e25943bbcd6bff0054ff5b79c46718`
+- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available) — 38,999,195 bytes,
+  SHA-256 `16e829d0dbd6defce36a0f3fb2ddf4f9b0630fd0decafbc32db661c774fc7921`
 
 These hashes are for the current build and change with any code or dependency update. The
 portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the

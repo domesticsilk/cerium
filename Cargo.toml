@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 build = "build.rs"
 license = "GPL-3.0-or-later"
-description = "A quiet, reliable media player for Linux."
+description = "A quiet, reliable media player."
 repository = "https://github.com/domesticsilk/cerium"
 
 [lib]
