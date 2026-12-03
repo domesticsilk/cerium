@@ -1,9 +1,13 @@
-<p align="center">
-  <img src="docs/cerium/assets/cerium-readme-banner.png" alt="Cerium" width="760">
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/cerium/assets/cerium-lockup-dark-800.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/cerium/assets/cerium-lockup-light-800.svg">
+    <img src="docs/cerium/assets/cerium-lockup-dark-800.svg" alt="Cerium" width="760" height="221">
+  </picture>
+</h1>
 
 <p align="center">
-  <a href="docs/cerium/09-linux.md"><img src="docs/cerium/assets/badges/platform.svg" alt="Platform: Linux"></a>
+  <a href="#platforms"><img src="docs/cerium/assets/badges/platform.svg" alt="Platform: Linux and Windows"></a>
   <a href="docs/cerium/08-engineering.md"><img src="docs/cerium/assets/badges/toolkit.svg" alt="Toolkit: Rust + egui"></a>
   <a href="docs/cerium/04-architecture.md"><img src="docs/cerium/assets/badges/engine.svg" alt="Engine: libmpv"></a>
   <a href="docs/cerium/03-roadmap.md"><img src="docs/cerium/assets/badges/status.svg" alt="Status: pre-1.0"></a>
@@ -12,8 +16,12 @@
 </p>
 
 <p align="center">
-  <strong>A quiet, reliable media player for Linux.</strong><br>
+  <strong>A quiet, reliable media player for Linux, with Windows in pre-release.</strong><br>
   Local files only · libmpv engine · Rust + egui interface
+</p>
+
+<p align="center">
+  <sub><a href="#platforms">Platforms</a> · <a href="#highlights">Highlights</a> · <a href="#features">Features</a> · <a href="#design">Design</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build</a> · <a href="#usage">Usage</a> · <a href="#files-and-state">State</a> · <a href="#status">Status</a> · <a href="#test">Test</a> · <a href="#documentation">Docs</a> · <a href="#licence">Licence</a></sub>
 </p>
 
 Cerium plays local files and stays out of the way: no library, accounts, telemetry or network
@@ -22,9 +30,7 @@ state comes from mpv events and observed properties rather than a timer guessing
 is doing.
 
 Playback controls map to real mpv commands and properties, and a setting ships only with a type,
-a validated range, a real apply path and a defined failure. The identity follows the same rule:
-warm near-black, one amber accent reserved for state, and a mark that is an open C with a
-flint-spark tick.
+a validated range, a real apply path and a defined failure.
 
 <p align="center">
   <img src="docs/cerium/assets/cerium-empty-state.png" alt="Cerium empty state with the brand mark and an Open file button" width="820">
@@ -32,12 +38,51 @@ flint-spark tick.
   <sub>Cerium 0.2.0, empty state</sub>
 </p>
 
+<p align="center">
+  <img src="docs/cerium/assets/cerium-settings-playback.png" alt="Cerium playback settings with searchable navigation, animated toggles and the Custom speed row" width="900" height="506">
+  <br>
+  <sub>Playback settings, Standard level</sub>
+</p>
+
+## Platforms
+
+Linux is the reference platform. The Windows port is pre-release and decodes in software.
+
+| Area | Linux | Windows (pre-release) |
+| --- | --- | --- |
+| Build and packaging | source build; tarball on the v0.2.0 release | cross-built from Linux; portable ZIP and per-user NSIS installer |
+| Display | X11 or Wayland | Win32 (WGL) |
+| Hardware decoding | `auto-safe`, with the active decoder reported | software only; the selector is hidden and a stored Linux choice is preserved but not applied |
+| Always-on-top | X11; Wayland hides the control | supported |
+| Media keys | MPRIS `org.mpris.MediaPlayer2.cerium` | none yet |
+| Single instance | a second launch hands its files to the running window | not yet; a second window is allowed |
+| Screensaver | D-Bus `org.freedesktop.ScreenSaver`, logind fallback | `SetThreadExecutionState` |
+| Default player | "Set as default player…" rewrites MIME associations through `xdg-mime` | the installer registers Cerium in Default Apps; choose it there |
+| State | XDG config, state and cache directories | `%APPDATA%` and `%LOCALAPPDATA%` |
+| Screenshots | `$XDG_PICTURES_DIR/Cerium/`, configurable | `%USERPROFILE%\Pictures\Cerium\` |
+
+The remaining Windows limits and the real-hardware checklist are in
+[`docs/cerium/13-windows.md`](docs/cerium/13-windows.md).
+
+## Highlights
+
+- Plays local video and audio through libmpv, with hardware decoding on Linux and typed error
+  screens when a file fails.
+- Subtitles done properly: appearance, timing, ASS/SSA control and named profiles, with a live
+  draggable preview.
+- Searchable settings at Standard, Expert and Advanced levels, applied live, with per-row and
+  section resets.
+- A playlist with recents, per-file resume, chapter thumbnails and named playback profiles that
+  persist between runs.
+- No library, accounts, telemetry or network requests; controls exist only when they map to real
+  behaviour.
+
 ## Features
 
 ### Playback
 
-- Direct libmpv rendering with hardware decoding (`auto-safe`), the active decoder reported, and
-  software fallback.
+- Direct libmpv rendering with hardware decoding (`auto-safe`) on Linux, the active decoder
+  reported, and software fallback; the Windows port decodes in software.
 - Asynchronous loading; typed error screens with details, a next action and a copy button.
 - Play, pause, stop and replay; frame stepping forward and backward.
 - Speed from 0.25× to 4× with pitch correction; loop off, file or playlist, plus shuffle, always visible.
@@ -85,17 +130,20 @@ flint-spark tick.
 - Frameless window with drag, edge and corner resize, fullscreen, HiDPI scaling, and a layout that
   stays usable down to 360 × 260.
 - Right-click menu for playback, audio and subtitle tracks, fullscreen, Settings and About. Pin
-  always-on-top on X11; Wayland hides the control instead of shipping a dead button.
-- MPRIS `org.mpris.MediaPlayer2.cerium`: play/pause/stop, next/previous, seek, position, volume,
-  loop status, shuffle, metadata, Raise and Quit for desktop media widgets and media keys.
-- The screensaver is inhibited while playing through `org.freedesktop.ScreenSaver`, falling back
-  to the logind idle inhibitor; released on pause, stop and exit.
-- One window: a second launch hands its files to the running window over `org.cerium.Cerium` and
-  exits; launching with no files brings the running window forward.
+  always-on-top on X11 and Win32; Wayland hides the control instead of shipping a dead button.
+- MPRIS `org.mpris.MediaPlayer2.cerium` on Linux: play/pause/stop, next/previous, seek, position,
+  volume, loop status, shuffle, metadata, Raise and Quit for desktop media widgets and media keys.
+- The screensaver is inhibited while playing: `org.freedesktop.ScreenSaver` with a logind
+  idle-inhibitor fallback on Linux, `SetThreadExecutionState` on Windows; released on pause, stop
+  and exit.
+- One window on Linux: a second launch hands its files to the running window over
+  `org.cerium.Cerium` and exits; launching with no files brings the running window forward.
+  Windows does not hand files to a running instance yet.
 - Playlist popup with a live file-name filter, drag-to-reorder and keyboard reordering
   (<kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd>); the order is saved with the session.
-- “Set as default player…” in the app menu, behind a confirmation; it rewrites the associations for
-  the MIME types in the installed desktop entry through `xdg-mime`.
+- “Set as default player…” on Linux, behind a confirmation; it rewrites the associations for the
+  MIME types in the installed desktop entry through `xdg-mime`. The Windows installer registers
+  Cerium in Default Apps and leaves the choice to you.
 - Searchable settings at Standard, Expert and Advanced levels; typed schema, live apply, reset per
   row, section or everything.
 - Remappable shortcuts with capture, conflict detection and per-action reset.
@@ -108,11 +156,30 @@ flint-spark tick.
 - A control exists only when it maps to verified behaviour; there are no placeholder buttons.
 - Media information reports the actual container, codecs, renderer, hardware decoder and dropped
   frames.
-- A copyable diagnostics snapshot; settings and session state under XDG paths, written atomically
-  with `0600` permissions.
+- A copyable diagnostics snapshot; settings and session state under the platform's config and
+  state directories, written atomically with owner-only permissions on Unix.
 - Cerium makes no network requests and collects no telemetry.
 
+## Design
+
+Cerium is meant to read as an instrument: quiet surfaces, one signal colour, and nothing decorative
+that does not carry state.
+
+- **Mark.** An open C with a flint-spark tick. The arc stays off-white and the tick amber on every
+  palette; it is not a play triangle, a rounded square or a waveform.
+- **Palette.** Warm near-black surfaces (`#0A0B0C`), one amber accent (`#D9A441`) reserved for
+  state, and six bundled themes with matching accents.
+- **Type.** Instrument Sans for the interface and wordmark, IBM Plex Mono for numbers and code,
+  both bundled under the SIL Open Font License.
+- **Voice.** Precise, calm, warm, technical: state what happened and what the control does; no
+  exclamation marks or emoji in the UI.
+
+The full rules, including clear space, minimum sizes and forbidden uses, are in
+[`docs/cerium/07-branding.md`](docs/cerium/07-branding.md).
+
 ## Install
+
+### Linux
 
 Prebuilt x86_64 archives are attached to the
 [v0.2.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0). The binary needs
@@ -131,9 +198,18 @@ The archive does not install a desktop entry or icons yet; launch `cerium` from 
 packaging lands. On distributions with an older glibc, or for a system-wide install, build from
 source below.
 
+### Windows (pre-release)
+
+Windows is a pre-release port. Build the portable ZIP and the per-user NSIS installer on Linux with
+`scripts/build-windows.sh`; installation needs no administrator rights. The installer adds a Start
+Menu shortcut and an uninstaller and registers Cerium in Windows' Default Apps list without
+claiming any file type. Windows always decodes in software in this port: the hardware-decoding
+selector is hidden, and a stored Linux choice is preserved but not applied. Limits and the
+real-hardware checklist are in [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md).
+
 ## Build from source
 
-Requirements:
+On Linux:
 
 - current stable Rust;
 - system `libmpv` and OpenGL;
@@ -164,17 +240,16 @@ accepts dropped files.
 
 ### Windows
 
-The Windows port is built from Linux with Zig and packages a per-user NSIS installer. It needs
-`zig`, `cargo-zigbuild`, `7z`, `llvm-windres`, `llvm-ar` and, for the installer, `makensis`:
+Windows is cross-built from Linux with Zig and needs `zig`, `cargo-zigbuild`, `7z`, `llvm-windres`,
+`llvm-ar` and, for the installer, `makensis`:
 
 ```sh
 scripts/build-windows.sh
 ```
 
-Artifacts land in `dist/`: a portable ZIP and `cerium-0.2.0-windows-x64-setup.exe`. The installer
-does not require administrator rights and registers Cerium in Windows' Default Apps list. Windows
-decodes in software in this port; see [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md)
-for the limits and the real-hardware test checklist.
+The script verifies a pinned mpv archive by SHA-256 and writes the portable ZIP and the installer
+to `dist/`. Installation is described under [Install](#windows-pre-release); the platform limits
+and checklist are in [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md).
 
 ## Usage
 
@@ -188,8 +263,9 @@ cerium [options] [files…]
       --x11        use the X11 backend (enables always-on-top under XWayland)
 ```
 
-`--x11` unsets `WAYLAND_DISPLAY` when `DISPLAY` is set and is ignored otherwise. Always-on-top is
-offered only on X11; native Wayland does not expose a window-level protocol that winit can set.
+On Linux, `--x11` unsets `WAYLAND_DISPLAY` when `DISPLAY` is set and is ignored otherwise; it is
+ignored on Windows. Always-on-top is offered on X11 and Win32; native Wayland does not expose a
+window-level protocol that winit can set.
 
 Multiple paths form a playlist. Default shortcuts:
 
@@ -201,6 +277,7 @@ Multiple paths form a playlist. Default shortcuts:
 | Fullscreen | <kbd>F</kbd> | Leave fullscreen | <kbd>Esc</kbd> |
 | Previous / next chapter | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Frame step | <kbd>.</kbd> / <kbd>,</kbd> |
 | Speed down / up | <kbd>[</kbd> / <kbd>]</kbd> | Reset speed | <kbd>Backspace</kbd> |
+| Toggle 1× / custom speed | <kbd>Shift</kbd>+<kbd>Backspace</kbd> | | |
 | Loop | <kbd>L</kbd> | Shuffle | <kbd>Shift</kbd>+<kbd>S</kbd> |
 | Playlist item up / down | <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | | |
 | Subtitles | <kbd>V</kbd> | Rotate 90° right | <kbd>R</kbd> |
@@ -210,16 +287,17 @@ Multiple paths form a playlist. Default shortcuts:
 | Open file | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Shortcut editor | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Picture adjustments | <kbd>P</kbd> | Quit | <kbd>Q</kbd> |
 
-Bindings can be remapped in the shortcut editor; reserved keys stay fixed. The full reference is in
-[`docs/cerium/05-settings.md`](docs/cerium/05-settings.md#9-shortcut-schema).
+The custom speed defaults to 1.5× and is set under Settings → Playback; the toggle switches between
+1× and that value. Bindings can be remapped in the shortcut editor; reserved keys stay fixed. The
+full reference is in [`docs/cerium/05-settings.md`](docs/cerium/05-settings.md#9-shortcut-schema).
 
 ## Files and state
 
-| What | Where |
-| --- | --- |
-| Preferences | `$XDG_CONFIG_HOME/cerium/settings.toml` (default `~/.config/cerium/`) |
-| Session | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, per-file delays, playlist, geometry) |
-| Cache | `$XDG_CACHE_HOME/cerium/` (reserved) |
+| What | Linux | Windows |
+| --- | --- | --- |
+| Preferences | `$XDG_CONFIG_HOME/cerium/settings.toml` (default `~/.config/cerium/`) | `%APPDATA%\cerium\settings.toml` |
+| Session | `$XDG_STATE_HOME/cerium/session.toml` (recents, resume, per-file delays, playlist, geometry) | `%LOCALAPPDATA%\cerium\session.toml` |
+| Shaders and cache | `$XDG_CACHE_HOME/cerium/` (reserved) | `%LOCALAPPDATA%\cerium\` (bundled shaders are extracted here) |
 
 Writes are debounced and atomic, with the previous settings file kept as `.bak`. A corrupt or
 invalid file falls back to defaults with a visible warning instead of a crash.
@@ -279,6 +357,8 @@ Cerium is free software under the **GNU General Public License, version 3 or lat
 palette credits, bundled fonts and assets are recorded in [`NOTICE`](NOTICE).
 
 Cerium is built on [libmpv](https://mpv.io) and FFmpeg, with
-[egui/eframe](https://github.com/emilk/egui) for the interface. It links against the system libmpv
-and FFmpeg rather than bundling them. Instrument Sans and IBM Plex Mono are bundled under the SIL
-Open Font License.
+[egui/eframe](https://github.com/emilk/egui) for the interface. On Linux it links against the
+system libmpv and FFmpeg rather than bundling them. The Windows portable ZIP and installer bundle
+`libmpv-2.dll` from the pinned shinchiro build; the licence split and source pointers are in
+[`packaging/windows/THIRD-PARTY.txt`](packaging/windows/THIRD-PARTY.txt). Instrument Sans and IBM
+Plex Mono are bundled under the SIL Open Font License.
