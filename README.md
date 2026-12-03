@@ -255,6 +255,7 @@ evidence from the reference machine is recorded under
 | [`10-adr.md`](docs/cerium/10-adr.md) | Architecture decision records |
 | [`11-errors.md`](docs/cerium/11-errors.md) | Error taxonomy and recovery |
 | [`12-testing.md`](docs/cerium/12-testing.md) | Test matrix and evidence rules |
+| [`13-windows.md`](docs/cerium/13-windows.md) | Windows port research and required changes |
 
 ## Licence
 
