@@ -58,7 +58,7 @@ cp LICENSE NOTICE "$stage/"
 cp packaging/windows/THIRD-PARTY.txt "$stage/"
 
 rm -f "$root/dist/cerium-${version}-windows-x64.zip"
-(cd "$root/dist" && 7z a -tzip -mx=9 "cerium-${version}-windows-x64.zip" \
+(cd "$root/dist" && 7z a -tzip -mx=5 "cerium-${version}-windows-x64.zip" \
     "cerium-${version}-windows-x64" >/dev/null)
 
 if command -v makensis >/dev/null && [ "${1:-}" != "--no-installer" ]; then

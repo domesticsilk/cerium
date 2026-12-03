@@ -1,9 +1,35 @@
-# Cerium — Windows port research
+# Cerium — Windows port
 
-**Status:** research only. No Windows implementation is part of 0.2.0.
+**Status:** implemented on the `windows` branch; Wine smoke-tested; a real Windows 10/11 pass is
+still required before release.
 **Basis:** `v0.2.0` (`37f3e57`), cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
 cargo-zigbuild 0.24.1, then run under Wine 11.22. Wine is not Windows: every runtime claim
 below still needs a pass on real hardware.
+
+## 0. Build and install
+
+Build the portable ZIP and the installer on Linux:
+
+```sh
+# zig, cargo-zigbuild, 7z, curl, llvm-windres, llvm-ar and makensis in PATH
+scripts/build-windows.sh
+```
+
+The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
+SHA-256, cross-builds with Zig, and writes:
+
+- `dist/cerium-0.2.0-windows-x64.zip`
+- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available)
+
+The installer is per-user (`%LOCALAPPDATA%\Programs\Cerium`), needs no administrator rights, adds
+a Start Menu shortcut and an uninstaller, and registers Cerium in Windows' Default Apps list.
+It does not claim any extension as the default handler; choose Cerium in Settings → Apps →
+Default apps. Settings live in `%APPDATA%\cerium\settings.toml`; session state and shaders live
+in `%LOCALAPPDATA%\cerium\`; screenshots go to `%USERPROFILE%\Pictures\Cerium\`.
+
+Windows always decodes in software in this port: the native WGL context cannot provide the ANGLE
+context libmpv needs for D3D11 interop. The hardware-decoding selector is replaced by a one-line
+explanation and the stored Linux choice is preserved but not applied.
 
 ## 1. Verdict
 
@@ -217,16 +243,15 @@ Consequences:
   Windows.Media FFI layer.
 - **Antivirus and SmartScreen** on an unsigned, freshly built executable.
 
-## 6. Suggested phases
+## 6. Implementation status
 
-1. **Compile and run (1–2 days):** the three compile fixes, Windows paths, shader separator,
-   `DisplayKind::Win32`, hidden hwdec control, CI cross-check. Deliverable: a portable ZIP that
-   plays a file under Wine and on one real Windows machine.
-2. **Desktop integration (3–5 days):** icon/version resource, subsystem and console attach,
-   Explorer for the config folder, Pictures path, pin and geometry, packaging, a Windows test
-   pass covering DPI, fullscreen and the file dialog.
-3. **Parity (later):** single instance with file hand-off, default-app registration and the
-   Settings deep link, SMTC media keys, code signing.
+1. **Compile and run — done:** compile fixes, Windows paths, shader separator,
+   `DisplayKind::Win32`, hidden hwdec control, cross-check. The portable ZIP plays under Wine.
+2. **Desktop integration — done:** icon/version resource, GUI subsystem with console attach,
+   Explorer for the config folder, Pictures path, pin and geometry, portable ZIP and NSIS
+   installer. The installer is registered in Default Apps but does not seize associations.
+3. **Parity — later:** single instance with file hand-off, an explicit "Choose default apps"
+   menu action, SMTC media keys, code signing.
 
 ## 7. How this was verified
 

@@ -162,6 +162,20 @@ cargo build --release
 `RUST_LOG=cerium=debug` enables debug logging. Without a file argument the player opens empty and
 accepts dropped files.
 
+### Windows
+
+The Windows port is built from Linux with Zig and packages a per-user NSIS installer. It needs
+`zig`, `cargo-zigbuild`, `7z`, `llvm-windres`, `llvm-ar` and, for the installer, `makensis`:
+
+```sh
+scripts/build-windows.sh
+```
+
+Artifacts land in `dist/`: a portable ZIP and `cerium-0.2.0-windows-x64-setup.exe`. The installer
+does not require administrator rights and registers Cerium in Windows' Default Apps list. Windows
+decodes in software in this port; see [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md)
+for the limits and the real-hardware test checklist.
+
 ## Usage
 
 ```text
@@ -222,8 +236,9 @@ implemented. What remains before 1.0:
 
 A pre-1.0 x86_64 binary is attached to the
 [v0.2.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0); building from source
-is still the recommended path. Linux is the target; network streams, a media library, plugins and
-HDR passthrough are deliberately out of 1.0.
+is still the recommended path. Linux is the reference platform; the Windows port is pre-release
+and decodes in software. Network streams, a media library, plugins and HDR passthrough are
+deliberately out of 1.0.
 
 ## Test
 
@@ -255,7 +270,7 @@ evidence from the reference machine is recorded under
 | [`10-adr.md`](docs/cerium/10-adr.md) | Architecture decision records |
 | [`11-errors.md`](docs/cerium/11-errors.md) | Error taxonomy and recovery |
 | [`12-testing.md`](docs/cerium/12-testing.md) | Test matrix and evidence rules |
-| [`13-windows.md`](docs/cerium/13-windows.md) | Windows port research and required changes |
+| [`13-windows.md`](docs/cerium/13-windows.md) | Windows port: build, installer, platform limits |
 
 ## Licence
 

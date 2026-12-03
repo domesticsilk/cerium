@@ -32,7 +32,6 @@ InstallDir "$LOCALAPPDATA\Programs\Cerium"
 InstallDirRegKey HKCU "Software\Cerium" "InstallDir"
 BrandingText "${APP_NAME}"
 SetCompressor /SOLID lzma
-SetShellVarContext current
 
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
@@ -68,6 +67,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 !macroend
 
 Section "Cerium" SecMain
+    SetShellVarContext current
     SetOutPath "$INSTDIR"
     File "${SOURCE_DIR}\${APP_EXE}"
     File "${SOURCE_DIR}\libmpv-2.dll"
@@ -133,6 +133,7 @@ Section "Cerium" SecMain
 SectionEnd
 
 Section "Uninstall"
+    SetShellVarContext current
     Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
     Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
     RMDir "$SMPROGRAMS\${APP_NAME}"

@@ -41,7 +41,7 @@ binary, window title and documentation are `cerium`.
 | [10-adr.md](10-adr.md) | Architecture decision records with alternatives |
 | [11-errors.md](11-errors.md) | Error taxonomy, recovery, panic policy, messages |
 | [12-testing.md](12-testing.md) | Test levels, media fixtures, stress, soak, evidence |
-| [13-windows.md](13-windows.md) | Windows port research: verified build, required changes, risks |
+| [13-windows.md](13-windows.md) | Windows port: build, installer, platform limits, risks |
 | [evidence/](evidence/) | Dated runtime and performance evidence |
 | [assets/](assets/) | Mark, app icon, light/dark/mono variants, lockups |
 

@@ -45,5 +45,7 @@ System libraries (not distributed with this source tree):
 - FFmpeg — LGPL-2.1-or-later, with optional GPL parts depending on the build
 - OpenGL loader and drivers — vendor licences
 
-Cerium links against the system libmpv and FFmpeg; it does not bundle them. A distributed build
-must use a libmpv/FFmpeg combination compatible with GPL-3.0-or-later.
+On Linux, Cerium links against the system libmpv and FFmpeg; it does not bundle them. The Windows
+portable ZIP and installer bundle `libmpv-2.dll` from the pinned shinchiro mpv-winbuild-cmake
+release; see `packaging/windows/THIRD-PARTY.txt` in the source tree and in the package. A
+distributed build must use a libmpv/FFmpeg combination compatible with GPL-3.0-or-later.
