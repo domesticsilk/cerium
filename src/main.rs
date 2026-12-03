@@ -1713,7 +1713,7 @@ impl eframe::App for CeriumApp {
                     apply_window_geometry(
                         &ctx,
                         geometry.sanitized(),
-                        matches!(self.display, DisplayKind::X11(_)),
+                        matches!(self.display, DisplayKind::X11(_) | DisplayKind::Win32),
                     );
                 }
             }
@@ -1989,7 +1989,7 @@ impl eframe::App for CeriumApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         } else {
-            let pin_supported = matches!(self.display, DisplayKind::X11(_));
+            let pin_supported = matches!(self.display, DisplayKind::X11(_) | DisplayKind::Win32);
             root_ui(
                 ui,
                 &self.state,
@@ -2168,7 +2168,7 @@ fn hwdec_value(hwdec: Hwdec) -> &'static str {
     }
 }
 
-fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: bool) {
+fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, place: bool) {
     use egui::ViewportCommand;
     if geometry.maximized {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
@@ -2179,7 +2179,7 @@ fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: boo
         geometry.height,
     )));
     // Wayland ignores client placement; only the size travels.
-    if x11 {
+    if place {
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
             geometry.x as f32,
             geometry.y as f32,
