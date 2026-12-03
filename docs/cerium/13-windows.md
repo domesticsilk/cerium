@@ -1,7 +1,8 @@
 # Cerium — Windows port
 
 **Status:** implemented on the `windows` branch; the portable build and installer are
-Wine smoke-tested; a real Windows 10/11 pass is still required before release.
+Wine smoke-tested and published as the `v0.2.0-windows.1` pre-release; a real Windows 10/11 pass
+is still required before a stable release.
 **Basis:** `v0.2.0` (`37f3e57`) plus the Windows branch changes, cross-compiled on Linux with
 Rust 1.100.1, Zig 0.15.2 and cargo-zigbuild 0.24.1, then run under Wine 11.22. Wine is not
 Windows: every runtime claim below still needs a pass on real hardware.

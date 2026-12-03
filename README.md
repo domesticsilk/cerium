@@ -200,12 +200,15 @@ source below.
 
 ### Windows (pre-release)
 
-Windows is a pre-release port. Build the portable ZIP and the per-user NSIS installer on Linux with
-`scripts/build-windows.sh`; installation needs no administrator rights. The installer adds a Start
-Menu shortcut and an uninstaller and registers Cerium in Windows' Default Apps list without
-claiming any file type. Windows always decodes in software in this port: the hardware-decoding
-selector is hidden, and a stored Linux choice is preserved but not applied. Limits and the
-real-hardware checklist are in [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md).
+Prebuilt x86_64 archives are attached to the
+[v0.2.0-windows.1 pre-release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0-windows.1):
+a portable ZIP and a per-user NSIS installer. Installation needs no administrator rights. The
+installer adds a Start Menu shortcut and an uninstaller and registers Cerium in Windows' Default
+Apps list without claiming any file type. Windows always decodes in software in this port: the
+hardware-decoding selector is hidden, and a stored Linux choice is preserved but not applied. The
+port is Wine smoke-tested; a real Windows 10/11 pass is still required. Limits and the checklist
+are in [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md); the artifacts can also be built
+from source with `scripts/build-windows.sh`.
 
 ## Build from source
 
