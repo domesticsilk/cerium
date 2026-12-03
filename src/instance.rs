@@ -8,8 +8,8 @@
 //! launch starts a second window instead of forwarding its files.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
 
 #[cfg(unix)]
 use std::sync::mpsc::{self, Sender};

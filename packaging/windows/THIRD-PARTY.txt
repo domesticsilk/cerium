@@ -1,0 +1,19 @@
+Cerium for Windows — third-party components
+
+Cerium itself is licensed under GPL-3.0-or-later. The full text is in LICENSE.
+
+This package bundles libmpv-2.dll from the shinchiro mpv-winbuild-cmake
+project, release 20261111 (git bcde6b93cc):
+
+  https://github.com/shinchiro/mpv-winbuild-cmake
+
+That libmpv build is distributed under GPL-2.0-or-later. It links FFmpeg and
+other libraries; their licences and source archives are listed by the build
+project above. Cerium's GPL-3.0-or-later licence is compatible with that
+combination.
+
+Cerium's source code:
+  https://github.com/domesticsilk/cerium
+
+The bundled shader files and fonts keep their own licences, recorded in
+NOTICE and in the source tree.
