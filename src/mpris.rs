@@ -175,11 +175,9 @@ pub fn track_id(index: usize) -> String {
 /// `file://` URL for `xesam:url`; escapes everything outside the unreserved
 /// set so spaces and non-ASCII names survive the round trip.
 pub fn file_url(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut url = String::from("file://");
-    for &byte in absolute.as_os_str().as_bytes() {
+    for &byte in absolute.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
             url.push(byte as char);
         } else {

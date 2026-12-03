@@ -1,18 +1,27 @@
-//! Single instance through the session bus. The first process owns a
+//! Single instance through the session bus on Linux. The first process owns a
 //! well-known name; later launches hand their paths over and exit.
 //!
 //! zbus runs the object server on its own executor thread. The UI thread only
 //! drains a small request queue, so D-Bus latency never blocks a frame.
+//!
+//! Windows has no session bus; until a named-pipe hand-off exists, a second
+//! launch starts a second window instead of forwarding its files.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 
+#[cfg(unix)]
+use std::sync::mpsc::{self, Sender};
+#[cfg(unix)]
 use zbus::blocking::Connection;
+#[cfg(unix)]
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 pub const BUS_NAME: &str = "org.cerium.Cerium";
+#[cfg(unix)]
 const OBJECT_PATH: &str = "/org/cerium/Cerium";
+#[cfg(unix)]
 const INTERFACE: &str = "org.cerium.Cerium";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +40,7 @@ pub enum Claim {
 }
 
 pub struct Server {
+    #[cfg(unix)]
     connection: Connection,
     requests: Mutex<Receiver<Request>>,
 }
@@ -43,16 +53,19 @@ impl Server {
     /// The restart path spawns a successor before this process exits; free the
     /// name first so the successor does not hand its files back to a dying app.
     pub fn release_name(&self) {
+        #[cfg(unix)]
         if let Err(error) = self.connection.release_name(BUS_NAME) {
             log::warn!("single instance: cannot release {BUS_NAME}: {error}");
         }
     }
 }
 
+#[cfg(unix)]
 struct Control {
     requests: Sender<Request>,
 }
 
+#[cfg(unix)]
 #[zbus::interface(name = "org.cerium.Cerium")]
 impl Control {
     fn open(&self, files: Vec<String>) {
@@ -62,6 +75,20 @@ impl Control {
 }
 
 pub fn claim(paths: &[PathBuf]) -> Claim {
+    #[cfg(unix)]
+    {
+        claim_unix(paths)
+    }
+    #[cfg(windows)]
+    {
+        let _ = paths;
+        log::debug!("single instance: not implemented on Windows; running without hand-off");
+        Claim::Unavailable
+    }
+}
+
+#[cfg(unix)]
+fn claim_unix(paths: &[PathBuf]) -> Claim {
     let connection = match Connection::session() {
         Ok(connection) => connection,
         Err(error) => {
@@ -98,6 +125,7 @@ pub fn claim(paths: &[PathBuf]) -> Claim {
     })
 }
 
+#[cfg(unix)]
 fn forward(connection: &Connection, paths: &[PathBuf]) -> Claim {
     let files: Vec<String> = paths
         .iter()
@@ -122,7 +150,7 @@ fn forward(connection: &Connection, paths: &[PathBuf]) -> Claim {
     Claim::Forwarded
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
 
