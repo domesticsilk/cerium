@@ -4,12 +4,24 @@ use std::path::{Path, PathBuf};
 
 use super::schema::{unknown_keys, Settings, SCHEMA_VERSION, SETTINGS_MAX_BYTES};
 
+#[cfg(unix)]
 pub fn config_home() -> PathBuf {
     xdg_base("XDG_CONFIG_HOME", ".config")
 }
 
+#[cfg(windows)]
+pub fn config_home() -> PathBuf {
+    windows_base("APPDATA", "AppData/Roaming")
+}
+
+#[cfg(unix)]
 pub fn state_home() -> PathBuf {
     xdg_base("XDG_STATE_HOME", ".local/state")
+}
+
+#[cfg(windows)]
+pub fn state_home() -> PathBuf {
+    windows_base("LOCALAPPDATA", "AppData/Local")
 }
 
 pub fn settings_path() -> PathBuf {
@@ -20,6 +32,7 @@ pub fn session_path() -> PathBuf {
     state_home().join("cerium").join("session.toml")
 }
 
+#[cfg(unix)]
 fn xdg_base(variable: &str, fallback: &str) -> PathBuf {
     if let Some(value) = std::env::var_os(variable) {
         let path = PathBuf::from(value);
@@ -28,6 +41,20 @@ fn xdg_base(variable: &str, fallback: &str) -> PathBuf {
         }
     }
     std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(fallback)
+}
+
+#[cfg(windows)]
+fn windows_base(variable: &str, fallback: &str) -> PathBuf {
+    if let Some(value) = std::env::var_os(variable) {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            return path;
+        }
+    }
+    std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_default()
         .join(fallback)
@@ -306,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn xdg_paths_are_used_when_absolute() {
         let previous = std::env::var_os("XDG_CONFIG_HOME");
@@ -315,5 +343,17 @@ mod tests {
             Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
             None => std::env::remove_var("XDG_CONFIG_HOME"),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_live_under_the_profile() {
+        let settings = settings_path();
+        assert!(settings.ends_with(Path::new("cerium").join("settings.toml")));
+        assert!(settings.is_absolute(), "{}", settings.display());
+
+        let session = session_path();
+        assert!(session.ends_with(Path::new("cerium").join("session.toml")));
+        assert!(session.is_absolute(), "{}", session.display());
     }
 }

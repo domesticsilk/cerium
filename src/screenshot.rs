@@ -3,10 +3,20 @@ use std::path::{Path, PathBuf};
 use crate::settings::ScreenshotFormat;
 
 /// `$XDG_PICTURES_DIR/Cerium`, falling back to `~/Pictures/Cerium`.
+#[cfg(unix)]
 pub fn default_directory() -> PathBuf {
     std::env::var_os("XDG_PICTURES_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Cerium")
+}
+
+/// `%USERPROFILE%\Pictures\Cerium`.
+#[cfg(windows)]
+pub fn default_directory() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Pictures"))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Cerium")
 }
@@ -62,5 +72,12 @@ mod tests {
         assert_eq!(webp.file_name().unwrap(), "clip 00-01-05.webp");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_directory_is_under_the_profile_pictures() {
+        let dir = default_directory();
+        assert!(dir.ends_with(Path::new("Pictures").join("Cerium")));
     }
 }
