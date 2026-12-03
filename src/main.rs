@@ -2206,11 +2206,11 @@ fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
     }
 }
 
-/// Windows has no hardware decoding with the WGL render context; applying the
-/// stored value would only make mpv fail per file.
+/// The WGL context cannot share D3D11 textures, so Windows uses mpv's copy-back
+/// mode: the GPU decodes and frames return to system memory for the GL upload.
 fn hwdec_value(hwdec: Hwdec) -> &'static str {
     if cfg!(windows) {
-        "no"
+        "auto-copy"
     } else {
         hwdec.as_str()
     }

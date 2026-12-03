@@ -22,8 +22,8 @@ pub type ProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 pub enum DisplayKind {
     X11(usize),
     Wayland(usize),
-    /// Native WGL on Windows. The render API needs no display pointer, and
-    /// hardware decoding is unavailable because libmpv would need ANGLE.
+    /// Native WGL on Windows. The render API needs no display pointer; video
+    /// decodes with D3D11VA copy-back because WGL cannot share D3D11 textures.
     Win32,
     None,
 }
@@ -117,10 +117,10 @@ impl RenderSession {
                 let _ = player.handle_mut().set_property("hwdec", "no");
             }
             DisplayKind::Win32 => {
-                // WGL cannot provide the ANGLE context libmpv needs for D3D11
-                // interop, so Windows always decodes in software here.
-                log::info!("Windows OpenGL cannot hardware-decode; using software decoding");
-                let _ = player.handle_mut().set_property("hwdec", "no");
+                // WGL cannot share D3D11 textures, so zero-copy d3d11va is out.
+                // Copy-back still decodes on the GPU and falls back to software.
+                log::info!("Windows OpenGL: using D3D11VA copy-back decoding");
+                let _ = player.handle_mut().set_property("hwdec", "auto-copy");
             }
             DisplayKind::X11(_) | DisplayKind::Wayland(_) => {}
         }

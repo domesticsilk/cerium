@@ -1,7 +1,7 @@
 # Cerium — Windows port
 
 **Status:** implemented on the `windows` branch; the portable build and installer are
-Wine smoke-tested and published as the `v0.2.0-windows.1` pre-release; a real Windows 10/11 pass
+Wine smoke-tested and published as the `v0.2.0-windows.2` pre-release; a real Windows 10/11 pass
 is still required before a stable release.
 **Basis:** `v0.2.0` (`37f3e57`) plus the Windows branch changes, cross-compiled on Linux with
 Rust 1.100.1, Zig 0.15.2 and cargo-zigbuild 0.24.1, then run under Wine 11.22. Wine is not
@@ -19,10 +19,10 @@ scripts/build-windows.sh
 The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
 SHA-256, cross-builds with Zig, and writes:
 
-- `dist/cerium-0.2.0-windows-x64.zip` — 51,355,354 bytes,
-  SHA-256 `5162ed9a1c4a379e81af5691233b28351dedd6528a463edf0fb60224a1f18a83`
-- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available) — 39,006,483 bytes,
-  SHA-256 `39365ae985e58476b304350a15ba52762a2072aa9bc0664669dfb7dc1d7b1694`
+- `dist/cerium-0.2.0-windows-x64.zip` — 51,354,847 bytes,
+  SHA-256 `f87ff1201a7942480aa7ed6090236cef4f785dec4241a011cc8e4f6d40f480aa`
+- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available) — 39,004,958 bytes,
+  SHA-256 `b50246a57b3ef3591227f6214e46013073fc57ca0b1f2155071d54995824fbcd`
 
 These hashes are for the current build and change with any code or dependency update. The
 portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the
@@ -34,9 +34,10 @@ It does not claim any extension as the default handler; choose Cerium in Setting
 Default apps. Settings live in `%APPDATA%\cerium\settings.toml`; session state and shaders live
 in `%LOCALAPPDATA%\cerium\`; screenshots go to `%USERPROFILE%\Pictures\Cerium\`.
 
-Windows always decodes in software in this port: the native WGL context cannot provide the ANGLE
-context libmpv needs for D3D11 interop. The hardware-decoding selector is replaced by a one-line
-explanation and the stored Linux choice is preserved but not applied.
+Windows decodes on the GPU with D3D11VA copy-back: the native WGL context cannot share D3D11
+textures, so decoded frames are copied to system memory for the OpenGL upload. Zero-copy hardware
+decoding needs an ANGLE context and is not available. The hardware-decoding selector is replaced
+by a one-line explanation and the stored Linux choice is preserved but not applied.
 
 ## 1. Verdict
 
@@ -45,9 +46,10 @@ The stack ports. `eframe`/`egui_glow`/`winit`, the libmpv OpenGL render API over
 opens a window, paints egui, loads a video and applies the bundled shaders under Wine.
 
 The port is a platform-integration job — paths, power, single instance, file associations — not
-a renderer rewrite. The one feature that does not come across is hardware decoding: on Windows
-the libmpv OpenGL render API needs an ANGLE context, and this stack owns a native WGL context.
-The first Windows release is software-decode.
+a renderer rewrite. Hardware decoding needs a compromise: zero-copy D3D11 interop through the
+libmpv OpenGL render API requires an ANGLE context, and this stack owns a native WGL context.
+The port uses mpv's D3D11VA copy-back mode instead: the GPU decodes, frames return to system
+memory, and software fallback is automatic.
 
 ## 2. What was verified
 
@@ -56,7 +58,7 @@ The first Windows release is software-decode.
 | Cross-build | `cargo zigbuild --target x86_64-pc-windows-gnu` links and produces `cerium.exe` |
 | Startup | `cerium.exe --version` prints `cerium 0.2.0`; the GUI opens under Wine |
 | GL context | eframe creates a WGL display; GL 4.6 reported; egui shaders compile |
-| Playback | libmpv loads a generated MP4 and reaches first playback; `hwdec-current` is `no` |
+| Playback | libmpv loads a generated MP4 and reaches first playback; Wine has no D3D11VA, so `hwdec-current` falls back to `no` there |
 | Shaders | 23 bundled files materialize under the state directory; the Anime4K Fast preset applies with no shader warnings |
 | Shader list | `;` separates paths on Windows; `:` is parsed as part of the filename |
 | Resources | `objdump -p` reports `Windows GUI`; `llvm-readobj --coff-resources` shows `ICON`, `GROUP_ICON` and `VERSIONINFO` |
@@ -151,15 +153,15 @@ context needs no native display parameter. Map `RawDisplayHandle::Windows(_)` to
 `Win32`.
 
 `RenderSession::new` currently forces `hwdec=no` whenever the display is `None`. On Windows the
-reason is different but the outcome is the same: WGL cannot provide the ANGLE context that libmpv
-needs for hardware decoding. Make the decision explicit for `Win32` and log a Windows-specific
-line instead of “no native display handle”.
+reason is different: WGL cannot provide the ANGLE context that zero-copy d3d11va needs. Make the
+decision explicit for `Win32`: apply `auto-copy`, which decodes with D3D11VA and copies frames
+back to system memory, and log a Windows-specific line instead of “no native display handle”.
 
-The truthful interface on Windows is to hide the hardware-decoding selector (or show it disabled
-with a one-line explanation) and apply `no` at runtime. Keep the persisted `Hwdec` enum and do
-not rewrite a settings file that came from Linux: a shared config must not lose the user's choice
-just because it was opened on another platform. `VA-API`, `NVDEC` and `Vulkan` are Linux-only in
-this stack; exposing them on Windows would be a control that does nothing.
+The truthful interface on Windows is to replace the hardware-decoding selector with a one-line
+explanation of the copy-back mode. Keep the persisted `Hwdec` enum and do not rewrite a settings
+file that came from Linux: a shared config must not lose the user's choice just because it was
+opened on another platform. `VA-API`, `NVDEC` and `Vulkan` are Linux-only in this stack;
+exposing them on Windows would be a control that does nothing.
 
 `pin_supported` is currently X11-only. `WindowLevel::AlwaysOnTop` works through winit on Windows,
 so include `Win32`. The same applies to restoring the outer position: Windows honours client
@@ -220,19 +222,24 @@ Wine run is a useful early signal, not evidence.
 
 ## 4. Hardware decoding in detail
 
-`render_gl.h` states that Windows hardware decoding requires ANGLE. `libmpv2-rs` 7.0.1 exposes
-only the OpenGL render API and no D3D11 render parameters, and eframe creates a native WGL
-context. There is no path from the current render context to `d3d11va` interop.
+`render_gl.h` states that zero-copy Windows hardware decoding requires ANGLE. `libmpv2-rs` 7.0.1
+exposes only the OpenGL render API and no D3D11 render parameters, and eframe creates a native WGL
+context. There is no path from this context to zero-copy `d3d11va` interop.
+
+The port uses `auto-copy` instead. mpv decodes with D3D11VA on the GPU and copies each frame back
+to system memory, where the OpenGL renderer uploads it. This works with WGL and falls back to
+software when the GPU or codec cannot decode. It is not zero-copy: expect PCIe traffic and some
+CPU cost, but much less CPU decode work than software.
 
 Consequences:
 
-- `auto-safe` may attempt a hardware decoder and fall back, but the fallback is per file and the
-  logs are noisy. Forcing `no` on Windows is honest and predictable.
-- 1080p H.264/HEVC software decode is comfortable on a desktop CPU. 4K HEVC/AV1, high frame
-  rates and battery-powered laptops are the risk.
-- A future hardware path means ANGLE (a different GL context owned by eframe), the D3D11 render
-  API (raw FFI or a libmpv2 fork), or a different video output. None of these belong in the first
-  Windows port.
+- 1080p H.264/HEVC decodes on the GPU. 4K HEVC/AV1 should improve on hardware with the matching
+  decoder, but the copy-back cost limits the gain.
+- `hwdec-current` reports `d3d11va-copy` when the GPU is decoding and `no` after a software
+  fallback; the media information panel shows the same value.
+- A future zero-copy path means ANGLE (a different GL context owned by eframe), the D3D11 render
+  API (raw FFI or a libmpv2 fork), or a different video output. None of these belong in this
+  port yet.
 
 ## 5. Risks and open questions
 
@@ -256,7 +263,7 @@ Consequences:
 ## 6. Implementation status
 
 1. **Compile and run — done:** compile fixes, Windows paths, shader separator,
-   `DisplayKind::Win32`, hidden hwdec control, cross-check. The portable ZIP plays under Wine.
+   `DisplayKind::Win32`, D3D11VA copy-back hwdec, cross-check. The portable ZIP plays under Wine.
 2. **Desktop integration — done:** icon/version resource, GUI subsystem with console attach,
    Explorer for the config folder, Pictures path, pin and geometry, portable ZIP and NSIS
    installer. The installer is registered in Default Apps but does not seize associations; its

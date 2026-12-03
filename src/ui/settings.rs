@@ -651,11 +651,11 @@ impl SettingsEditor {
                     if cfg!(windows) {
                         if filter.matches(
                             "Hardware decoding",
-                            "The Windows OpenGL renderer decodes in software.",
+                            "Automatic (D3D11VA copy-back).",
                             Level::Advanced,
                         ) {
                             ui.label(
-                                "Hardware decoding is unavailable with the Windows OpenGL renderer; playback uses the CPU.",
+                                "Hardware decoding uses D3D11VA copy-back: the GPU decodes, then frames are copied to system memory for the OpenGL upload. Software fallback is automatic.",
                             );
                         }
                     } else {

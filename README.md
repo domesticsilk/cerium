@@ -46,13 +46,13 @@ a validated range, a real apply path and a defined failure.
 
 ## Platforms
 
-Linux is the reference platform. The Windows port is pre-release and decodes in software.
+Linux is the reference platform. The Windows port is pre-release and decodes with D3D11VA copy-back.
 
 | Area | Linux | Windows (pre-release) |
 | --- | --- | --- |
 | Build and packaging | source build; tarball on the v0.2.0 release | cross-built from Linux; portable ZIP and per-user NSIS installer |
 | Display | X11 or Wayland | Win32 (WGL) |
-| Hardware decoding | `auto-safe`, with the active decoder reported | software only; the selector is hidden and a stored Linux choice is preserved but not applied |
+| Hardware decoding | `auto-safe`, with the active decoder reported | D3D11VA copy-back; the selector is replaced by an explanation and a stored Linux choice is preserved but not applied |
 | Always-on-top | X11; Wayland hides the control | supported |
 | Media keys | MPRIS `org.mpris.MediaPlayer2.cerium` | none yet |
 | Single instance | a second launch hands its files to the running window | not yet; a second window is allowed |
@@ -82,7 +82,7 @@ The remaining Windows limits and the real-hardware checklist are in
 ### Playback
 
 - Direct libmpv rendering with hardware decoding (`auto-safe`) on Linux, the active decoder
-  reported, and software fallback; the Windows port decodes in software.
+  reported, and software fallback; the Windows port uses D3D11VA copy-back.
 - Asynchronous loading; typed error screens with details, a next action and a copy button.
 - Play, pause, stop and replay; frame stepping forward and backward.
 - Speed from 0.25× to 4× with pitch correction; loop off, file or playlist, plus shuffle, always visible.
@@ -201,14 +201,16 @@ source below.
 ### Windows (pre-release)
 
 Prebuilt x86_64 archives are attached to the
-[v0.2.0-windows.1 pre-release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0-windows.1):
+[v0.2.0-windows.2 pre-release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0-windows.2):
 a portable ZIP and a per-user NSIS installer. Installation needs no administrator rights. The
 installer adds a Start Menu shortcut and an uninstaller and registers Cerium in Windows' Default
-Apps list without claiming any file type. Windows always decodes in software in this port: the
-hardware-decoding selector is hidden, and a stored Linux choice is preserved but not applied. The
-port is Wine smoke-tested; a real Windows 10/11 pass is still required. Limits and the checklist
-are in [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md); the artifacts can also be built
-from source with `scripts/build-windows.sh`.
+Apps list without claiming any file type. Windows decodes on the GPU with D3D11VA copy-back:
+frames are copied to system memory because the WGL renderer cannot share D3D11 textures.
+Zero-copy decoding is not available, and the hardware-decoding selector is replaced by a one-line
+explanation; a stored Linux choice is preserved but not applied. The port is Wine smoke-tested; a
+real Windows 10/11 pass is still required. Limits and the checklist are in
+[`docs/cerium/13-windows.md`](docs/cerium/13-windows.md); the artifacts can also be built from
+source with `scripts/build-windows.sh`.
 
 ## Build from source
 
@@ -318,8 +320,8 @@ implemented. What remains before 1.0:
 A pre-1.0 x86_64 binary is attached to the
 [v0.2.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0); building from source
 is still the recommended path. Linux is the reference platform; the Windows port is pre-release
-and decodes in software. Network streams, a media library, plugins and HDR passthrough are
-deliberately out of 1.0.
+and decodes with D3D11VA copy-back. Network streams, a media library, plugins and HDR passthrough
+are deliberately out of 1.0.
 
 ## Test
 
