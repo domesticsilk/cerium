@@ -1,10 +1,10 @@
 # Cerium — Windows port
 
-**Status:** implemented on the `windows` branch; Wine smoke-tested; a real Windows 10/11 pass is
-still required before release.
-**Basis:** `v0.2.0` (`37f3e57`), cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
-cargo-zigbuild 0.24.1, then run under Wine 11.22. Wine is not Windows: every runtime claim
-below still needs a pass on real hardware.
+**Status:** implemented on the `windows` branch; the portable build and installer are
+Wine smoke-tested; a real Windows 10/11 pass is still required before release.
+**Basis:** `v0.2.0` (`37f3e57`) plus the Windows branch changes, cross-compiled on Linux with
+Rust 1.100.1, Zig 0.15.2 and cargo-zigbuild 0.24.1, then run under Wine 11.22. Wine is not
+Windows: every runtime claim below still needs a pass on real hardware.
 
 ## 0. Build and install
 
@@ -18,8 +18,14 @@ scripts/build-windows.sh
 The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
 SHA-256, cross-builds with Zig, and writes:
 
-- `dist/cerium-0.2.0-windows-x64.zip`
-- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available)
+- `dist/cerium-0.2.0-windows-x64.zip` — 51,333,380 bytes,
+  SHA-256 `ee1b3a668161d13c4c0f547c1408c1b2f4f8fcee2cfa8d14ef0ebc7afda5149b`
+- `dist/cerium-0.2.0-windows-x64-setup.exe` (when `makensis` is available) — 38,998,516 bytes,
+  SHA-256 `66b1acd967287ee22d2a125f884c8f24b62d1f9d58fae5a49b1d0a3388edd77e`
+
+These hashes are for the current build and change with any code or dependency update. The
+portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the
+installer uses solid LZMA.
 
 The installer is per-user (`%LOCALAPPDATA%\Programs\Cerium`), needs no administrator rights, adds
 a Start Menu shortcut and an uninstaller, and registers Cerium in Windows' Default Apps list.
@@ -49,9 +55,12 @@ The first Windows release is software-decode.
 | Cross-build | `cargo zigbuild --target x86_64-pc-windows-gnu` links and produces `cerium.exe` |
 | Startup | `cerium.exe --version` prints `cerium 0.2.0`; the GUI opens under Wine |
 | GL context | eframe creates a WGL display; GL 4.6 reported; egui shaders compile |
-| Playback | libmpv loads a generated MP4; `hwdec-current` is `no` (forced by current code) |
-| Shaders | 23 bundled files materialize under the state directory; 6 applied at 360p; preset switch works |
+| Playback | libmpv loads a generated MP4 and reaches first playback; `hwdec-current` is `no` |
+| Shaders | 23 bundled files materialize under the state directory; the Anime4K Fast preset applies with no shader warnings |
 | Shader list | `;` separates paths on Windows; `:` is parsed as part of the filename |
+| Resources | `objdump -p` reports `Windows GUI`; `llvm-readobj --coff-resources` shows `ICON`, `GROUP_ICON` and `VERSIONINFO` |
+| Installer | silent `/S` install creates the per-user tree, Start Menu shortcuts, uninstall key, ProgID and 22 `Capabilities\FileAssociations` entries |
+| Uninstaller | silent `/S` removes the install tree, shortcuts and Cerium registry keys, and keeps `%APPDATA%\cerium` and `%LOCALAPPDATA%\cerium` user data |
 | zbus | Compiles for Windows; MPRIS and single-instance log a warning and continue |
 | Compile blockers | Exactly three: two `OsStrExt` uses in `mpris.rs`, one `OwnedFd` import in `inhibit.rs` |
 
@@ -249,7 +258,8 @@ Consequences:
    `DisplayKind::Win32`, hidden hwdec control, cross-check. The portable ZIP plays under Wine.
 2. **Desktop integration — done:** icon/version resource, GUI subsystem with console attach,
    Explorer for the config folder, Pictures path, pin and geometry, portable ZIP and NSIS
-   installer. The installer is registered in Default Apps but does not seize associations.
+   installer. The installer is registered in Default Apps but does not seize associations; its
+   silent install, launch and uninstall pass under Wine.
 3. **Parity — later:** single instance with file hand-off, an explicit "Choose default apps"
    menu action, SMTC media keys, code signing.
 
@@ -257,10 +267,21 @@ Consequences:
 
 - `cargo zigbuild --target x86_64-pc-windows-gnu` with Zig 0.15.2, cargo-zigbuild 0.24.1,
   Rust 1.100.1, `RUSTFLAGS=-L native=<mpv-dev-dir>`.
-- `wine cerium.exe --version`, then a GUI run with a generated 640×360 H.264 MP4.
+- `wine cerium.exe --version` prints `cerium 0.2.0` and exits 0.
+- A GUI run with a generated 640×360 H.264 MP4 reaches first frame and first playback in about
+  0.7 s and 1.4 s; the test pattern, controls, timeline and speed indicator render.
+- The same run with `shader_preset = "anime4k-fast"` and `custom_speed = 1.5` materializes all
+  23 shader files, applies the preset without warnings, keeps the speed at 1× and preserves both
+  settings.
 - A separate `mpv.exe` run with `--glsl-shaders="<a>.glsl;<b>.glsl"` and the same command with
   `:` to confirm the separator.
 - `objdump -p cerium.exe` for the subsystem and imported DLLs; `objdump -p libmpv-2.dll` for its
   runtime dependencies (including `vulkan-1.dll` and `OPENGL32.dll`).
+- `llvm-readobj --coff-resources` for the icon and version resources.
+- Installer: `wine cerium-0.2.0-windows-x64-setup.exe /S`, then checked the install tree, both
+  Start Menu shortcuts, `HKCU\Software\Cerium\Capabilities\FileAssociations` (22 extensions),
+  `RegisteredApplications`, the uninstall key and the ProgID. Launched the installed `cerium.exe`
+  with the MP4 (first playback), then ran `uninstall.exe /S` and checked that the install tree,
+  shortcuts and registry keys were gone while user data survived.
 - Compile errors were reproduced with plain `cargo check --target x86_64-pc-windows-gnu` before
   the spike fixes.
