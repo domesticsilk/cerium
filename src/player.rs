@@ -916,7 +916,7 @@ impl Player {
             paths.len()
         );
         self.mpv
-            .set_property("glsl-shaders", paths.join(":").as_str())
+            .set_property("glsl-shaders", shader_list(&paths).as_str())
             .map_err(|error| error.to_string())
     }
 
@@ -1035,6 +1035,11 @@ fn open_error(error: std::io::Error) -> CeriumError {
     }
 }
 
+/// mpv separates list values with `;` on Windows and `:` elsewhere.
+fn shader_list(paths: &[String]) -> String {
+    paths.join(if cfg!(windows) { ";" } else { ":" })
+}
+
 fn end_file_error(phase: Phase) -> CeriumError {
     if phase == Phase::Loading {
         CeriumError::unsupported()
@@ -1084,6 +1089,17 @@ mod tests {
     use super::*;
     use crate::state::ErrorKind;
     use std::io::Write;
+
+    #[test]
+    fn shader_paths_use_the_platform_separator() {
+        let paths = vec!["a.glsl".to_string(), "b.glsl".to_string()];
+        let expected = if cfg!(windows) {
+            "a.glsl;b.glsl"
+        } else {
+            "a.glsl:b.glsl"
+        };
+        assert_eq!(shader_list(&paths), expected);
+    }
 
     fn silent_wav() -> std::path::PathBuf {
         let rate = 8000u32;
