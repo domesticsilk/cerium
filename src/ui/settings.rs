@@ -575,6 +575,32 @@ impl SettingsEditor {
                             changed
                         },
                     );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Custom speed",
+                        "The toggle shortcut switches between 1× and this speed.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.playback.custom_speed != defaults.playback.custom_speed;
+                            let mut changed = ui
+                                .add(
+                                    egui::DragValue::new(&mut settings.playback.custom_speed)
+                                        .range(0.25..=4.0)
+                                        .speed(0.01)
+                                        .fixed_decimals(2)
+                                        .suffix("×"),
+                                )
+                                .changed();
+                            if reset(ui, was) {
+                                settings.playback.custom_speed = defaults.playback.custom_speed;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
                 }
                 Section::Video => {
                     if !filter.searching() {

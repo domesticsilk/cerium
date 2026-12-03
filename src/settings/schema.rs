@@ -118,6 +118,8 @@ pub struct PlaybackSettings {
     pub seek_step_seconds: u32,
     pub seek_step_fine_seconds: u32,
     pub volume_step: u32,
+    /// Target of the speed toggle; the popup and settings both edit it.
+    pub custom_speed: f64,
 }
 
 impl Default for PlaybackSettings {
@@ -133,6 +135,7 @@ impl Default for PlaybackSettings {
             seek_step_seconds: 5,
             seek_step_fine_seconds: 1,
             volume_step: 5,
+            custom_speed: 1.5,
         }
     }
 }
@@ -757,6 +760,15 @@ impl Settings {
         }
         self.playback.volume_step = volume_step;
 
+        let custom_speed = clamp_float(self.playback.custom_speed, 0.25, 4.0, 1.5);
+        if custom_speed != self.playback.custom_speed {
+            warnings.push(format!(
+                "playback.custom_speed {} clamped to {custom_speed}",
+                self.playback.custom_speed
+            ));
+        }
+        self.playback.custom_speed = custom_speed;
+
         let interface_scale = clamp_float(self.interface.scale, 0.75, 2.0, 1.0);
         if interface_scale != self.interface.scale {
             warnings.push(format!(
@@ -1078,6 +1090,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "seek_step_seconds",
                 "seek_step_fine_seconds",
                 "volume_step",
+                "custom_speed",
             ],
             "video" => &["hwdec", "shader_preset"],
             "audio" => &["volume", "mute", "volume_limit", "device"],
@@ -1497,16 +1510,19 @@ mod tests {
         assert_eq!(settings.playback.seek_step_seconds, 5);
         assert_eq!(settings.playback.seek_step_fine_seconds, 1);
         assert_eq!(settings.playback.volume_step, 5);
+        assert_eq!(settings.playback.custom_speed, 1.5);
 
         let mut settings = Settings::default();
         settings.playback.seek_step_seconds = 0;
         settings.playback.seek_step_fine_seconds = 40;
         settings.playback.volume_step = 99;
+        settings.playback.custom_speed = 9.0;
         let warnings = settings.clamp();
         assert_eq!(settings.playback.seek_step_seconds, 1);
         assert_eq!(settings.playback.seek_step_fine_seconds, 10);
         assert_eq!(settings.playback.volume_step, 20);
-        assert_eq!(warnings.len(), 3);
+        assert_eq!(settings.playback.custom_speed, 4.0);
+        assert_eq!(warnings.len(), 4);
 
         let text = toml::to_string_pretty(&settings).unwrap();
         let loaded: Settings = toml::from_str(&text).unwrap();

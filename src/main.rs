@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,7 +24,8 @@ use cerium::session::{
 use cerium::settings::schema::PROFILE_LIMIT;
 use cerium::settings::{store, Hwdec, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
-    speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
+    speed_step, toggle_speed, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState,
+    SubtitleStyle,
 };
 use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
@@ -38,6 +41,8 @@ enum Command {
     Seek(f64),
     Volume(f64),
     Speed(f64),
+    /// A speed chosen from the speed popup; also becomes the toggle target.
+    CustomSpeed(f64),
     Loop(LoopMode),
     Shuffle(bool),
     MovePlaylist(isize),
@@ -341,7 +346,7 @@ impl CeriumApp {
             }),
             on_speed: Box::new({
                 let q = queue.clone();
-                move |speed| q.push(Command::Speed(speed))
+                move |speed| q.push(Command::CustomSpeed(speed))
             }),
             on_loop: Box::new({
                 let q = queue.clone();
@@ -1150,9 +1155,7 @@ impl CeriumApp {
                     if let Err(error) = std::fs::create_dir_all(&dir) {
                         self.state.notice =
                             Some(format!("Could not open the config folder: {error}"));
-                    } else if let Err(error) =
-                        std::process::Command::new("xdg-open").arg(&dir).spawn()
-                    {
+                    } else if let Err(error) = open_directory(&dir) {
                         self.state.notice =
                             Some(format!("Could not open the config folder: {error}"));
                     }
@@ -1364,6 +1367,15 @@ impl CeriumApp {
                 }
                 Command::Speed(speed) => {
                     self.state.speed = speed;
+                    session.with_player(|player| player.set_speed(speed));
+                }
+                Command::CustomSpeed(speed) => {
+                    self.state.speed = speed;
+                    // Normal speed is a toggle destination, not a new target.
+                    if (speed - 1.0).abs() >= 0.001 {
+                        self.settings.playback.custom_speed = speed;
+                        self.settings_debounce.mark(Instant::now());
+                    }
                     session.with_player(|player| player.set_speed(speed));
                 }
                 Command::Loop(mode) => {
@@ -1858,6 +1870,10 @@ impl eframe::App for CeriumApp {
                     .queue
                     .push(Command::Speed(speed_step(self.state.speed, -1))),
                 Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
+                Some(Action::SpeedToggle) => self.queue.push(Command::Speed(toggle_speed(
+                    self.state.speed,
+                    self.settings.playback.custom_speed,
+                ))),
                 Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
                 Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
                 Some(Action::ChapterPrev) => {
@@ -1995,6 +2011,7 @@ impl eframe::App for CeriumApp {
                 &self.state,
                 &self.playlist,
                 self.settings.video.shader_preset,
+                self.settings.playback.custom_speed,
                 &mut self.callbacks,
                 self.session.as_ref(),
                 self.fullscreen,
@@ -2077,7 +2094,34 @@ impl eframe::App for CeriumApp {
     }
 }
 
+/// GUI-subsystem release builds have no console; attach to the one that
+/// launched us so `--version` and `--help` still print.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: AttachConsole takes no pointers and only affects this process.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_console() {}
+
+fn open_directory(path: &Path) -> std::io::Result<()> {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
 fn main() -> eframe::Result<()> {
+    attach_console();
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = match Args::parse(std::env::args()) {
