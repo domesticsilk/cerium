@@ -8,7 +8,7 @@
   <a href="docs/cerium/04-architecture.md"><img src="docs/cerium/assets/badges/engine.svg" alt="Engine: libmpv"></a>
   <a href="docs/cerium/03-roadmap.md"><img src="docs/cerium/assets/badges/status.svg" alt="Status: pre-1.0"></a>
   <a href="docs/cerium/02-requirements.md"><img src="docs/cerium/assets/badges/telemetry.svg" alt="Telemetry: none"></a>
-  <img src="docs/cerium/assets/badges/version.svg" alt="Version: 0.1.0">
+  <img src="docs/cerium/assets/badges/version.svg" alt="Version: 0.2.0">
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ flint-spark tick.
 <p align="center">
   <img src="docs/cerium/assets/cerium-empty-state.png" alt="Cerium empty state with the brand mark and an Open file button" width="820">
   <br>
-  <sub>Cerium 0.1.0, empty state</sub>
+  <sub>Cerium 0.2.0, empty state</sub>
 </p>
 
 ## Features
@@ -115,15 +115,15 @@ flint-spark tick.
 ## Install
 
 Prebuilt x86_64 archives are attached to the
-[v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0). The binary needs
+[v0.2.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0). The binary needs
 glibc 2.43 or newer, the system `libmpv` and OpenGL, and an XDG Desktop Portal backend for the Open
 dialog. On Arch / CachyOS:
 
 ```sh
 sudo pacman -S --needed mpv libglvnd xdg-desktop-portal
-tar xzf cerium-0.1.0-x86_64-linux-gnu.tar.gz
-sha256sum -c cerium-0.1.0-x86_64-linux-gnu.tar.gz.sha256
-install -Dm755 cerium-0.1.0/cerium ~/.local/bin/cerium
+tar xzf cerium-0.2.0-x86_64-linux-gnu.tar.gz
+sha256sum -c cerium-0.2.0-x86_64-linux-gnu.tar.gz.sha256
+install -Dm755 cerium-0.2.0/cerium ~/.local/bin/cerium
 cerium /path/to/video.mkv
 ```
 
@@ -221,7 +221,7 @@ implemented. What remains before 1.0:
 - performance and soak evidence on real GPU hardware, including display pacing.
 
 A pre-1.0 x86_64 binary is attached to the
-[v0.1.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.1.0); building from source
+[v0.2.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.2.0); building from source
 is still the recommended path. Linux is the target; network streams, a media library, plugins and
 HDR passthrough are deliberately out of 1.0.
 
