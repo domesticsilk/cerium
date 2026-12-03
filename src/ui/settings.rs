@@ -580,34 +580,46 @@ impl SettingsEditor {
                     if !filter.searching() {
                         ui.label(section_heading("Video"));
                     }
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Hardware decoding",
-                        "Automatic is safe for this machine. A manual choice can fail per file.",
-                        Level::Advanced,
-                        None,
-                        |ui| {
-                            let was = settings.video.hwdec != defaults.video.hwdec;
-                            let mut changed = enum_combo(
-                                ui,
-                                &mut settings.video.hwdec,
-                                &[
-                                    (Hwdec::AutoSafe, "Automatic (safe)"),
-                                    (Hwdec::Auto, "Automatic"),
-                                    (Hwdec::Off, "Off"),
-                                    (Hwdec::Vaapi, "VA-API"),
-                                    (Hwdec::Nvdec, "NVDEC"),
-                                    (Hwdec::Vulkan, "Vulkan"),
-                                ],
+                    if cfg!(windows) {
+                        if filter.matches(
+                            "Hardware decoding",
+                            "The Windows OpenGL renderer decodes in software.",
+                            Level::Advanced,
+                        ) {
+                            ui.label(
+                                "Hardware decoding is unavailable with the Windows OpenGL renderer; playback uses the CPU.",
                             );
-                            if reset(ui, was) {
-                                settings.video.hwdec = defaults.video.hwdec;
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
+                        }
+                    } else {
+                        section_changed |= row(
+                            ui,
+                            filter,
+                            "Hardware decoding",
+                            "Automatic is safe for this machine. A manual choice can fail per file.",
+                            Level::Advanced,
+                            None,
+                            |ui| {
+                                let was = settings.video.hwdec != defaults.video.hwdec;
+                                let mut changed = enum_combo(
+                                    ui,
+                                    &mut settings.video.hwdec,
+                                    &[
+                                        (Hwdec::AutoSafe, "Automatic (safe)"),
+                                        (Hwdec::Auto, "Automatic"),
+                                        (Hwdec::Off, "Off"),
+                                        (Hwdec::Vaapi, "VA-API"),
+                                        (Hwdec::Nvdec, "NVDEC"),
+                                        (Hwdec::Vulkan, "Vulkan"),
+                                    ],
+                                );
+                                if reset(ui, was) {
+                                    settings.video.hwdec = defaults.video.hwdec;
+                                    changed = true;
+                                }
+                                changed
+                            },
+                        );
+                    }
                     section_changed |= row(
                         ui,
                         filter,

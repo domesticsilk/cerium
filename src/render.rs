@@ -22,6 +22,9 @@ pub type ProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 pub enum DisplayKind {
     X11(usize),
     Wayland(usize),
+    /// Native WGL on Windows. The render API needs no display pointer, and
+    /// hardware decoding is unavailable because libmpv would need ANGLE.
+    Win32,
     None,
 }
 
@@ -30,6 +33,7 @@ impl DisplayKind {
         match self {
             Self::X11(_) => "X11",
             Self::Wayland(_) => "Wayland",
+            Self::Win32 => "Win32",
             Self::None => "none",
         }
     }
@@ -48,6 +52,7 @@ pub fn display_kind_from_raw(raw: &RawDisplayHandle) -> DisplayKind {
             .map(|display| DisplayKind::X11(display.as_ptr() as usize))
             .unwrap_or(DisplayKind::None),
         RawDisplayHandle::Wayland(handle) => DisplayKind::Wayland(handle.display.as_ptr() as usize),
+        RawDisplayHandle::Windows(_) => DisplayKind::Win32,
         _ => DisplayKind::None,
     }
 }
@@ -104,11 +109,20 @@ impl RenderSession {
         proc: ProcAddress,
         display: DisplayKind,
     ) -> Result<Arc<Self>, String> {
-        if display == DisplayKind::None {
-            // Linux hardware decoding needs the X11/Wayland display in the
-            // render context; without it mpv would try and fail per file.
-            log::warn!("no native display handle; hardware decoding disabled");
-            let _ = player.handle_mut().set_property("hwdec", "no");
+        match display {
+            DisplayKind::None => {
+                // Linux hardware decoding needs the X11/Wayland display in the
+                // render context; without it mpv would try and fail per file.
+                log::warn!("no native display handle; hardware decoding disabled");
+                let _ = player.handle_mut().set_property("hwdec", "no");
+            }
+            DisplayKind::Win32 => {
+                // WGL cannot provide the ANGLE context libmpv needs for D3D11
+                // interop, so Windows always decodes in software here.
+                log::info!("Windows OpenGL cannot hardware-decode; using software decoding");
+                let _ = player.handle_mut().set_property("hwdec", "no");
+            }
+            DisplayKind::X11(_) | DisplayKind::Wayland(_) => {}
         }
         let mut params: Vec<RenderParam<ProcAddress>> = vec![
             RenderParam::ApiType(RenderParamApiType::OpenGl),
@@ -124,7 +138,7 @@ impl RenderSession {
             DisplayKind::Wayland(pointer) => {
                 params.push(RenderParam::WaylandDisplay(pointer as *const c_void));
             }
-            DisplayKind::None => {}
+            DisplayKind::Win32 | DisplayKind::None => {}
         }
 
         let context = player

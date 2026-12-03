@@ -20,7 +20,7 @@ use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
 use cerium::settings::schema::PROFILE_LIMIT;
-use cerium::settings::{store, PlaybackProfile, Settings, ShaderPreset};
+use cerium::settings::{store, Hwdec, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
     speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
 };
@@ -257,7 +257,7 @@ impl CeriumApp {
                         .set_property("mute", settings.audio.mute);
                     let _ = player
                         .handle_mut()
-                        .set_property("hwdec", settings.video.hwdec.as_str());
+                        .set_property("hwdec", hwdec_value(settings.video.hwdec));
                     let _ = player
                         .handle_mut()
                         .set_property("keep-open", settings.playback.keep_open);
@@ -887,7 +887,7 @@ impl CeriumApp {
                 if after.video.hwdec != before.video.hwdec {
                     let _ = player
                         .handle_mut()
-                        .set_property("hwdec", after.video.hwdec.as_str());
+                        .set_property("hwdec", hwdec_value(after.video.hwdec));
                 }
                 if after.playback.keep_open != before.playback.keep_open {
                     let _ = player
@@ -2155,6 +2155,16 @@ fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
             WindowGeometry::MIN_WIDTH,
             WindowGeometry::MIN_HEIGHT,
         )));
+    }
+}
+
+/// Windows has no hardware decoding with the WGL render context; applying the
+/// stored value would only make mpv fail per file.
+fn hwdec_value(hwdec: Hwdec) -> &'static str {
+    if cfg!(windows) {
+        "no"
+    } else {
+        hwdec.as_str()
     }
 }
 
