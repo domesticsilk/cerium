@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::theme;
+use super::{controls, theme};
 use crate::settings::schema::{PROFILE_LIMIT, PROFILE_NAME_MAX};
 use crate::settings::{
     FrameRate, Hwdec, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto, SubtitleProfile,
@@ -115,6 +115,8 @@ pub struct SettingsEditor {
     section: Section,
     level: Level,
     search: String,
+    focus_search_requested: bool,
+    section_changed_at: Option<Instant>,
     changed_at: Option<Instant>,
     restart_pending: bool,
     confirm_reset: bool,
@@ -132,6 +134,8 @@ impl Default for SettingsEditor {
             section: Section::Playback,
             level: Level::Standard,
             search: String::new(),
+            focus_search_requested: false,
+            section_changed_at: None,
             changed_at: None,
             restart_pending: false,
             confirm_reset: false,
@@ -153,10 +157,31 @@ impl SettingsEditor {
         self.open = !self.open;
         self.search.clear();
         self.confirm_reset = false;
+        self.focus_search_requested = self.open;
+        self.section_changed_at = if self.open {
+            Some(Instant::now())
+        } else {
+            None
+        };
     }
 
     pub fn close(&mut self) {
         self.open = false;
+        self.focus_search_requested = false;
+    }
+
+    /// Clear the search; true when there was a query to clear.
+    pub fn clear_search(&mut self) -> bool {
+        if self.search.is_empty() {
+            return false;
+        }
+        self.search.clear();
+        self.confirm_reset = false;
+        true
+    }
+
+    pub fn focus_search(&mut self) {
+        self.focus_search_requested = true;
     }
 
     /// Draw the page into `ui`; the host owns the window chrome.
@@ -177,46 +202,34 @@ impl SettingsEditor {
         };
         let mut changed = false;
         ui.set_width(ui.available_width());
+
+        let header_width = ui.available_width();
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Settings")
                     .font(theme::semibold(20.0))
                     .color(theme::foreground()),
             );
-            ui.add_space(16.0);
-            for level in Level::ALL {
-                if ui
-                    .selectable_label(self.level == level, level.label())
-                    .clicked()
-                {
-                    self.level = level;
-                }
+            ui.add_space(14.0);
+            let search_width = (header_width - 260.0).clamp(160.0, 300.0);
+            let search = search_field(
+                ui,
+                &mut self.search,
+                search_width,
+                self.focus_search_requested,
+            );
+            self.focus_search_requested = false;
+            if search.changed() {
+                self.confirm_reset = false;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Back to player").clicked() {
                     self.open = false;
                 }
-                if let Some(at) = self.changed_at {
-                    if at.elapsed() < Duration::from_secs(1) {
-                        ui.label(
-                            RichText::new("Saved")
-                                .font(theme::sans(11.0))
-                                .color(theme::tertiary()),
-                        );
-                    }
-                }
+                saved_indicator(ui, self.changed_at);
             });
         });
-        ui.add_space(6.0);
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Search settings")
-                .desired_width(f32::INFINITY),
-        );
-        if search.changed() {
-            self.confirm_reset = false;
-        }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
 
@@ -241,75 +254,91 @@ impl SettingsEditor {
         }
 
         ui.horizontal_top(|ui| {
+            let nav_width = 200.0_f32.min(ui.available_width() * 0.34);
             ui.allocate_ui_with_layout(
-                Vec2::new(160.0, 470.0),
+                Vec2::new(nav_width, ui.available_height()),
                 Layout::top_down(Align::LEFT),
                 |ui| {
-                    ui.set_width(160.0);
-                    for section in Section::ALL {
-                        let selected = self.section == section;
-                        let text = RichText::new(section.label())
-                            .font(theme::sans(13.0))
-                            .color(if selected {
-                                theme::accent()
-                            } else {
-                                theme::secondary()
-                            });
-                        let response = ui.add_sized(
-                            [152.0, 28.0],
-                            egui::Button::new(text).selected(selected).frame(false),
-                        );
-                        if response.clicked() {
-                            self.section = section;
-                            self.search.clear();
-                        }
-                        if selected {
-                            let rect = response.rect;
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_size(
-                                    egui::pos2(rect.left(), rect.top() + 6.0),
-                                    Vec2::new(2.0, rect.height() - 12.0),
-                                ),
-                                1.0,
-                                theme::accent(),
-                            );
-                        }
-                    }
-                    ui.add_space(12.0);
-                    let reset_label = if self.confirm_reset {
-                        "Click again to reset"
-                    } else {
-                        "Reset all settings"
-                    };
-                    if ui
-                        .add_sized(
-                            [152.0, 28.0],
-                            egui::Button::new(
-                                RichText::new(reset_label)
-                                    .font(theme::sans(11.5))
+                    ui.set_width(nav_width);
+                    let nav_height = ui.available_height();
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings.nav")
+                        .max_height(nav_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(nav_width);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for section in Section::ALL {
+                                if nav_item(ui, section.label(), self.section == section) {
+                                    self.section = section;
+                                    self.search.clear();
+                                    self.confirm_reset = false;
+                                    self.section_changed_at = Some(Instant::now());
+                                }
+                            }
+                            ui.add_space(18.0);
+                            ui.label(
+                                RichText::new("Show")
+                                    .font(theme::sans(10.5))
                                     .color(theme::tertiary()),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        if self.confirm_reset {
-                            let restart = settings.playlist.restore != defaults.playlist.restore;
-                            *settings = defaults.clone();
-                            changed = true;
-                            self.restart_pending |= restart;
-                            self.confirm_reset = false;
-                        } else {
-                            self.confirm_reset = true;
-                        }
-                    }
+                            );
+                            ui.add_space(4.0);
+                            level_selector(ui, &mut self.level, !filter.searching());
+                            if filter.searching() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Search covers all levels.")
+                                        .font(theme::sans(10.5))
+                                        .color(theme::tertiary()),
+                                );
+                            }
+                            ui.add_space(14.0);
+                            let reset_label = if self.confirm_reset {
+                                "Click again to reset"
+                            } else {
+                                "Reset all settings"
+                            };
+                            if ui
+                                .add_sized(
+                                    [nav_width, 28.0],
+                                    egui::Button::new(
+                                        RichText::new(reset_label).font(theme::sans(11.5)).color(
+                                            if self.confirm_reset {
+                                                theme::danger()
+                                            } else {
+                                                theme::tertiary()
+                                            },
+                                        ),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                if self.confirm_reset {
+                                    let restart =
+                                        settings.playlist.restore != defaults.playlist.restore;
+                                    *settings = defaults.clone();
+                                    changed = true;
+                                    self.restart_pending |= restart;
+                                    self.confirm_reset = false;
+                                } else {
+                                    self.confirm_reset = true;
+                                }
+                            }
+                        });
                 },
             );
             ui.separator();
+            let wide_subtitles = !filter.searching()
+                && self.section == Section::Subtitles
+                && self.level != Level::Standard;
+            let max_width = if wide_subtitles { 960.0 } else { 720.0 };
+            let width = (ui.available_width() - 24.0).min(max_width);
+            ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
             let preview = !filter.searching() && self.section == Section::Subtitles;
             let height = ui.available_height().max(200.0);
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), height),
+                Vec2::new(width, height),
                 Layout::top_down(Align::LEFT),
                 |ui| {
                     if preview {
@@ -317,12 +346,25 @@ impl SettingsEditor {
                         ui.add_space(8.0);
                     }
                     let scroll_height = ui.available_height().max(120.0);
+                    let alpha = content_fade(ui.ctx(), self.section_changed_at);
                     egui::ScrollArea::vertical()
-                        .id_salt("settings.content")
+                        .id_salt(("settings.content", filter.searching(), self.section as u8))
                         .max_height(scroll_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            ui.set_width(width);
+                            if alpha < 1.0 {
+                                ui.set_opacity(alpha);
+                            }
+                            let before = ui.min_rect().bottom();
                             changed |= self.content(ui, settings, &defaults, &filter, state);
+                            if filter.searching()
+                                && ui.min_rect().bottom() - before < 0.5
+                                && empty_search(ui, &self.search)
+                            {
+                                self.search.clear();
+                                self.confirm_reset = false;
+                            }
                         });
                 },
             );
@@ -771,19 +813,21 @@ impl SettingsEditor {
                     }
                     if !filter.searching()
                         && filter.level != Level::Standard
-                        && ui.available_width() >= 980.0
+                        && ui.available_width() >= 880.0
                     {
                         ui.horizontal_top(|ui| {
                             let gap = 28.0;
                             let width = ((ui.available_width() - gap) / 2.0).max(300.0);
                             ui.vertical(|ui| {
                                 ui.set_width(width);
+                                ui.set_max_width(width);
                                 section_changed |=
                                     subtitles_appearance(ui, settings, defaults, filter);
                             });
                             ui.add_space(gap);
                             ui.vertical(|ui| {
                                 ui.set_width(width);
+                                ui.set_max_width(width);
                                 section_changed |= self.subtitles_behavior(
                                     ui,
                                     settings,
@@ -2380,7 +2424,7 @@ fn style_text(
         let mut changed = ui
             .add(
                 egui::TextEdit::singleline(value)
-                    .desired_width(240.0)
+                    .desired_width(ui.available_width().min(240.0))
                     .hint_text(hint)
                     .char_limit(max),
             )
@@ -2470,7 +2514,7 @@ fn position_preset(ui: &mut Ui, position: &mut i32) -> bool {
     };
     egui::ComboBox::from_id_salt(ui.next_auto_id())
         .selected_text(selected)
-        .width(200.0)
+        .width(ui.available_width().min(200.0))
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut choice, Some(0), "Top");
             ui.selectable_value(&mut choice, Some(50), "Middle");
@@ -2499,6 +2543,231 @@ fn subtitle_track_label(state: &PlaybackState) -> String {
         .unwrap_or_else(|| format!("Track {id}"))
 }
 
+fn search_field(ui: &mut Ui, query: &mut String, width: f32, focus: bool) -> egui::Response {
+    let mut edit = None;
+    let frame = egui::Frame::new()
+        .fill(theme::sunken())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                let (icon, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                controls::draw_search(ui.painter(), icon.center(), theme::tertiary());
+                let clear = !query.is_empty();
+                let text_width = (ui.available_width() - if clear { 22.0 } else { 0.0 }).max(40.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Search settings…")
+                        .frame(egui::Frame::NONE)
+                        .desired_width(text_width),
+                );
+                if focus {
+                    response.request_focus();
+                }
+                if clear {
+                    let (rect, clear_response) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    clear_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear search")
+                    });
+                    if clear_response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    controls::draw_close(ui.painter(), rect.center(), theme::tertiary());
+                    if clear_response.clicked() {
+                        query.clear();
+                        response.request_focus();
+                    }
+                }
+                edit = Some(response);
+            });
+        });
+    let response = edit.expect("search field");
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            frame.response.rect,
+            8.0,
+            Stroke::new(1.0, theme::hairline_strong()),
+            StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+fn saved_indicator(ui: &mut Ui, changed_at: Option<Instant>) {
+    let Some(at) = changed_at else {
+        return;
+    };
+    let elapsed = at.elapsed().as_secs_f32();
+    let alpha = if super::reduced_motion(ui.ctx()) {
+        if elapsed < 1.0 {
+            1.0
+        } else {
+            0.0
+        }
+    } else if elapsed < 0.15 {
+        elapsed / 0.15
+    } else if elapsed < 1.0 {
+        1.0
+    } else {
+        (1.0 - (elapsed - 1.0) / 0.25).max(0.0)
+    };
+    if alpha <= 0.0 {
+        return;
+    }
+    if elapsed < 1.25 {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+    ui.label(
+        RichText::new("Saved")
+            .font(theme::sans(11.0))
+            .color(theme::tertiary().gamma_multiply(alpha)),
+    );
+}
+
+fn content_fade(ctx: &egui::Context, changed_at: Option<Instant>) -> f32 {
+    let Some(at) = changed_at else {
+        return 1.0;
+    };
+    if super::reduced_motion(ctx) {
+        return 1.0;
+    }
+    let t = (at.elapsed().as_secs_f32() / 0.12).min(1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    1.0 - (1.0 - t) * (1.0 - t)
+}
+
+fn empty_search(ui: &mut Ui, query: &str) -> bool {
+    ui.add_space(24.0);
+    ui.label(
+        RichText::new(format!("No settings match “{}”.", query.trim()))
+            .font(theme::sans(13.0))
+            .color(theme::secondary()),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new("Try a shorter word, or search by what the setting does.")
+            .font(theme::sans(11.5))
+            .color(theme::tertiary()),
+    );
+    ui.add_space(8.0);
+    ui.button("Clear search").clicked()
+}
+
+fn nav_item(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    let selected_t = super::motion(ui.ctx(), response.id.with("selected"), selected, 0.14);
+    let hover_t = super::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        0.10,
+    );
+    let background = theme::background()
+        .lerp_to_gamma(theme::raised(), hover_t * (1.0 - selected_t))
+        .lerp_to_gamma(theme::accent_soft(), selected_t);
+    ui.painter().rect_filled(rect, 6.0, background);
+    let bar_height = (rect.height() - 12.0) * selected_t;
+    if bar_height > 0.5 {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 2.0, rect.center().y - bar_height * 0.5),
+                Vec2::new(2.0, bar_height),
+            ),
+            1.0,
+            theme::accent().gamma_multiply(selected_t),
+        );
+    }
+    let color = theme::secondary().lerp_to_gamma(theme::foreground(), selected_t.max(hover_t));
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme::sans(13.0),
+        color,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
+
+fn level_selector(ui: &mut Ui, level: &mut Level, enabled: bool) -> bool {
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(theme::sunken())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                for option in Level::ALL {
+                    let selected = *level == option;
+                    let galley = ui.painter().layout_no_wrap(
+                        option.label().to_string(),
+                        theme::sans(10.5),
+                        theme::foreground(),
+                    );
+                    let width = galley.size().x + 14.0;
+                    let sense = if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    };
+                    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::RadioButton,
+                            enabled,
+                            selected,
+                            option.label(),
+                        )
+                    });
+                    let selected_t =
+                        super::motion(ui.ctx(), response.id.with("selected"), selected, 0.12);
+                    let hover_t = super::motion(
+                        ui.ctx(),
+                        response.id.with("hover"),
+                        enabled && response.hovered(),
+                        0.10,
+                    );
+                    let fill = if enabled {
+                        theme::sunken()
+                            .lerp_to_gamma(theme::raised(), hover_t * (1.0 - selected_t))
+                            .lerp_to_gamma(theme::accent_soft(), selected_t)
+                    } else {
+                        theme::sunken()
+                    };
+                    ui.painter().rect_filled(rect, 5.0, fill);
+                    let color = if enabled {
+                        theme::secondary().lerp_to_gamma(theme::accent(), selected_t)
+                    } else {
+                        theme::tertiary()
+                    };
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        option.label(),
+                        theme::sans(10.5),
+                        color,
+                    );
+                    if enabled && response.clicked() {
+                        *level = option;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
 fn row(
     ui: &mut Ui,
     filter: &Filter,
@@ -2513,15 +2782,21 @@ fn row(
     }
     let mut changed = false;
     ui.horizontal(|ui| {
-        let control_width = 280.0;
+        let available = ui.available_width();
+        let control_width = if available >= 430.0 {
+            280.0
+        } else {
+            (available * 0.42).clamp(150.0, 240.0)
+        };
         let gap = ui.spacing().item_spacing.x;
-        let label_width = (ui.available_width() - control_width - gap).max(160.0);
+        let label_width = (available - control_width - gap).max(120.0);
         ui.allocate_ui_with_layout(
             Vec2::new(label_width, 48.0),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_width(label_width);
                 ui.horizontal(|ui| {
+                    ui.set_max_width(label_width);
                     ui.label(
                         RichText::new(label)
                             .font(theme::sans(13.0))
@@ -2578,29 +2853,21 @@ fn toggle(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
     if response.clicked() {
         *value = !*value;
     }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let on = *value;
+    let t = super::motion(ui.ctx(), response.id.with("on"), on, 0.12);
     ui.painter().rect_filled(
         rect,
         10.0,
-        if on {
-            theme::accent()
-        } else {
-            theme::hairline_strong()
-        },
+        theme::hairline_strong().lerp_to_gamma(theme::accent(), t),
     );
-    let x = if on {
-        rect.right() - 10.0
-    } else {
-        rect.left() + 10.0
-    };
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
     ui.painter().circle_filled(
         egui::pos2(x, rect.center().y),
         7.0,
-        if on {
-            theme::background()
-        } else {
-            theme::foreground()
-        },
+        theme::foreground().lerp_to_gamma(theme::background(), t),
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -2647,7 +2914,7 @@ fn number<T: egui::emath::Numeric>(
 fn text(ui: &mut Ui, value: &mut String) -> bool {
     ui.add(
         egui::TextEdit::singleline(value)
-            .desired_width(240.0)
+            .desired_width(ui.available_width().min(240.0))
             .hint_text("Any"),
     )
     .changed()
@@ -2662,7 +2929,7 @@ fn enum_combo<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &s
         .unwrap_or("—");
     egui::ComboBox::from_id_salt(ui.next_auto_id())
         .selected_text(selected)
-        .width(200.0)
+        .width(ui.available_width().min(200.0))
         .show_ui(ui, |ui| {
             for (option, label) in options {
                 ui.selectable_value(value, *option, *label);
@@ -2674,6 +2941,18 @@ fn enum_combo<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_clears_the_query_before_closing() {
+        let mut editor = SettingsEditor::default();
+        editor.toggle();
+        assert!(editor.is_open());
+        assert!(!editor.clear_search());
+        editor.search = "volume".to_string();
+        assert!(editor.clear_search());
+        assert!(editor.search.is_empty());
+        assert!(editor.is_open());
+    }
 
     #[test]
     fn levels_are_cumulative() {

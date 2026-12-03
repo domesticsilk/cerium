@@ -1374,7 +1374,7 @@ fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
-fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
+pub(super) fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     painter.line_segment(
         [center + Vec2::new(-4.0, -4.0), center + Vec2::new(4.0, 4.0)],
@@ -1386,7 +1386,7 @@ fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
-fn draw_search(painter: &Painter, center: Pos2, color: Color32) {
+pub(super) fn draw_search(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.3, color);
     painter.circle_stroke(center + Vec2::new(-1.0, -1.0), 4.2, stroke);
     painter.line_segment(

@@ -92,12 +92,14 @@ pub fn set_reduced_motion(ctx: &egui::Context, reduced: bool) {
     ctx.data_mut(|data| data.insert_temp(reduced_motion_id(), reduced));
 }
 
+pub fn reduced_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(reduced_motion_id()))
+        .unwrap_or(false)
+}
+
 /// Animation value that snaps when the reduced-motion setting is on.
 pub fn motion(ctx: &egui::Context, id: Id, on: bool, time: f32) -> f32 {
-    let reduced = ctx
-        .data(|data| data.get_temp::<bool>(reduced_motion_id()))
-        .unwrap_or(false);
-    if reduced {
+    if reduced_motion(ctx) {
         if on {
             1.0
         } else {

@@ -1803,7 +1803,11 @@ impl eframe::App for CeriumApp {
             }
             if self.settings_editor.is_open() {
                 if key == egui::Key::Escape {
-                    self.settings_editor.close();
+                    if !self.settings_editor.clear_search() {
+                        self.settings_editor.close();
+                    }
+                } else if key == egui::Key::F && modifiers.command {
+                    self.settings_editor.focus_search();
                 }
                 continue;
             }
