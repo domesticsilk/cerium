@@ -33,6 +33,7 @@ dfaf7df1305ae881232302ac012efb24db0aa324):
 
 Direct dependencies:
 - eframe / egui / egui_glow — MIT OR Apache-2.0
+- guth-wayland-dnd — MIT (Wayland file drops)
 - libmpv2 — MIT
 - raw-window-handle — MIT OR Apache-2.0
 - log — MIT OR Apache-2.0

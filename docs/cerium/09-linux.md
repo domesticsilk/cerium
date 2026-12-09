@@ -113,7 +113,8 @@ Paths come from:
 
 1. The XDG desktop portal file picker (`org.freedesktop.portal.FileChooser`) through `rfd` with
    the portal backend. This is the only picker on Wayland.
-2. Drag and drop (`winit::WindowEvent::DroppedFile`), including multiple files.
+2. Drag and drop (`winit::WindowEvent::DroppedFile` on X11; the Wayland data device on Wayland),
+   including multiple files.
 3. CLI arguments.
 
 No custom file browser, no recent-files database independent of the session file, no network
@@ -161,8 +162,9 @@ temporarily raises the floor to 640 × 400 and grows the window if it is smaller
   maximized state.
 - Fractional scaling comes from the compositor; egui receives the scale factor and the video
   target uses physical pixels. Test 100%, 125%, 150%, 200%.
-- Drag-and-drop and clipboard require the compositor protocols winit/egui use; verify on KDE
-  Plasma and GNOME.
+- Drag-and-drop on Wayland does not come from winit 0.30, which eframe still pins; the app
+  attaches `guth-wayland-dnd` to the window's `wl_display` and accepts `text/uri-list`. Verify on
+  KDE Plasma and GNOME. Clipboard text still goes through egui/arboard.
 - The XDG portal is the file picker. A missing portal is an error with a fallback only if a
   GTK file chooser is available; do not silently do nothing.
 - Always-on-top is not exposed by winit's Wayland backend. The pin control is absent on Wayland;

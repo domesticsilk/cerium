@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use guth_wayland_dnd::{DndEvent, DropCompletion, FileDnd};
 use raw_window_handle::HasDisplayHandle;
 
 use cerium::brand;
@@ -151,6 +152,8 @@ struct CeriumApp {
     inhibitor: Inhibitor,
     instance: Option<instance::Server>,
     mpris: Option<mpris::Service>,
+    /// Wayland delivers file drops outside winit 0.30, which eframe still uses.
+    dnd: Option<FileDnd>,
 }
 
 impl CeriumApp {
@@ -244,6 +247,13 @@ impl CeriumApp {
             .display_handle()
             .map(|handle| display_kind_from_raw(&handle.as_raw()))
             .unwrap_or(DisplayKind::None);
+        let dnd = FileDnd::attach(cc, {
+            let ctx = cc.egui_ctx.clone();
+            move || ctx.request_repaint()
+        });
+        if dnd.is_some() {
+            log::info!("native Wayland file drops attached");
+        }
 
         let mut startup_notice: Option<String> = playlist_notice;
         let session = match proc {
@@ -572,6 +582,7 @@ impl CeriumApp {
             inhibitor: Inhibitor::start(),
             instance,
             mpris: mpris::Service::start(),
+            dnd,
         };
         if !app.playlist.is_empty() {
             app.sync_playlist();
@@ -1895,7 +1906,7 @@ impl eframe::App for CeriumApp {
             }
         }
 
-        let dropped: Vec<PathBuf> = ui.input(|input| {
+        let mut dropped: Vec<PathBuf> = ui.input(|input| {
             input
                 .raw
                 .dropped_files
@@ -1903,6 +1914,32 @@ impl eframe::App for CeriumApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
+        if let Some(dnd) = &self.dnd {
+            for event in dnd.poll() {
+                match event {
+                    DndEvent::Dropped {
+                        paths,
+                        completion_id,
+                        actions,
+                        ..
+                    } => {
+                        if let Some(id) = completion_id {
+                            // The playlist only reads the files; never report a move.
+                            let finished = actions.allow_copy.then_some(DropCompletion::Copy);
+                            dnd.complete_drop_with_action(id, finished);
+                        }
+                        dropped.extend(paths);
+                    }
+                    DndEvent::DropFailed { reason } => {
+                        log::warn!("file drop failed: {reason}");
+                    }
+                    DndEvent::WorkerUnavailable { reason } => {
+                        log::warn!("Wayland file drops stopped: {reason}");
+                    }
+                    _ => {}
+                }
+            }
+        }
         if !dropped.is_empty() {
             let mut opened = false;
             if let Some(session) = &self.session {
