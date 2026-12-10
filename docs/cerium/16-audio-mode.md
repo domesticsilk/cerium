@@ -28,7 +28,8 @@ and inspected, not copied.
 | White turntable mock-up | Paper labels, fine mechanics, physical controls | Matte surfaces, 1 px hairlines, no glow, no fake skeuomorphism. |
 
 Cerium identity stays: Cerium Black, warm neutrals, Instrument Sans, IBM Plex Mono, amber as
-signal. No waveform, no visualiser, no spinning record, no blurred cover backdrop, no glass.
+signal. No waveform, no visualiser, no spinning record, no glass. The optional cover backdrop is
+a veiled surface, not a glow behind the sleeve.
 
 Dials: **ENERGY 1 / RHYTHM 1 / MOTION 2**. One object (the sleeve), one reading column, one
 quiet deck. The screen is deliberately calm; motion is short, purposeful and ease-out: the queue
@@ -57,7 +58,7 @@ Two breakpoints, driven by the space left after the 40 px title bar.
 └──────────────────────────┘
 ────────────────────────────────────────────────────────────
 00:42 ──────────────●────────────────────────── 03:58
-[shuffle] [repeat]      [prev] [play] [next]      [queue] [mute] [volume]
+[shuffle] [repeat] [backdrop]      [prev] [play] [next]      [queue] [mute] [volume]
 ```
 
 **Compact** (`< 620` wide or `< 300` high): 64–128 px art left, title/artist/album right,
@@ -117,10 +118,27 @@ Buttons are 32 px hit targets (play 36 px compact, 44 px wide), drawn with the e
 through `WidgetInfo`, with a focus ring and Enter activation. Queue rows are labelled buttons,
 scroll in one vertical `ScrollArea`, and keep the current row in view. Text is clipped with the
 existing `fit_text` helper; RTL uses `display_text`. Reduced motion turns the queue slide, the
-track and artwork entrance, the play/pause crossfade and every hover spring into instant cuts.
+track and artwork entrance, the backdrop fade, the play/pause crossfade and every hover spring
+into instant cuts.
 Audio mode keeps working at 360 × 260.
 
 Known limits: the last row of a very long queue is metadata-scanned only when it is drawn; an
 extracted cover is capped at 1024 px for display while the cache file keeps the full JPEG;
 embedded artwork in a format the `image` crate cannot decode (for example JPEG XL) falls back to
 the "Artwork unavailable" tile. These are honest boundaries, not placeholders.
+
+## 7. Backdrops
+
+Audio mode has three window backdrops, saved as `interface.audio_backdrop`:
+
+- **Cover blur** (default): the sleeve downscaled once to 32 × 32 and stretched cover-wise under
+  a 76 % theme veil. The blurred copy is a separate texture, so the sleeve stays sharp.
+- **Cover colour**: a vertical gradient from the cover's dominant colour, mixed 82 % into the
+  theme background.
+- **Plain**: the theme background.
+
+The backdrop covers the whole window, including the title bar, and is painted before the title
+so chrome stays on top. It fades in over 340 ms with the track entrance and on a mode change;
+reduced motion cuts it. A missing, loading or failed cover falls back to the plain theme. The
+deck's 32 px backdrop button cycles the three modes; Settings → Interface exposes the same
+choice.
