@@ -2396,6 +2396,68 @@ mod tests {
     }
 
     #[test]
+    fn settings_interface_section_exposes_the_audio_backdrop() {
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut settings = crate::settings::Settings::default();
+        let mut editor = super::settings::SettingsEditor::default();
+        editor.toggle();
+        let mut callbacks = callbacks();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let mut run = |events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            super::settings_page(
+                                ui,
+                                false,
+                                &mut callbacks,
+                                &mut editor,
+                                &mut settings,
+                                &PlaybackState::default(),
+                            );
+                        });
+                },
+            )
+        };
+        let nodes = accesskit_nodes(run(vec![]));
+        let rect = labeled(&nodes, "Interface")
+            .bounds()
+            .expect("Interface has no bounds");
+        let pos = egui::pos2(
+            ((rect.x0 + rect.x1) / 2.0) as f32,
+            ((rect.y0 + rect.y1) / 2.0) as f32,
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let output = run(vec![
+            egui::Event::PointerMoved(pos),
+            press(true),
+            press(false),
+        ]);
+        let nodes = accesskit_nodes(output);
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value().is_some_and(|value| value == "Audio backdrop")),
+            "missing Audio backdrop"
+        );
+    }
+
+    #[test]
     fn settings_controls_have_accesskit_labels() {
         let ctx = egui::Context::default();
         super::theme::install_fonts(&ctx);
