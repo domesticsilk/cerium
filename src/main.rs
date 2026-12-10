@@ -2064,6 +2064,7 @@ impl eframe::App for CeriumApp {
                 &mut self.thumbnails,
                 &mut self.media,
                 self.settings.interface.reduced_motion,
+                &mut self.settings.interface.audio_backdrop,
             );
         }
         if self.media_open {

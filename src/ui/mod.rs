@@ -16,7 +16,7 @@ use crate::playlist::Playlist;
 use crate::probe::Media;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
-use crate::settings::{PlaybackProfile, Settings, ShaderPreset};
+use crate::settings::{AudioBackdrop, PlaybackProfile, Settings, ShaderPreset};
 use crate::state::{
     view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, SubtitleStyle, View,
@@ -488,6 +488,7 @@ pub fn root_ui(
     thumbnails: &mut Thumbnailer,
     media: &mut Media,
     reduced_motion: bool,
+    audio_backdrop: &mut AudioBackdrop,
 ) {
     let ctx = ui.ctx().clone();
     media.poll(&ctx);
@@ -503,6 +504,10 @@ pub fn root_ui(
     }
 
     ui.painter().rect_filled(area, 0.0, theme::background());
+
+    if view == View::AudioOnly {
+        audio::backdrop(ui, area, state, media, *audio_backdrop);
+    }
 
     // Drag the empty surface of every non-player view to move the frameless
     // window; buttons added later keep their own clicks and drags.
@@ -1916,7 +1921,7 @@ mod tests {
         resize_direction, title_drag_rect, video_click_rect, window_button_rect, PIN_BUTTONS,
         PLAIN_BUTTONS, TITLE_BAR,
     };
-    use crate::settings::ShaderPreset;
+    use crate::settings::{AudioBackdrop, ShaderPreset};
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -2067,6 +2072,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
         let mut media = crate::probe::Media::new();
+        let mut backdrop = AudioBackdrop::Blur;
         let input = egui::RawInput {
             screen_rect: Some(window_area()),
             events,
@@ -2090,6 +2096,7 @@ mod tests {
                         thumbs,
                         &mut media,
                         false,
+                        &mut backdrop,
                     );
                 });
         });
@@ -2326,6 +2333,7 @@ mod tests {
         let mut callbacks = callbacks();
         let mut thumbs = Thumbnailer::new();
         let mut media = crate::probe::Media::new();
+        let mut backdrop = AudioBackdrop::Blur;
         let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -2344,6 +2352,7 @@ mod tests {
                         &mut thumbs,
                         &mut media,
                         false,
+                        &mut backdrop,
                     );
                 });
         });
@@ -2469,6 +2478,7 @@ mod tests {
         let mut callbacks = callbacks();
         let mut thumbs = Thumbnailer::new();
         let mut media = Media::new();
+        let mut backdrop = AudioBackdrop::Blur;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -2494,6 +2504,7 @@ mod tests {
                         &mut thumbs,
                         &mut media,
                         false,
+                        &mut backdrop,
                     );
                 });
         });
@@ -2566,6 +2577,7 @@ mod tests {
                         &mut thumbs,
                         &mut media,
                         false,
+                        &mut backdrop,
                     );
                 });
         });

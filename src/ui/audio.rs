@@ -3,12 +3,14 @@
 //! It shares the one `PlaybackState`, `Playlist` and callback path with video
 //! mode. Only the composition is different.
 
+use egui::epaint::Mesh;
 use egui::{Align, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use super::controls::{self, fit_text, short};
 use super::{display_text, theme, UiCallbacks};
 use crate::playlist::Playlist;
 use crate::probe::{Artwork, Media, TrackMeta};
+use crate::settings::AudioBackdrop;
 use crate::state::PlaybackState;
 use crate::thumbs::Thumbnailer;
 use crate::time::clock;
@@ -52,6 +54,77 @@ pub(crate) fn queue_open_id() -> Id {
 
 fn queue_fresh_id() -> Id {
     Id::unique("cerium-audio-queue-fresh")
+}
+
+/// The window-wide backdrop behind the sleeve. Painted by `root_ui` before the
+/// title bar so chrome stays readable on top.
+pub(crate) fn backdrop(
+    ui: &Ui,
+    area: Rect,
+    state: &PlaybackState,
+    media: &Media,
+    mode: AudioBackdrop,
+) {
+    if mode == AudioBackdrop::Plain || state.path.is_none() {
+        return;
+    }
+    let Some((blur, tint)) = media.backdrop() else {
+        return;
+    };
+    let key = format!("{:?}|{mode:?}|{:?}", state.path, blur.id());
+    let intro = entrance(ui, Id::unique("cerium-audio-backdrop-intro"), &key, 0.34);
+    let painter = ui.painter();
+    match mode {
+        AudioBackdrop::Blur => {
+            painter.image(
+                blur.id(),
+                area,
+                cover_uv(blur.size_vec2(), area.size()),
+                Color32::from_white_alpha((intro * 255.0).round() as u8),
+            );
+            // The veil is what keeps the title and transport readable over a
+            // bright sleeve; it never fades, so the image emerges from the
+            // theme instead of flashing.
+            painter.rect_filled(area, 0.0, with_alpha(theme::background(), 0.76));
+        }
+        AudioBackdrop::Color => {
+            let top = mix(tint, theme::background(), 0.82);
+            let top = mix(theme::background(), top, intro);
+            paint_gradient(painter, area, top, theme::background());
+        }
+        AudioBackdrop::Plain => {}
+    }
+}
+
+fn paint_gradient(painter: &egui::Painter, area: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(area.left_top(), top);
+    mesh.colored_vertex(area.right_top(), top);
+    mesh.colored_vertex(area.left_bottom(), bottom);
+    mesh.colored_vertex(area.right_bottom(), bottom);
+    mesh.indices.extend([0, 1, 2, 2, 1, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn cover_uv(texture: Vec2, area: Vec2) -> Rect {
+    let scale = (area.x / texture.x).max(area.y / texture.y);
+    let visible = area / scale;
+    let u = (visible.x / texture.x).clamp(0.0, 1.0);
+    let v = (visible.y / texture.y).clamp(0.0, 1.0);
+    Rect::from_min_max(
+        egui::pos2((1.0 - u) / 2.0, (1.0 - v) / 2.0),
+        egui::pos2((1.0 + u) / 2.0, (1.0 + v) / 2.0),
+    )
+}
+
+fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgb(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+    )
 }
 
 /// The whole audio screen below the title bar.
@@ -1012,4 +1085,35 @@ fn queue_row(
         (callbacks.on_playlist_select)(index);
     }
     rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_uv_crops_a_wide_cover_instead_of_stretching() {
+        let uv = cover_uv(Vec2::new(1000.0, 500.0), Vec2::splat(300.0));
+        assert!((uv.min.x - 0.25).abs() < 0.001);
+        assert!((uv.max.x - 0.75).abs() < 0.001);
+        assert!(uv.min.y.abs() < 0.001);
+        assert!((uv.max.y - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn cover_uv_crops_a_tall_cover() {
+        let uv = cover_uv(Vec2::new(500.0, 1000.0), Vec2::splat(300.0));
+        assert!(uv.min.x.abs() < 0.001);
+        assert!((uv.max.x - 1.0).abs() < 0.001);
+        assert!((uv.min.y - 0.25).abs() < 0.001);
+        assert!((uv.max.y - 0.75).abs() < 0.001);
+    }
+
+    #[test]
+    fn mix_hits_both_ends() {
+        let a = Color32::from_rgb(10, 20, 30);
+        let b = Color32::from_rgb(200, 210, 220);
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+    }
 }
