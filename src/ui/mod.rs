@@ -630,7 +630,16 @@ pub fn root_ui(
         if background.double_clicked() {
             (callbacks.on_fullscreen)();
         }
-        audio::audio_view(ui, area, state, playlist, media, callbacks, thumbnails);
+        audio::audio_view(
+            ui,
+            area,
+            state,
+            playlist,
+            media,
+            callbacks,
+            thumbnails,
+            audio_backdrop,
+        );
         surface_menu(
             &background,
             state,
@@ -2518,6 +2527,10 @@ mod tests {
                 "missing {expected}: {labels:?}"
             );
         }
+        assert!(
+            labels.iter().any(|label| label.starts_with("Backdrop:")),
+            "missing Backdrop: {labels:?}"
+        );
 
         let now_playing = nodes
             .iter()
@@ -2535,7 +2548,14 @@ mod tests {
         // The 360 px transport packs eight targets into one row; none may
         // steal another's clicks.
         let bounds = |label: &str| {
-            let node = labeled(&nodes, label);
+            let node = nodes
+                .iter()
+                .find(|node| {
+                    node.label().is_some_and(|value| {
+                        value == label || value.starts_with(&format!("{label}:"))
+                    })
+                })
+                .unwrap_or_else(|| panic!("no node for {label}"));
             node.bounds()
                 .unwrap_or_else(|| panic!("no bounds for {label}"))
         };
@@ -2544,6 +2564,8 @@ mod tests {
         };
         for (first, second) in [
             ("Shuffle", "Repeat"),
+            ("Repeat", "Backdrop"),
+            ("Backdrop", "Previous"),
             ("Previous", "Play"),
             ("Play", "Next"),
             ("Next", "Queue"),

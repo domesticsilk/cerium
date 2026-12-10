@@ -2050,6 +2050,7 @@ impl eframe::App for CeriumApp {
             }
         } else {
             let pin_supported = matches!(self.display, DisplayKind::X11(_));
+            let backdrop_before = self.settings.interface.audio_backdrop;
             root_ui(
                 ui,
                 &self.state,
@@ -2066,6 +2067,10 @@ impl eframe::App for CeriumApp {
                 self.settings.interface.reduced_motion,
                 &mut self.settings.interface.audio_backdrop,
             );
+            if self.settings.interface.audio_backdrop != backdrop_before {
+                self.settings_debounce.mark(Instant::now());
+                ctx.request_repaint_after(Duration::from_millis(350));
+            }
         }
         if self.media_open {
             media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);

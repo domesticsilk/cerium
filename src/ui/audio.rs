@@ -128,6 +128,7 @@ fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
 }
 
 /// The whole audio screen below the title bar.
+#[allow(clippy::too_many_arguments)]
 pub fn audio_view(
     ui: &mut Ui,
     area: Rect,
@@ -136,6 +137,7 @@ pub fn audio_view(
     media: &mut Media,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
+    backdrop: &mut AudioBackdrop,
 ) {
     if state.path.is_none() {
         return;
@@ -210,7 +212,9 @@ pub fn audio_view(
     // The compact sheet covers the transport completely; skipping it keeps
     // invisible controls from taking clicks meant for an empty queue area.
     if !(compact && panel.is_some()) {
-        transport(ui, content, compact, margin, state, callbacks, thumbnails);
+        transport(
+            ui, content, compact, margin, state, callbacks, thumbnails, backdrop,
+        );
     }
     if let Some(panel) = panel {
         let (slide, opacity) = if compact {
@@ -605,6 +609,7 @@ fn transport(
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
+    backdrop: &mut AudioBackdrop,
 ) {
     let left = content.left() + margin;
     let right = content.right() - margin;
@@ -691,11 +696,35 @@ fn transport(
     if loop_slot.clicked() {
         (callbacks.on_loop)(state.loop_mode.next());
     }
+    let repeat_center = loop_slot.rect.center();
     loop_slot.on_hover_text(match state.loop_mode {
         crate::state::LoopMode::Off => "Repeat: off",
         crate::state::LoopMode::File => "Repeat: file",
         crate::state::LoopMode::Playlist => "Repeat: queue",
     });
+
+    let backdrop_center = egui::pos2(repeat_center.x + 40.0, row_y);
+    let backdrop_label = format!("Backdrop: {}", backdrop.label());
+    let backdrop_slot = ui.interact(
+        Rect::from_center_size(backdrop_center, Vec2::splat(32.0)),
+        ui.scope_id().with("audio-backdrop"),
+        Sense::click(),
+    );
+    backdrop_slot
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &backdrop_label));
+    controls::draw_slot(ui, &backdrop_slot, 1.0);
+    draw_backdrop(
+        ui.painter(),
+        backdrop_slot.rect.center(),
+        theme::foreground(),
+    );
+    if backdrop_slot.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if backdrop_slot.clicked() {
+        *backdrop = backdrop.next_mode();
+    }
+    backdrop_slot.on_hover_text(&backdrop_label);
 
     let step = if compact { 36.0 } else { 48.0 };
     let previous = controls::slot(
@@ -836,6 +865,18 @@ fn draw_skip(painter: &egui::Painter, center: egui::Pos2, previous: bool, color:
         1.0,
         color,
     );
+}
+
+fn draw_backdrop(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let back = Rect::from_center_size(center + Vec2::new(-2.0, -2.0), Vec2::new(12.0, 10.0));
+    painter.rect_stroke(
+        back,
+        2.0,
+        Stroke::new(1.0, color.gamma_multiply(0.55)),
+        StrokeKind::Inside,
+    );
+    let front = Rect::from_center_size(center + Vec2::new(2.0, 2.0), Vec2::new(12.0, 10.0));
+    painter.rect_filled(front, 2.0, color);
 }
 
 fn queue_panel(
