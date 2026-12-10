@@ -30,9 +30,16 @@ and inspected, not copied.
 Cerium identity stays: Cerium Black, warm neutrals, Instrument Sans, IBM Plex Mono, amber as
 signal. No waveform, no visualiser, no spinning record, no blurred cover backdrop, no glass.
 
-Dials: **ENERGY 1 / RHYTHM 1 / MOTION 1**. One object (the sleeve), one reading column, one
-quiet deck. The screen is deliberately calm; the only motion is the existing hover spring and
-the seek preview, so nothing competes with the music.
+Dials: **ENERGY 1 / RHYTHM 1 / MOTION 2**. One object (the sleeve), one reading column, one
+quiet deck. The screen is deliberately calm; motion is short, purposeful and ease-out: the queue
+column slides and fades in (compact sheet rises opaque), a new track settles its sleeve and liner
+notes, artwork fades onto its frame, and play/pause crossfades. Nothing loops, nothing decorates
+the music.
+
+Motion is part of the screen, not a layer on top of it. Durations stay between 120 ms for a
+hover and 340 ms for a track change. The compact queue is a full sheet, so it rises with an
+opaque surface instead of fading through the sleeve. Every transition snaps to its end state
+when reduced motion is on.
 
 ## 3. Layout
 
@@ -109,8 +116,9 @@ the session. A missing tag falls back to the file name; a failed read shows the 
 Buttons are 32 px hit targets (play 36 px compact, 44 px wide), drawn with the existing icon language, labelled
 through `WidgetInfo`, with a focus ring and Enter activation. Queue rows are labelled buttons,
 scroll in one vertical `ScrollArea`, and keep the current row in view. Text is clipped with the
-existing `fit_text` helper; RTL uses `display_text`. Reduced motion removes the hover springs
-and there is no other animation to disable. Audio mode keeps working at 360 × 260.
+existing `fit_text` helper; RTL uses `display_text`. Reduced motion turns the queue slide, the
+track and artwork entrance, the play/pause crossfade and every hover spring into instant cuts.
+Audio mode keeps working at 360 × 260.
 
 Known limits: the last row of a very long queue is metadata-scanned only when it is drawn; an
 extracted cover is capped at 1024 px for display while the cache file keeps the full JPEG;

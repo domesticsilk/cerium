@@ -16,6 +16,36 @@ use crate::time::clock;
 const TRANSPORT: f32 = 104.0;
 const QUEUE_ROW: f32 = 50.0;
 
+fn with_alpha(color: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// 0 to 1 ease-out for the first frames of a new key, and 1.0 as soon as the
+/// motion is off. Track changes and late artwork both arrive through here.
+fn entrance(ui: &Ui, id: Id, key: &str, duration: f32) -> f32 {
+    if super::reduced_motion(ui.ctx()) {
+        return 1.0;
+    }
+    let now = ui.input(|input| input.time);
+    let start = ui.data_mut(|data| match data.get_temp::<(String, f64)>(id) {
+        Some((stored, at)) if stored == key => at,
+        _ => {
+            data.insert_temp(id, (key.to_owned(), now));
+            now
+        }
+    });
+    let progress = ((now - start) as f32 / duration).clamp(0.0, 1.0);
+    if progress < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    egui::emath::easing::cubic_out(progress)
+}
+
 pub(crate) fn queue_open_id() -> Id {
     Id::unique("cerium-audio-queue")
 }
@@ -50,12 +80,19 @@ pub fn audio_view(
 
     // Wide windows give the queue its own column so notes are never hidden
     // under it; compact windows cannot spare the width, so the panel becomes
-    // a sheet over the sleeve.
+    // a sheet over the sleeve. The panel's arrival also drives the notes
+    // width, so opening it squeezes the liner notes instead of cutting them.
     let open = ui.data(|data| data.get_temp::<bool>(queue_open_id()).unwrap_or(false));
+    let appear = super::motion(
+        ui.ctx(),
+        queue_open_id().with("appear"),
+        open,
+        if compact { 0.26 } else { 0.22 },
+    );
     // A compact queue is a full sheet under the title bar: one row above the
     // transport would be useless at 260 px tall, and insets would let the
     // sleeve peek around the edge.
-    let panel = open.then(|| {
+    let panel = (open || appear > 0.001).then(|| {
         if compact {
             Rect::from_min_max(content.min, content.max)
         } else {
@@ -69,26 +106,61 @@ pub fn audio_view(
     let mut notes = stage;
     if let Some(panel) = panel {
         if !compact {
-            notes = notes.with_max_x(panel.left() - 12.0);
+            let width = stage.right() - panel.left();
+            notes = notes.with_max_x(stage.right() - width * appear - 12.0 * appear);
         }
     }
 
+    let intro = state
+        .path
+        .as_deref()
+        .map(|path| {
+            entrance(
+                ui,
+                Id::unique("cerium-audio-track-intro"),
+                &path.to_string_lossy(),
+                0.34,
+            )
+        })
+        .unwrap_or(1.0);
+    ui.set_opacity(intro);
     artwork_block(
         ui,
-        notes,
+        notes.translate(Vec2::new(0.0, (1.0 - intro) * 8.0)),
         state,
         compact || (panel.is_some() && notes.width() < 460.0),
         media,
         playlist,
         callbacks,
     );
+    ui.set_opacity(1.0);
     // The compact sheet covers the transport completely; skipping it keeps
     // invisible controls from taking clicks meant for an empty queue area.
-    if !(compact && open) {
+    if !(compact && panel.is_some()) {
         transport(ui, content, compact, margin, state, callbacks, thumbnails);
     }
     if let Some(panel) = panel {
-        queue_panel(ui, panel, compact, state, playlist, media, callbacks);
+        let (slide, opacity) = if compact {
+            // The sheet is opaque while it rises: a fading full-screen panel
+            // would let the sleeve and title read through it.
+            (Vec2::new(0.0, (1.0 - appear) * 36.0), 1.0)
+        } else {
+            (
+                Vec2::new((1.0 - appear) * 20.0, 0.0),
+                (appear * 1.8).min(1.0),
+            )
+        };
+        ui.set_opacity(opacity);
+        queue_panel(
+            ui,
+            panel.translate(slide),
+            compact,
+            state,
+            playlist,
+            media,
+            callbacks,
+        );
+        ui.set_opacity(1.0);
     }
 }
 
@@ -386,6 +458,16 @@ fn technical_line(state: &PlaybackState, extension: &str) -> String {
 }
 
 fn cover_tile(ui: &mut Ui, rect: Rect, cover: Artwork<'_>, extension: &str) {
+    // Artwork arrives asynchronously, so it settles in instead of popping.
+    let appear = match &cover {
+        Artwork::Ready(texture) => entrance(
+            ui,
+            Id::unique("cerium-audio-cover-intro"),
+            &format!("{:?}", texture.id()),
+            0.3,
+        ),
+        _ => 1.0,
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, theme::raised());
     painter.rect_stroke(
@@ -396,8 +478,11 @@ fn cover_tile(ui: &mut Ui, rect: Rect, cover: Artwork<'_>, extension: &str) {
     );
     match cover {
         Artwork::Ready(texture) => {
+            let mut painter = painter.clone();
+            painter.multiply_opacity(appear);
             let size = texture.size_vec2();
-            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let settle = 1.0 + (1.0 - appear) * 0.02;
+            let scale = (rect.width() / size.x).min(rect.height() / size.y) * settle;
             let fitted = Rect::from_center_size(rect.center(), size * scale);
             painter.image(
                 texture.id(),
@@ -615,25 +700,38 @@ fn play_button(ui: &mut Ui, center: egui::Pos2, playing: bool, compact: bool) ->
         )
     });
     let hover = super::motion(ui.ctx(), id.with("hover"), response.hovered(), 0.12);
+    let press = super::motion(
+        ui.ctx(),
+        id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.09,
+    );
+    let blend = super::motion(ui.ctx(), id.with("playing"), playing, 0.18);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let painter = ui.painter();
-    let radius = size / 2.0 + hover * 1.0;
+    let radius = size / 2.0 + hover * 1.0 - press * 1.2;
     painter.circle_filled(center, radius, theme::raised());
     painter.circle_stroke(
         center,
         radius - 0.5,
         Stroke::new(1.0, theme::hairline_strong()),
     );
-    if playing {
-        controls::draw_pause(painter, center, size * 0.34, theme::foreground());
-    } else {
+    if blend < 0.999 {
         controls::draw_play(
             painter,
             center + Vec2::new(1.0, 0.0),
             size * 0.38,
-            theme::foreground(),
+            controls::fade(theme::foreground(), 1.0 - blend),
+        );
+    }
+    if blend > 0.001 {
+        controls::draw_pause(
+            painter,
+            center,
+            size * 0.34,
+            controls::fade(theme::foreground(), blend),
         );
     }
     if response.has_focus() {
@@ -716,10 +814,15 @@ fn queue_panel(
     );
     let close = child.interact(close_rect, child.scope_id().with("close"), Sense::click());
     close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close queue"));
+    let close_hover = super::motion(child.ctx(), close.id.with("hover"), close.hovered(), 0.12);
+    if close_hover > 0.001 {
+        child.painter().circle_filled(
+            close_rect.center(),
+            13.0,
+            with_alpha(theme::raised(), close_hover),
+        );
+    }
     if close.hovered() {
-        child
-            .painter()
-            .circle_filled(close_rect.center(), 13.0, theme::raised());
         child.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     controls::draw_close(child.painter(), close_rect.center(), theme::secondary());
@@ -829,20 +932,30 @@ fn queue_row(
         format!("{title} · {subtitle}")
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    let hover = super::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        0.12,
+    );
+    if hover > 0.001 {
+        ui.painter()
+            .rect_filled(rect, 6.0, with_alpha(theme::raised(), hover));
+    }
     if response.hovered() {
-        ui.painter().rect_filled(rect, 6.0, theme::raised());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     controls::focus_ring(ui, &response, 6.0, 1.0);
+    let marker = super::motion(ui.ctx(), response.id.with("current"), current, 0.2);
     let painter = ui.painter();
-    if current {
+    if marker > 0.001 {
         painter.rect_filled(
             Rect::from_min_max(
                 egui::pos2(rect.left() + 2.0, rect.top() + 10.0),
                 egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0),
             ),
             1.0,
-            theme::accent(),
+            with_alpha(theme::accent(), marker),
         );
     }
     let text_left = rect.left() + 14.0;
