@@ -108,6 +108,8 @@ fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, crate::state::CeriumError
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
     TogglePlay,
+    NextTrack,
+    PreviousTrack,
     Stop,
     SeekBack,
     SeekForward,
@@ -153,6 +155,8 @@ pub enum Action {
 impl Action {
     pub const ALL: &'static [Action] = &[
         Self::TogglePlay,
+        Self::NextTrack,
+        Self::PreviousTrack,
         Self::Stop,
         Self::SeekBack,
         Self::SeekForward,
@@ -198,6 +202,8 @@ impl Action {
     pub fn config_name(self) -> &'static str {
         match self {
             Self::TogglePlay => "play_pause",
+            Self::NextTrack => "next_track",
+            Self::PreviousTrack => "previous_track",
             Self::Stop => "stop",
             Self::SeekBack => "seek_back",
             Self::SeekForward => "seek_forward",
@@ -244,6 +250,8 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Self::TogglePlay => "Play / pause",
+            Self::NextTrack => "Next track",
+            Self::PreviousTrack => "Previous track",
             Self::Stop => "Stop",
             Self::SeekBack => "Seek back",
             Self::SeekForward => "Seek forward",
@@ -290,6 +298,8 @@ impl Action {
     pub fn defaults(self) -> &'static [&'static str] {
         match self {
             Self::TogglePlay => &["Space"],
+            Self::NextTrack => &["Shift+Period"],
+            Self::PreviousTrack => &["Shift+Comma"],
             Self::Stop => &["S"],
             Self::SeekBack => &["Left"],
             Self::SeekForward => &["Right"],

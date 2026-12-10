@@ -13,6 +13,19 @@ pub fn fade(color: Color32, opacity: f32) -> Color32 {
     color.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
 
+/// Custom-painted controls get no focus outline from egui; keyboard users
+/// would otherwise have no idea where Tab landed.
+pub(crate) fn focus_ring(ui: &Ui, response: &Response, corner: f32, opacity: f32) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.0),
+            corner,
+            Stroke::new(1.5, fade(theme::accent(), opacity)),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// A black wash that keeps chrome legible over bright video. Three stops read
 /// softer than a straight linear ramp.
 pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
@@ -419,7 +432,7 @@ fn loop_popup(
     });
 }
 
-fn seek_bar(
+pub(crate) fn seek_bar(
     ui: &mut Ui,
     rect: Rect,
     state: &PlaybackState,
@@ -622,10 +635,11 @@ fn seek_bar(
             }
         }
     }
+    focus_ring(ui, &response, 4.0, opacity);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn volume(
+pub(crate) fn volume(
     ui: &mut Ui,
     right: f32,
     row_y: f32,
@@ -636,7 +650,7 @@ fn volume(
 ) {
     let volume_max = state.volume_max.max(1.0);
     // Group width: 30 for the mute slot, 4 gap, then the level.
-    let width = if compact { 48.0 } else { 70.0 };
+    let width = if compact { 36.0 } else { 70.0 };
     let bar = Rect::from_min_size(
         egui::pos2(right - width, row_y - 10.0),
         Vec2::new(width, 20.0),
@@ -709,6 +723,7 @@ fn volume(
             fade(Color32::WHITE, opacity * grow),
         );
     }
+    focus_ring(ui, &response, 4.0, opacity);
 }
 
 fn audio_popup(
@@ -849,7 +864,7 @@ fn style_slider<Num: egui::emath::Numeric>(
     .inner
 }
 
-fn slot(ui: &mut Ui, id: &str, label: &str, center: Pos2) -> Response {
+pub(crate) fn slot(ui: &mut Ui, id: &str, label: &str, center: Pos2) -> Response {
     let response = ui.interact(
         Rect::from_center_size(center, Vec2::splat(32.0)),
         ui.scope_id().with(id),
@@ -859,7 +874,7 @@ fn slot(ui: &mut Ui, id: &str, label: &str, center: Pos2) -> Response {
     response
 }
 
-fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
+pub(crate) fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
     if response.hovered() {
         ui.painter().circle_filled(
             response.rect.center(),
@@ -867,6 +882,7 @@ fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
             fade(Color32::from_white_alpha(24), opacity),
         );
     }
+    focus_ring(ui, response, 8.0, opacity);
 }
 
 /// Case-insensitive file-name match for the playlist filter.
@@ -1192,7 +1208,7 @@ fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {
     ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * duration
 }
 
-fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
+pub(crate) fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     let half = height / 2.0;
     painter.add(Shape::convex_polygon(
         vec![
@@ -1205,7 +1221,7 @@ fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     ));
 }
 
-fn draw_pause(painter: &Painter, center: Pos2, height: f32, color: Color32) {
+pub(crate) fn draw_pause(painter: &Painter, center: Pos2, height: f32, color: Color32) {
     let bar = Vec2::new(4.0, height);
     painter.rect_filled(
         Rect::from_center_size(center + Vec2::new(-4.5, 0.0), bar),
@@ -1275,7 +1291,7 @@ fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
-fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: Color32) {
+pub(crate) fn draw_loop(painter: &Painter, center: Pos2, active: bool, file: bool, color: Color32) {
     // Circular two-arrow repeat from the supplied SVG.
     let texture = loop_texture(painter.ctx());
     let rect = Rect::from_center_size(center, Vec2::splat(16.0));
@@ -1323,7 +1339,7 @@ fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {
     painter.text(center, Align2::CENTER_CENTER, "CC", theme::mono(9.5), color);
 }
 
-fn draw_shuffle(painter: &Painter, center: Pos2, active: bool, color: Color32) {
+pub(crate) fn draw_shuffle(painter: &Painter, center: Pos2, active: bool, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     for from_y in [-4.0, 4.0] {
         let from = center + Vec2::new(-6.0, from_y);
@@ -1338,7 +1354,7 @@ fn draw_shuffle(painter: &Painter, center: Pos2, active: bool, color: Color32) {
     }
 }
 
-fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
+pub(crate) fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5, color);
     for offset in [-4.5, 0.0, 4.5] {
         painter.line_segment(
@@ -1351,7 +1367,7 @@ fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
-fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
+pub(crate) fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     painter.line_segment(
         [center + Vec2::new(-4.0, -4.0), center + Vec2::new(4.0, 4.0)],

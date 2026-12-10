@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod controls;
 pub mod gallery;
 pub mod settings;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::playlist::Playlist;
+use crate::probe::Media;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
 use crate::settings::{PlaybackProfile, Settings, ShaderPreset};
@@ -28,6 +30,8 @@ type TrackCallback = Box<dyn FnMut(&str, i64)>;
 
 pub struct UiCallbacks {
     pub on_toggle_play: Box<dyn FnMut()>,
+    pub on_next: Box<dyn FnMut()>,
+    pub on_previous: Box<dyn FnMut()>,
     pub on_seek: Box<dyn FnMut(f64)>,
     pub on_volume: Box<dyn FnMut(f64)>,
     pub on_mute: Box<dyn FnMut()>,
@@ -380,6 +384,7 @@ fn window_buttons(
             theme::foreground()
         };
         draw_window_icon(&painter, rect, kind, maximized, fade(color, opacity));
+        controls::focus_ring(ui, &response, 0.0, opacity);
         if response.clicked() {
             match kind {
                 WindowButton::Pin => (callbacks.on_pin)(),
@@ -419,6 +424,11 @@ fn chrome_opacity(
     area: Rect,
     reduced_motion: bool,
 ) -> f32 {
+    // The audio deck is the whole interface, not chrome over a picture; it
+    // never fades out.
+    if view_for_state(state) == View::AudioOnly {
+        return 1.0;
+    }
     let now = Instant::now();
     let pointer = ctx.input(|input| input.pointer.latest_pos());
     let waking = ctx.input(|input| !input.events.is_empty())
@@ -474,9 +484,11 @@ pub fn root_ui(
     pin_supported: bool,
     recents: &[RecentFile],
     thumbnails: &mut Thumbnailer,
+    media: &mut Media,
     reduced_motion: bool,
 ) {
     let ctx = ui.ctx().clone();
+    media.poll(&ctx);
     let area = ui.available_rect_before_wrap();
     let stage = stage_rect(area);
     let view = view_for_state(state);
@@ -608,19 +620,10 @@ pub fn root_ui(
         if background.drag_started() && !fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        audio_art(ui, stage, &title);
-        let transport_y = if stage.height() < 240.0 {
-            stage.bottom() - 30.0
-        } else {
-            stage.center().y + 42.0
-        };
-        controls::center_transport(
-            ui,
-            egui::pos2(stage.center().x, transport_y),
-            state.playing,
-            opacity,
-            callbacks,
-        );
+        if background.double_clicked() {
+            (callbacks.on_fullscreen)();
+        }
+        audio::audio_view(ui, area, state, playlist, media, callbacks, thumbnails);
         surface_menu(
             &background,
             state,
@@ -638,7 +641,7 @@ pub fn root_ui(
         error_state(ui, area, state, callbacks, keep_frame);
     }
 
-    if matches!(view, View::Video | View::AudioOnly) {
+    if view == View::Video {
         controls::bottom_bar(
             ui,
             area,
@@ -1178,47 +1181,6 @@ fn shadowed_text(
     painter.text(pos, Align2::LEFT_TOP, text, font, color);
 }
 
-fn audio_art(ui: &Ui, stage: Rect, title: &str) {
-    let center = stage.center();
-    let painter = ui.painter();
-    if stage.height() >= 240.0 {
-        waveform(
-            painter,
-            egui::pos2(center.x, center.y - 108.0),
-            theme::tertiary(),
-        );
-        painter.text(
-            egui::pos2(center.x, center.y - 54.0),
-            Align2::CENTER_CENTER,
-            title,
-            theme::display(22.0),
-            theme::foreground(),
-        );
-        painter.text(
-            egui::pos2(center.x, center.y - 31.0),
-            Align2::CENTER_CENTER,
-            "Audio file",
-            theme::sans(11.5),
-            theme::tertiary(),
-        );
-    } else {
-        painter.text(
-            egui::pos2(center.x, stage.top() + 22.0),
-            Align2::CENTER_CENTER,
-            title,
-            theme::display(18.0),
-            theme::foreground(),
-        );
-        painter.text(
-            egui::pos2(center.x, stage.top() + 42.0),
-            Align2::CENTER_CENTER,
-            "Audio file",
-            theme::sans(11.5),
-            theme::tertiary(),
-        );
-    }
-}
-
 fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[RecentFile]) {
     let center = area.center();
     let compact = area.width() < 440.0 || area.height() < 360.0;
@@ -1642,18 +1604,6 @@ fn mask_corners(ui: &Ui, area: Rect) {
     }
 }
 
-fn waveform(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let heights = [8.0, 16.0, 28.0, 38.0, 26.0, 14.0, 8.0];
-    for (index, height) in heights.iter().enumerate() {
-        let x = center.x + (index as f32 - 3.0) * 8.0;
-        painter.rect_filled(
-            Rect::from_center_size(egui::pos2(x, center.y), Vec2::new(3.0, *height)),
-            1.5,
-            color,
-        );
-    }
-}
-
 fn film(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let rect = Rect::from_center_size(center, Vec2::new(46.0, 34.0));
     painter.rect_stroke(rect, 7.0, Stroke::new(1.5, color), StrokeKind::Inside);
@@ -2011,6 +1961,7 @@ mod tests {
             playing: true,
             path: Some(PathBuf::from("clip.mkv")),
             phase: Phase::Ready,
+            has_video: true,
             ..Default::default()
         };
         let mut opacity = 1.0;
@@ -2113,6 +2064,7 @@ mod tests {
         thumbs: &mut crate::thumbs::Thumbnailer,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        let mut media = crate::probe::Media::new();
         let input = egui::RawInput {
             screen_rect: Some(window_area()),
             events,
@@ -2134,6 +2086,7 @@ mod tests {
                         true,
                         &[],
                         thumbs,
+                        &mut media,
                         false,
                     );
                 });
@@ -2270,6 +2223,8 @@ mod tests {
     fn callbacks() -> super::UiCallbacks {
         super::UiCallbacks {
             on_toggle_play: Box::new(|| {}),
+            on_next: Box::new(|| {}),
+            on_previous: Box::new(|| {}),
             on_seek: Box::new(|_| {}),
             on_volume: Box::new(|_| {}),
             on_mute: Box::new(|| {}),
@@ -2368,6 +2323,7 @@ mod tests {
         playlist.push(PathBuf::from("clip.mkv"));
         let mut callbacks = callbacks();
         let mut thumbs = Thumbnailer::new();
+        let mut media = crate::probe::Media::new();
         let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -2384,6 +2340,7 @@ mod tests {
                         true,
                         &[],
                         &mut thumbs,
+                        &mut media,
                         false,
                     );
                 });
@@ -2471,5 +2428,147 @@ mod tests {
         };
         assert_eq!(view_for_state(&state), View::AudioOnly);
         assert_eq!(accent(), egui::Color32::from_hex("#D9A441").unwrap());
+    }
+
+    #[test]
+    fn audio_transport_and_queue_stay_accessible_at_minimum_size() {
+        use crate::playlist::Playlist;
+        use crate::probe::Media;
+        use crate::state::TrackInfo;
+        use crate::thumbs::Thumbnailer;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let state = PlaybackState {
+            path: Some(PathBuf::from("song.flac")),
+            phase: Phase::Ready,
+            duration: 187.0,
+            has_cover: true,
+            track_title: "A title long enough to need fitting in the compact layout".into(),
+            track_artist: "The Artist".into(),
+            track_album: "The Album".into(),
+            audio_tracks: vec![TrackInfo {
+                id: 1,
+                title: String::new(),
+                lang: String::new(),
+                codec: "flac".into(),
+                channels: 2,
+                external: false,
+                forced: false,
+                default: true,
+            }],
+            ..Default::default()
+        };
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("song.flac"));
+        playlist.push(PathBuf::from("next.mkv"));
+        let mut callbacks = callbacks();
+        let mut thumbs = Thumbnailer::new();
+        let mut media = Media::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(360.0, 260.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input.clone(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    super::root_ui(
+                        ui,
+                        &state,
+                        &playlist,
+                        ShaderPreset::Off,
+                        &mut callbacks,
+                        None,
+                        false,
+                        false,
+                        true,
+                        &[],
+                        &mut thumbs,
+                        &mut media,
+                        false,
+                    );
+                });
+        });
+        let nodes = accesskit_nodes(output);
+        let labels = accesskit_labels(&nodes);
+        for expected in [
+            "Play", "Previous", "Next", "Queue", "Shuffle", "Repeat", "Volume", "Mute",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing {expected}: {labels:?}"
+            );
+        }
+
+        let now_playing = nodes
+            .iter()
+            .find(|node| {
+                node.value()
+                    .is_some_and(|value| value.starts_with("Now playing:"))
+            })
+            .expect("missing now-playing label");
+        assert_eq!(now_playing.role(), egui::Role::Label);
+        let spoken = now_playing.value().unwrap();
+        assert!(spoken.contains("A title long enough to need fitting in the compact layout"));
+        assert!(spoken.contains("The Artist"));
+        assert!(spoken.contains("The Album"));
+
+        // The 360 px transport packs eight targets into one row; none may
+        // steal another's clicks.
+        let bounds = |label: &str| {
+            let node = labeled(&nodes, label);
+            node.bounds()
+                .unwrap_or_else(|| panic!("no bounds for {label}"))
+        };
+        let overlaps = |a: egui::accesskit::Rect, b: egui::accesskit::Rect| {
+            a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+        };
+        for (first, second) in [
+            ("Shuffle", "Repeat"),
+            ("Previous", "Play"),
+            ("Play", "Next"),
+            ("Next", "Queue"),
+            ("Queue", "Mute"),
+            ("Mute", "Volume"),
+        ] {
+            assert!(
+                !overlaps(bounds(first), bounds(second)),
+                "{first} overlaps {second}"
+            );
+        }
+
+        // An open compact sheet intentionally hides the transport; only the
+        // queue and its close control stay interactive.
+        ctx.data_mut(|data| data.insert_temp(super::audio::queue_open_id(), true));
+        let output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    super::root_ui(
+                        ui,
+                        &state,
+                        &playlist,
+                        ShaderPreset::Off,
+                        &mut callbacks,
+                        None,
+                        false,
+                        false,
+                        true,
+                        &[],
+                        &mut thumbs,
+                        &mut media,
+                        false,
+                    );
+                });
+        });
+        let labels = accesskit_labels(&accesskit_nodes(output));
+        assert!(labels.iter().any(|label| label == "Close queue"));
+        assert!(!labels.iter().any(|label| label == "Play"));
     }
 }

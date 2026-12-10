@@ -163,6 +163,18 @@ impl Playlist {
         self.current.unwrap_or(0)
     }
 
+    /// The next entry in queue order; `None` at the end. Shuffle picks its
+    /// own index, so this stays the honest linear neighbour.
+    pub fn next_index(&self) -> Option<usize> {
+        let next = self.current?.checked_add(1)?;
+        (next < self.files.len()).then_some(next)
+    }
+
+    /// The previous entry in queue order; `None` at the first entry.
+    pub fn previous_index(&self) -> Option<usize> {
+        self.current?.checked_sub(1)
+    }
+
     pub fn advance(&mut self) -> Option<PathBuf> {
         let next = self.current.and_then(|c| c.checked_add(1))?;
         let path = self.files.get(next)?.clone();
@@ -229,6 +241,29 @@ mod tests {
         let expanded = expand_playlists(vec![list]).unwrap();
         assert_eq!(expanded, entries);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn next_and_previous_follow_queue_order_without_wrapping() {
+        let mut p = Playlist::new();
+        assert_eq!(p.next_index(), None);
+        assert_eq!(p.previous_index(), None);
+
+        for name in ["a.mp3", "b.mkv", "c.flac"] {
+            p.push(PathBuf::from(name));
+        }
+        assert_eq!(p.next_index(), Some(1));
+        assert_eq!(p.previous_index(), None);
+        p.select(1);
+        assert_eq!(p.next_index(), Some(2));
+        assert_eq!(p.previous_index(), Some(0));
+        p.select(2);
+        assert_eq!(p.next_index(), None);
+        assert_eq!(p.previous_index(), Some(1));
+
+        // A mixed audio/video queue is still one queue.
+        p.replace(vec![PathBuf::from("song.flac"), PathBuf::from("clip.mkv")]);
+        assert_eq!(p.next_index(), Some(1));
     }
 
     #[test]

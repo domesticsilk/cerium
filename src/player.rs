@@ -172,6 +172,9 @@ impl Player {
         self.mpv
             .command("loadfile", &[&name, "replace"])
             .map_err(CeriumError::engine)?;
+        // mpv keeps `pause` across files; the pause it set at EOF would
+        // otherwise freeze the next queue entry. A load always plays.
+        let _ = self.mpv.set_property("pause", false);
 
         state.phase = Phase::Loading;
         state.pending_path = Some(path.to_path_buf());
@@ -1255,6 +1258,17 @@ mod tests {
         let mut state = PlaybackState::default();
         player.load(&wav, &mut state).unwrap();
         assert_eq!(player.handle().get_property::<f64>("speed").unwrap(), 1.0);
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn loading_a_file_clears_the_end_of_file_pause() {
+        let mut player = Player::new().unwrap();
+        player.handle_mut().set_property("pause", true).unwrap();
+        let wav = silent_wav();
+        let mut state = PlaybackState::default();
+        player.load(&wav, &mut state).unwrap();
+        assert!(!player.handle().get_property::<bool>("pause").unwrap());
         let _ = std::fs::remove_file(&wav);
     }
 

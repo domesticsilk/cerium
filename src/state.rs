@@ -728,7 +728,7 @@ pub fn view_for_state(state: &PlaybackState) -> View {
     if state.path.is_none() {
         return View::Empty;
     }
-    if state.has_video || state.has_cover {
+    if state.has_video {
         View::Video
     } else {
         View::AudioOnly
@@ -941,8 +941,9 @@ mod tests {
         state.has_video = false;
         assert_eq!(view_for_state(&state), View::AudioOnly);
 
+        // A cover is artwork, not a video track.
         state.has_cover = true;
-        assert_eq!(view_for_state(&state), View::Video);
+        assert_eq!(view_for_state(&state), View::AudioOnly);
     }
 
     #[test]

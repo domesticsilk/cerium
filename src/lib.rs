@@ -6,6 +6,7 @@ pub mod instance;
 pub mod mpris;
 pub mod player;
 pub mod playlist;
+pub mod probe;
 pub mod render;
 pub mod screenshot;
 pub mod session;

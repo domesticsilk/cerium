@@ -16,6 +16,7 @@ use cerium::instance;
 use cerium::mpris;
 use cerium::player::Player;
 use cerium::playlist::Playlist;
+use cerium::probe::Media;
 use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
@@ -23,7 +24,8 @@ use cerium::session::{
 use cerium::settings::schema::PROFILE_LIMIT;
 use cerium::settings::{store, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
-    speed_step, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState, SubtitleStyle,
+    speed_step, view_for_state, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState,
+    SubtitleStyle, View,
 };
 use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
@@ -35,6 +37,8 @@ use cerium::ui::{
 
 enum Command {
     TogglePlay,
+    Next,
+    Previous,
     Stop,
     Seek(f64),
     Volume(f64),
@@ -149,6 +153,7 @@ struct CeriumApp {
     profile_name: String,
     restart_requested: bool,
     thumbnails: Thumbnailer,
+    media: Media,
     inhibitor: Inhibitor,
     instance: Option<instance::Server>,
     mpris: Option<mpris::Service>,
@@ -340,6 +345,14 @@ impl CeriumApp {
             on_toggle_play: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::TogglePlay)
+            }),
+            on_next: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Next)
+            }),
+            on_previous: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Previous)
             }),
             on_seek: Box::new({
                 let q = queue.clone();
@@ -579,6 +592,7 @@ impl CeriumApp {
             profile_name: String::new(),
             restart_requested: false,
             thumbnails: Thumbnailer::new(),
+            media: Media::new(),
             inhibitor: Inhibitor::start(),
             instance,
             mpris: mpris::Service::start(),
@@ -1026,23 +1040,10 @@ impl CeriumApp {
                 mpris::Request::PlayPause => self.queue.push(Command::TogglePlay),
                 mpris::Request::Stop => self.queue.push(Command::Stop),
                 mpris::Request::Next => {
-                    let next = if self.state.shuffle {
-                        self.playlist.shuffled_index(random_u64())
-                    } else {
-                        let next = self.playlist.index() + 1;
-                        (next < self.playlist.len()).then_some(next)
-                    };
-                    if let Some(next) = next {
-                        self.queue.push(Command::Select(next));
-                    }
+                    self.queue.push(Command::Next);
                 }
                 mpris::Request::Previous => {
-                    let index = self.playlist.index();
-                    if index > 0 {
-                        self.queue.push(Command::Select(index - 1));
-                    } else {
-                        self.queue.push(Command::Seek(0.0));
-                    }
+                    self.queue.push(Command::Previous);
                 }
                 mpris::Request::SeekBy(offset) => {
                     if self.state.duration > 0.0 {
@@ -1102,6 +1103,9 @@ impl CeriumApp {
             title,
             artist: self.state.track_artist.clone(),
             album: self.state.track_album.clone(),
+            art_url: (view_for_state(&self.state) == View::AudioOnly)
+                .then(|| self.media.art_file().map(mpris::file_url))
+                .flatten(),
             url: path.map(mpris::file_url),
             track_id: mpris::track_id(index),
             index,
@@ -1649,6 +1653,23 @@ impl CeriumApp {
                         }
                     }
                 }
+                Command::Next => {
+                    let next = if self.state.shuffle {
+                        self.playlist.shuffled_index(random_u64())
+                    } else {
+                        self.playlist.next_index()
+                    };
+                    if let Some(next) = next {
+                        self.queue.push(Command::Select(next));
+                    }
+                }
+                Command::Previous => {
+                    if let Some(previous) = self.playlist.previous_index() {
+                        self.queue.push(Command::Select(previous));
+                    } else {
+                        session.with_player(|player| player.seek_to(0.0));
+                    }
+                }
                 Command::Select(index) => {
                     self.playlist.select(index);
                     if let Some(path) = self.playlist.current().map(PathBuf::from) {
@@ -1818,6 +1839,8 @@ impl eframe::App for CeriumApp {
             let step = self.keymap.action_for_event(key, physical, &modifiers);
             match step {
                 Some(Action::TogglePlay) => self.queue.push(Command::TogglePlay),
+                Some(Action::NextTrack) => self.queue.push(Command::Next),
+                Some(Action::PreviousTrack) => self.queue.push(Command::Previous),
                 Some(Action::Stop) => self.queue.push(Command::Stop),
                 Some(Action::SeekBack) => self
                     .queue
@@ -2039,6 +2062,7 @@ impl eframe::App for CeriumApp {
                 pin_supported,
                 &self.session_store.recent,
                 &mut self.thumbnails,
+                &mut self.media,
                 self.settings.interface.reduced_motion,
             );
         }
