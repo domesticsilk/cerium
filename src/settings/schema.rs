@@ -470,6 +470,7 @@ pub struct InterfaceSettings {
     pub frame_rate: FrameRate,
     pub theme: Theme,
     pub custom_accent: Option<String>,
+    pub audio_backdrop: AudioBackdrop,
 }
 
 impl Default for InterfaceSettings {
@@ -480,6 +481,7 @@ impl Default for InterfaceSettings {
             frame_rate: FrameRate::Auto,
             theme: Theme::Cerium,
             custom_accent: None,
+            audio_backdrop: AudioBackdrop::Blur,
         }
     }
 }
@@ -546,6 +548,46 @@ impl<'de> Deserialize<'de> for FrameRate {
             "120" => Self::Fps120,
             "144" => Self::Fps144,
             _ => Self::Auto,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioBackdrop {
+    #[default]
+    Blur,
+    Color,
+    Plain,
+}
+
+impl AudioBackdrop {
+    pub const ALL: [Self; 3] = [Self::Blur, Self::Color, Self::Plain];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blur => "Cover blur",
+            Self::Color => "Cover colour",
+            Self::Plain => "Plain",
+        }
+    }
+
+    pub fn next_mode(self) -> Self {
+        match self {
+            Self::Blur => Self::Color,
+            Self::Color => Self::Plain,
+            Self::Plain => Self::Blur,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AudioBackdrop {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim() {
+            "color" => Self::Color,
+            "plain" => Self::Plain,
+            _ => Self::Blur,
         })
     }
 }
@@ -1132,6 +1174,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "frame_rate",
                 "theme",
                 "custom_accent",
+                "audio_backdrop",
             ],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
@@ -1360,6 +1403,28 @@ mod tests {
         assert_eq!(parse("\"tokyo-night\""), Theme::TokyoNight);
         assert_eq!(parse("\"unicorn\""), Theme::Cerium);
         assert_eq!(Settings::default().interface.theme, Theme::Cerium);
+    }
+
+    #[test]
+    fn audio_backdrop_defaults_to_blur_and_cycles() {
+        assert_eq!(AudioBackdrop::default(), AudioBackdrop::Blur);
+        assert_eq!(AudioBackdrop::Blur.next_mode(), AudioBackdrop::Color);
+        assert_eq!(AudioBackdrop::Color.next_mode(), AudioBackdrop::Plain);
+        assert_eq!(AudioBackdrop::Plain.next_mode(), AudioBackdrop::Blur);
+    }
+
+    #[test]
+    fn audio_backdrop_parses_kebab_case_and_falls_back_to_blur() {
+        let parse = |value: &str| {
+            toml::from_str::<Settings>(&format!("[interface]\naudio_backdrop = {value}"))
+                .unwrap()
+                .interface
+                .audio_backdrop
+        };
+        assert_eq!(parse("\"blur\""), AudioBackdrop::Blur);
+        assert_eq!(parse("\"color\""), AudioBackdrop::Color);
+        assert_eq!(parse("\"plain\""), AudioBackdrop::Plain);
+        assert_eq!(parse("\"unicorn\""), AudioBackdrop::Blur);
     }
 
     #[test]

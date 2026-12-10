@@ -10,8 +10,8 @@ use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2
 use super::theme;
 use crate::settings::schema::{PROFILE_LIMIT, PROFILE_NAME_MAX};
 use crate::settings::{
-    FrameRate, Hwdec, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto, SubtitleProfile,
-    SubtitleSettings, Theme, VolumeLimit,
+    AudioBackdrop, FrameRate, Hwdec, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto,
+    SubtitleProfile, SubtitleSettings, Theme, VolumeLimit,
 };
 use crate::state::{
     AssOverride, PlaybackState, SubtitleAlignX, SubtitleBorderStyle, SubtitleFallback,
@@ -787,6 +787,27 @@ impl SettingsEditor {
                                 enum_combo(ui, &mut settings.interface.theme, &options);
                             if reset(ui, was) {
                                 settings.interface.theme = defaults.interface.theme;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Audio backdrop",
+                        "What fills the window in audio mode: a blur of the cover, its dominant colour, or the plain theme.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.audio_backdrop
+                                != defaults.interface.audio_backdrop;
+                            let options = AudioBackdrop::ALL.map(|mode| (mode, mode.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.interface.audio_backdrop, &options);
+                            if reset(ui, was) {
+                                settings.interface.audio_backdrop =
+                                    defaults.interface.audio_backdrop;
                                 changed = true;
                             }
                             changed
