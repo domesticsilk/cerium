@@ -158,8 +158,13 @@ impl Media {
         }
     }
 
-    /// The small blurred sleeve and its dominant colour, once a cover is ready.
-    pub fn backdrop(&self) -> Option<(&egui::TextureHandle, egui::Color32)> {
+    /// The small blurred sleeve and its dominant colour, once a cover is ready
+    /// for `path`. The path check keeps the previous track's cover out of the
+    /// frame painted before `artwork` notices the switch.
+    pub fn backdrop(&self, path: Option<&Path>) -> Option<(&egui::TextureHandle, egui::Color32)> {
+        if self.path.as_deref() != path {
+            return None;
+        }
         match &self.art {
             ArtState::Ready(cover) => Some((&cover.blur, cover.tint)),
             _ => None,
@@ -603,6 +608,24 @@ mod tests {
         image.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
         image.put_pixel(1, 0, image::Rgba([40, 90, 160, 255]));
         assert_eq!(dominant_color(&image), egui::Color32::from_rgb(40, 90, 160));
+    }
+
+    #[test]
+    fn backdrop_does_not_show_another_tracks_cover() {
+        let ctx = egui::Context::default();
+        let image = || egui::ColorImage::filled([1, 1], egui::Color32::WHITE);
+        let mut media = Media::new();
+        media.path = Some(PathBuf::from("/music/a.flac"));
+        media.art = ArtState::Ready(Cover {
+            texture: ctx.load_texture("cover", image(), egui::TextureOptions::NEAREST),
+            blur: ctx.load_texture("blur", image(), egui::TextureOptions::NEAREST),
+            tint: egui::Color32::WHITE,
+        });
+        assert!(media.backdrop(Some(Path::new("/music/a.flac"))).is_some());
+        assert!(
+            media.backdrop(Some(Path::new("/music/b.flac"))).is_none(),
+            "the previous track's cover leaked through"
+        );
     }
 
     #[test]

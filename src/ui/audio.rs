@@ -68,7 +68,7 @@ pub(crate) fn backdrop(
     if mode == AudioBackdrop::Plain || state.path.is_none() {
         return;
     }
-    let Some((blur, tint)) = media.backdrop() else {
+    let Some((blur, tint)) = media.backdrop(state.path.as_deref()) else {
         return;
     };
     let key = format!("{:?}|{mode:?}|{:?}", state.path, blur.id());
@@ -125,6 +125,20 @@ fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
         channel(from.g(), to.g()),
         channel(from.b(), to.b()),
     )
+}
+
+/// The quietest step from `role` toward the foreground that still clears
+/// 4.5:1 on `surface`. A bright sleeve under the veil is a surface we do not
+/// choose, so the ink moves instead.
+fn readable_ink(role: Color32, surface: Color32) -> Color32 {
+    let mut ink = role;
+    for step in 1..=20 {
+        if theme::contrast(ink, surface) >= 4.5 {
+            break;
+        }
+        ink = mix(role, theme::foreground(), step as f32 / 20.0);
+    }
+    ink
 }
 
 /// The whole audio screen below the title bar.
@@ -198,6 +212,18 @@ pub fn audio_view(
             )
         })
         .unwrap_or(1.0);
+    // A lit backdrop lifts the surface under the text; give the quiet roles
+    // only as much brightness as the worst-case sleeve needs to stay legible.
+    let lit = *backdrop != AudioBackdrop::Plain && media.backdrop(state.path.as_deref()).is_some();
+    let (secondary_ink, tertiary_ink) = if lit {
+        let surface = mix(theme::background(), Color32::WHITE, 0.24);
+        (
+            readable_ink(theme::secondary(), surface),
+            readable_ink(theme::tertiary(), surface),
+        )
+    } else {
+        (theme::secondary(), theme::tertiary())
+    };
     ui.set_opacity(intro);
     artwork_block(
         ui,
@@ -207,13 +233,23 @@ pub fn audio_view(
         media,
         playlist,
         callbacks,
+        secondary_ink,
+        tertiary_ink,
     );
     ui.set_opacity(1.0);
     // The compact sheet covers the transport completely; skipping it keeps
     // invisible controls from taking clicks meant for an empty queue area.
     if !(compact && panel.is_some()) {
         transport(
-            ui, content, compact, margin, state, callbacks, thumbnails, backdrop,
+            ui,
+            content,
+            compact,
+            margin,
+            state,
+            callbacks,
+            thumbnails,
+            backdrop,
+            tertiary_ink,
         );
     }
     if let Some(panel) = panel {
@@ -250,6 +286,8 @@ fn artwork_block(
     media: &mut Media,
     playlist: &Playlist,
     callbacks: &mut UiCallbacks,
+    secondary_ink: Color32,
+    tertiary_ink: Color32,
 ) {
     let Some(path) = state.path.as_deref() else {
         return;
@@ -339,11 +377,11 @@ fn artwork_block(
                     painter,
                     eyebrow,
                     theme::mono(10.0),
-                    theme::tertiary(),
+                    tertiary_ink,
                     text_width,
                 ),
                 theme::mono(10.0),
-                theme::tertiary(),
+                tertiary_ink,
             );
             y += 19.0;
         }
@@ -370,11 +408,11 @@ fn artwork_block(
                     painter,
                     artist,
                     theme::sans(12.5),
-                    theme::secondary(),
+                    secondary_ink,
                     text_width,
                 ),
                 theme::sans(12.5),
-                theme::secondary(),
+                secondary_ink,
             );
         }
         let _ = callbacks;
@@ -392,11 +430,11 @@ fn artwork_block(
                 painter,
                 eyebrow,
                 theme::mono(11.0),
-                theme::tertiary(),
+                tertiary_ink,
                 text_width,
             ),
             theme::mono(11.0),
-            theme::tertiary(),
+            tertiary_ink,
         );
         y += 24.0;
     }
@@ -424,11 +462,11 @@ fn artwork_block(
                 painter,
                 artist,
                 theme::sans(15.0),
-                theme::secondary(),
+                secondary_ink,
                 text_width,
             ),
             theme::sans(15.0),
-            theme::secondary(),
+            secondary_ink,
         );
         y += 30.0;
     }
@@ -446,11 +484,11 @@ fn artwork_block(
             painter,
             technical,
             theme::mono(10.5),
-            theme::tertiary(),
+            tertiary_ink,
             text_width,
         ),
         theme::mono(10.5),
-        theme::tertiary(),
+        tertiary_ink,
     );
 
     // The next track is part of the liner notes when there is one and shuffle
@@ -489,7 +527,7 @@ fn artwork_block(
         Align2::LEFT_TOP,
         "NEXT",
         theme::mono(9.5),
-        theme::tertiary(),
+        tertiary_ink,
     );
     let label = if next_artist.is_empty() {
         next_title
@@ -503,11 +541,11 @@ fn artwork_block(
             painter,
             label,
             theme::sans(11.5),
-            theme::secondary(),
+            secondary_ink,
             text_width - 44.0,
         ),
         theme::sans(11.5),
-        theme::secondary(),
+        secondary_ink,
     );
     let _ = callbacks;
 }
@@ -610,6 +648,7 @@ fn transport(
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
     backdrop: &mut AudioBackdrop,
+    tertiary_ink: Color32,
 ) {
     let left = content.left() + margin;
     let right = content.right() - margin;
@@ -625,7 +664,7 @@ fn transport(
         Align2::LEFT_CENTER,
         clock(state.position),
         theme::mono(11.0),
-        theme::tertiary(),
+        tertiary_ink,
     );
     painter.text(
         egui::pos2(right, bottom - 47.0),
@@ -636,7 +675,7 @@ fn transport(
             "--:--".to_string()
         },
         theme::mono(11.0),
-        theme::tertiary(),
+        tertiary_ink,
     );
 
     let row_y = bottom - 16.0;
@@ -1156,5 +1195,22 @@ mod tests {
         let b = Color32::from_rgb(200, 210, 220);
         assert_eq!(mix(a, b, 0.0), a);
         assert_eq!(mix(a, b, 1.0), b);
+    }
+
+    #[test]
+    fn backdrop_ink_stays_readable_over_a_white_sleeve() {
+        // The lightest backdrop the veil can produce: a white cover under it.
+        for palette in &theme::PALETTES {
+            let surface = mix(palette.background, Color32::WHITE, 0.24);
+            for role in [palette.secondary, palette.tertiary] {
+                let ink = readable_ink(role, surface);
+                let ratio = theme::contrast(ink, surface);
+                assert!(
+                    ratio >= 4.5,
+                    "{}: {ratio:.2}:1, ink {ink:?} on {surface:?}",
+                    palette.name
+                );
+            }
+        }
     }
 }
