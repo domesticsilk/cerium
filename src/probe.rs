@@ -60,10 +60,16 @@ enum Response {
     },
 }
 
+struct Cover {
+    texture: egui::TextureHandle,
+    blur: egui::TextureHandle,
+    tint: egui::Color32,
+}
+
 enum ArtState {
     Idle,
     Loading,
-    Ready(egui::TextureHandle),
+    Ready(Cover),
     Missing,
     Failed,
 }
@@ -146,9 +152,17 @@ impl Media {
         }
         match &self.art {
             ArtState::Loading => Artwork::Loading,
-            ArtState::Ready(texture) => Artwork::Ready(texture),
+            ArtState::Ready(cover) => Artwork::Ready(&cover.texture),
             ArtState::Failed => Artwork::Failed,
             ArtState::Idle | ArtState::Missing => Artwork::Missing,
+        }
+    }
+
+    /// The small blurred sleeve and its dominant colour, once a cover is ready.
+    pub fn backdrop(&self) -> Option<(&egui::TextureHandle, egui::Color32)> {
+        match &self.art {
+            ArtState::Ready(cover) => Some((&cover.blur, cover.tint)),
+            _ => None,
         }
     }
 
@@ -171,6 +185,11 @@ impl Media {
                     }
                     self.art = match result {
                         Ok(image) => {
+                            let (small, tint) = backdrop_assets(
+                                &image.rgba,
+                                image.width as u32,
+                                image.height as u32,
+                            );
                             self.file = Some(image.file);
                             let texture = ctx.load_texture(
                                 format!("cerium-cover-{generation}"),
@@ -180,7 +199,16 @@ impl Media {
                                 ),
                                 egui::TextureOptions::LINEAR,
                             );
-                            ArtState::Ready(texture)
+                            let blur = ctx.load_texture(
+                                format!("cerium-cover-blur-{generation}"),
+                                small,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            ArtState::Ready(Cover {
+                                texture,
+                                blur,
+                                tint,
+                            })
                         }
                         Err(ArtError::Missing) => ArtState::Missing,
                         Err(ArtError::Failed) => ArtState::Failed,
@@ -452,6 +480,58 @@ fn decode(path: &Path) -> Result<ArtImage, ArtError> {
     })
 }
 
+fn backdrop_assets(rgba: &[u8], width: u32, height: u32) -> (egui::ColorImage, egui::Color32) {
+    let Some(image) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+        return (
+            egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT),
+            egui::Color32::from_rgb(32, 32, 34),
+        );
+    };
+    let tint = dominant_color(&image);
+    let small = image::imageops::resize(&image, 32, 32, image::imageops::FilterType::Triangle);
+    let small = image::imageops::blur(&small, 1.2);
+    (
+        egui::ColorImage::from_rgba_unmultiplied([32, 32], small.as_raw()),
+        tint,
+    )
+}
+
+/// The most common mid-tone colour in a coarse 4×4×4 histogram. Transparent
+/// and near-black/white pixels do not vote; a cover with no mid-tones gets a
+/// neutral grey.
+fn dominant_color(image: &image::RgbaImage) -> egui::Color32 {
+    let mut bins = [0u32; 64];
+    let mut sums = [[0u64; 3]; 64];
+    for pixel in image.pixels() {
+        if pixel[3] < 128 {
+            continue;
+        }
+        let [r, g, b, _] = pixel.0;
+        let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+        if !(20..=235).contains(&luma) {
+            continue;
+        }
+        let index = (((r >> 6) as usize) << 4) | (((g >> 6) as usize) << 2) | ((b >> 6) as usize);
+        bins[index] += 1;
+        for (sum, channel) in sums[index].iter_mut().zip([r, g, b]) {
+            *sum += u64::from(channel);
+        }
+    }
+    let (index, count) = (0..64)
+        .map(|index| (index, bins[index]))
+        .max_by_key(|&(_, count)| count)
+        .unwrap();
+    if count == 0 {
+        return egui::Color32::from_rgb(32, 32, 34);
+    }
+    let count = u64::from(count);
+    egui::Color32::from_rgb(
+        (sums[index][0] / count) as u8,
+        (sums[index][1] / count) as u8,
+        (sums[index][2] / count) as u8,
+    )
+}
+
 fn cache_root() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -505,5 +585,31 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         std::fs::write(&media, b"second-longer").unwrap();
         assert_ne!(first, cache_file(&media, dir.path()));
+    }
+
+    #[test]
+    fn dominant_color_finds_the_larger_opaque_colour() {
+        let mut image = image::RgbaImage::new(4, 1);
+        for x in 0..3 {
+            image.put_pixel(x, 0, image::Rgba([220, 30, 20, 255]));
+        }
+        image.put_pixel(3, 0, image::Rgba([20, 60, 220, 255]));
+        assert_eq!(dominant_color(&image), egui::Color32::from_rgb(220, 30, 20));
+    }
+
+    #[test]
+    fn dominant_color_ignores_transparent_pixels() {
+        let mut image = image::RgbaImage::new(2, 1);
+        image.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        image.put_pixel(1, 0, image::Rgba([40, 90, 160, 255]));
+        assert_eq!(dominant_color(&image), egui::Color32::from_rgb(40, 90, 160));
+    }
+
+    #[test]
+    fn backdrop_assets_are_small_and_keep_the_cover_colour() {
+        let rgba = [200, 40, 40, 255].repeat(64 * 64);
+        let (small, tint) = backdrop_assets(&rgba, 64, 64);
+        assert_eq!(small.size, [32, 32]);
+        assert_eq!(tint, egui::Color32::from_rgb(200, 40, 40));
     }
 }
