@@ -163,6 +163,7 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `playback.resume_min_seconds` | int 0–3600 | `60` | live | app | 0 resumes everything, including very short clips. |
 | `playback.autoplay_next` | bool | `true` | live | app | At end, advance the playlist. Off: keep the last frame, offer replay. |
 | `playback.seek_step_seconds` | int 1–60 | `5` | live | app | Left/Right arrow. |
+| `playback.custom_speed` | float 0.25–4.0 | `1.5` | live | app + `speed` | Target of the speed toggle; the popup field edits it precisely. The current speed is still session state. |
 | `video.hwdec` | enum `auto-safe`, `off`, `auto`, `vaapi`, `nvdec`, `vulkan` | `auto-safe` | next-file | `hwdec` | Curated list filtered by what mpv reports for this machine; `auto-safe` never enables unsafe decoders. |
 | `audio.device` | enum from `audio-device-list` + `auto` | `auto` | live | `audio-device` | The list is live; a removed device falls back to `auto` with a message. |
 | `audio.volume_limit` | enum `100`, `130` | `100` | live | `volume-max` + app clamp | 130 unlocks the UI above 100%; mpv’s own default is 130. |
@@ -390,7 +391,7 @@ older, smaller subtitle subset for compatibility; the two profile lists are inde
 | Advanced render control, frame timing, `report_swap` | Not needed without a dedicated render thread; risk of deadlock. | P2/ADR-006 |
 | Cache size, demuxer buffers | Local files do not benefit enough; a memory footgun. | P2 if network playback appears |
 | Raw mpv options / include files | Unvalidated state, unreproducible bugs. | Never as a normal UI; a debug env var may exist for developers |
-| Playback speed persistence | Surprising across files. Speed is session state. | P2 as “keep speed” opt-in |
+| Playback speed persistence | The current speed is session state; only the toggle target (`playback.custom_speed`) is stored. | P2 as “keep speed” opt-in |
 | Always-on-top at startup | It is a session toggle, not a preference. The window remembers it only while running. | P2 if requested |
 | Window position | Wayland compositors own placement; saving it creates a lie. X11 position is saved only when `remember_geometry` is on. | Already covered |
 | Screenshot format/directory | Current frame saves as PNG to `$XDG_PICTURES_DIR/Cerium/`; neither is a setting. | P2 for format choice |
@@ -456,6 +457,7 @@ Shortcuts live under `[shortcuts]` as `action = ["Chord", …]`. A chord is
 | `loop_ab_start` / `loop_ab_end` | `Shift+[` / `Shift+]` | global |
 | `speed_up` / `speed_down` | `]` / `[` | global |
 | `speed_reset` | `Backspace` | global |
+| `speed_toggle` | `Shift+Backspace` | global; `1×` ↔ `playback.custom_speed` |
 | `subtitles_toggle` | `V` | global |
 | `screenshot` | `Ctrl+S` | global |
 | `media_info` | `I` | global |

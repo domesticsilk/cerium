@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,10 +24,10 @@ use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
 use cerium::settings::schema::PROFILE_LIMIT;
-use cerium::settings::{store, PlaybackProfile, Settings, ShaderPreset};
+use cerium::settings::{store, Hwdec, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
-    speed_step, view_for_state, AspectMode, CeriumError, LoopMode, Phase, Picture, PlaybackState,
-    SubtitleStyle, View,
+    speed_step, toggle_speed, view_for_state, AspectMode, CeriumError, LoopMode, Phase, Picture,
+    PlaybackState, SubtitleStyle, View,
 };
 use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
@@ -43,6 +45,8 @@ enum Command {
     Seek(f64),
     Volume(f64),
     Speed(f64),
+    /// A speed chosen from the speed popup; also becomes the toggle target.
+    CustomSpeed(f64),
     Loop(LoopMode),
     Shuffle(bool),
     MovePlaylist(isize),
@@ -272,7 +276,7 @@ impl CeriumApp {
                         .set_property("mute", settings.audio.mute);
                     let _ = player
                         .handle_mut()
-                        .set_property("hwdec", settings.video.hwdec.as_str());
+                        .set_property("hwdec", hwdec_value(settings.video.hwdec));
                     let _ = player
                         .handle_mut()
                         .set_property("keep-open", settings.playback.keep_open);
@@ -364,7 +368,7 @@ impl CeriumApp {
             }),
             on_speed: Box::new({
                 let q = queue.clone();
-                move |speed| q.push(Command::Speed(speed))
+                move |speed| q.push(Command::CustomSpeed(speed))
             }),
             on_loop: Box::new({
                 let q = queue.clone();
@@ -912,7 +916,7 @@ impl CeriumApp {
                 if after.video.hwdec != before.video.hwdec {
                     let _ = player
                         .handle_mut()
-                        .set_property("hwdec", after.video.hwdec.as_str());
+                        .set_property("hwdec", hwdec_value(after.video.hwdec));
                 }
                 if after.playback.keep_open != before.playback.keep_open {
                     let _ = player
@@ -1165,9 +1169,7 @@ impl CeriumApp {
                     if let Err(error) = std::fs::create_dir_all(&dir) {
                         self.state.notice =
                             Some(format!("Could not open the config folder: {error}"));
-                    } else if let Err(error) =
-                        std::process::Command::new("xdg-open").arg(&dir).spawn()
-                    {
+                    } else if let Err(error) = open_directory(&dir) {
                         self.state.notice =
                             Some(format!("Could not open the config folder: {error}"));
                     }
@@ -1379,6 +1381,15 @@ impl CeriumApp {
                 }
                 Command::Speed(speed) => {
                     self.state.speed = speed;
+                    session.with_player(|player| player.set_speed(speed));
+                }
+                Command::CustomSpeed(speed) => {
+                    self.state.speed = speed;
+                    // Normal speed is a toggle destination, not a new target.
+                    if (speed - 1.0).abs() >= 0.001 {
+                        self.settings.playback.custom_speed = speed;
+                        self.settings_debounce.mark(Instant::now());
+                    }
                     session.with_player(|player| player.set_speed(speed));
                 }
                 Command::Loop(mode) => {
@@ -1745,7 +1756,7 @@ impl eframe::App for CeriumApp {
                     apply_window_geometry(
                         &ctx,
                         geometry.sanitized(),
-                        matches!(self.display, DisplayKind::X11(_)),
+                        matches!(self.display, DisplayKind::X11(_) | DisplayKind::Win32),
                     );
                 }
             }
@@ -1823,7 +1834,11 @@ impl eframe::App for CeriumApp {
             }
             if self.settings_editor.is_open() {
                 if key == egui::Key::Escape {
-                    self.settings_editor.close();
+                    if !self.settings_editor.clear_search() {
+                        self.settings_editor.close();
+                    }
+                } else if key == egui::Key::F && modifiers.command {
+                    self.settings_editor.focus_search();
                 }
                 continue;
             }
@@ -1892,6 +1907,10 @@ impl eframe::App for CeriumApp {
                     .queue
                     .push(Command::Speed(speed_step(self.state.speed, -1))),
                 Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
+                Some(Action::SpeedToggle) => self.queue.push(Command::Speed(toggle_speed(
+                    self.state.speed,
+                    self.settings.playback.custom_speed,
+                ))),
                 Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
                 Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
                 Some(Action::ChapterPrev) => {
@@ -2049,13 +2068,14 @@ impl eframe::App for CeriumApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         } else {
-            let pin_supported = matches!(self.display, DisplayKind::X11(_));
+            let pin_supported = matches!(self.display, DisplayKind::X11(_) | DisplayKind::Win32);
             let backdrop_before = self.settings.interface.audio_backdrop;
             root_ui(
                 ui,
                 &self.state,
                 &self.playlist,
                 self.settings.video.shader_preset,
+                self.settings.playback.custom_speed,
                 &mut self.callbacks,
                 self.session.as_ref(),
                 self.fullscreen,
@@ -2144,7 +2164,34 @@ impl eframe::App for CeriumApp {
     }
 }
 
+/// GUI-subsystem release builds have no console; attach to the one that
+/// launched us so `--version` and `--help` still print.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: AttachConsole takes no pointers and only affects this process.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_console() {}
+
+fn open_directory(path: &Path) -> std::io::Result<()> {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
 fn main() -> eframe::Result<()> {
+    attach_console();
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = match Args::parse(std::env::args()) {
@@ -2225,7 +2272,17 @@ fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
     }
 }
 
-fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: bool) {
+/// The WGL context cannot share D3D11 textures, so Windows uses mpv's copy-back
+/// mode: the GPU decodes and frames return to system memory for the GL upload.
+fn hwdec_value(hwdec: Hwdec) -> &'static str {
+    if cfg!(windows) {
+        "auto-copy"
+    } else {
+        hwdec.as_str()
+    }
+}
+
+fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, place: bool) {
     use egui::ViewportCommand;
     if geometry.maximized {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
@@ -2236,7 +2293,7 @@ fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, x11: boo
         geometry.height,
     )));
     // Wayland ignores client placement; only the size travels.
-    if x11 {
+    if place {
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
             geometry.x as f32,
             geometry.y as f32,

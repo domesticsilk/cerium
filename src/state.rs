@@ -699,6 +699,15 @@ impl AspectMode {
 
 pub const SPEED_STEPS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
+/// Normal speed and the configured custom speed, whichever is not current.
+pub fn toggle_speed(current: f64, custom: f64) -> f64 {
+    if (current - 1.0).abs() < 0.001 {
+        custom
+    } else {
+        1.0
+    }
+}
+
 /// The neighbouring preset in the direction of `delta`, clamped at the ends.
 pub fn speed_step(current: f64, delta: i32) -> f64 {
     let index = SPEED_STEPS
@@ -861,6 +870,13 @@ mod tests {
         assert_eq!(LoopMode::Off.next(), LoopMode::File);
         assert_eq!(LoopMode::File.next(), LoopMode::Playlist);
         assert_eq!(LoopMode::Playlist.next(), LoopMode::Off);
+    }
+
+    #[test]
+    fn speed_toggle_returns_to_the_configured_value() {
+        assert_eq!(toggle_speed(1.0, 1.75), 1.75);
+        assert_eq!(toggle_speed(1.75, 1.75), 1.0);
+        assert_eq!(toggle_speed(1.0004, 2.0), 2.0);
     }
 
     #[test]

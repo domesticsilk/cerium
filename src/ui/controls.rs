@@ -127,6 +127,7 @@ pub fn bottom_bar(
     state: &PlaybackState,
     playlist: &Playlist,
     shader_preset: ShaderPreset,
+    custom_speed: f64,
     opacity: f32,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
@@ -265,7 +266,7 @@ pub fn bottom_bar(
         theme::mono(11.5),
         fade(theme::foreground(), opacity),
     );
-    speed_popup(ui, &speed, state, callbacks);
+    speed_popup(ui, &speed, state, custom_speed, callbacks);
     speed.on_hover_text("Playback speed");
     edge -= 40.0;
     edge -= gap;
@@ -389,26 +390,47 @@ fn speed_popup(
     _ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
+    custom_speed: f64,
     callbacks: &mut UiCallbacks,
 ) {
-    egui::Popup::menu(response).show(|ui| {
-        ui.set_width(140.0);
-        for speed in SPEED_STEPS {
-            if menu_row(
-                ui,
-                &format_speed(speed),
-                (state.speed - speed).abs() < 0.001,
-            ) {
-                (callbacks.on_speed)(speed);
+    egui::Popup::menu(response)
+        // The custom field keeps the popup open while it is dragged or typed.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(170.0);
+            for speed in SPEED_STEPS {
+                if menu_row(
+                    ui,
+                    &format_speed(speed),
+                    (state.speed - speed).abs() < 0.001,
+                ) {
+                    (callbacks.on_speed)(speed);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Custom");
+                let mut value = custom_speed;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut value)
+                            .range(0.25..=4.0)
+                            .speed(0.01)
+                            .fixed_decimals(2)
+                            .suffix("×"),
+                    )
+                    .changed()
+                {
+                    (callbacks.on_speed)(value);
+                }
+            });
+            ui.separator();
+            if menu_row(ui, "Reset", (state.speed - 1.0).abs() < 0.001) {
+                (callbacks.on_speed)(1.0);
                 ui.close();
             }
-        }
-        ui.separator();
-        if menu_row(ui, "Reset", (state.speed - 1.0).abs() < 0.001) {
-            (callbacks.on_speed)(1.0);
-            ui.close();
-        }
-    });
+        });
 }
 
 fn loop_popup(
@@ -1090,6 +1112,7 @@ fn playlist_popup(
                 (callbacks.on_profiles)();
                 ui.close();
             }
+            #[cfg(not(windows))]
             if menu_row(ui, "Set as default player…", false) {
                 (callbacks.on_set_default)();
                 ui.close();
@@ -1367,7 +1390,7 @@ pub(crate) fn draw_list(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
-pub(crate) fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
+pub(super) fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     painter.line_segment(
         [center + Vec2::new(-4.0, -4.0), center + Vec2::new(4.0, 4.0)],
@@ -1379,7 +1402,7 @@ pub(crate) fn draw_close(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
-fn draw_search(painter: &Painter, center: Pos2, color: Color32) {
+pub(super) fn draw_search(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.3, color);
     painter.circle_stroke(center + Vec2::new(-1.0, -1.0), 4.2, stroke);
     painter.line_segment(

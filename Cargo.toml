@@ -2,8 +2,9 @@
 name = "cerium"
 version = "0.2.0"
 edition = "2021"
+build = "build.rs"
 license = "GPL-3.0-or-later"
-description = "A quiet, reliable media player for Linux."
+description = "A quiet, reliable media player."
 repository = "https://github.com/domesticsilk/cerium"
 
 [lib]
@@ -37,8 +38,17 @@ toml = "1"
 unicode-bidi = "0.3"
 zbus = "5"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_System_Console",
+    "Win32_System_Power",
+] }
+
 [dev-dependencies]
 tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3
