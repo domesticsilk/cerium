@@ -90,6 +90,9 @@ pub struct RenderSession {
     display: DisplayKind,
     live: AtomicBool,
     shutdown: AtomicBool,
+    /// Set by mpv's update callback; the UI may repaint at display refresh
+    /// without asking mpv to render the same video frame again.
+    frame_pending: Arc<AtomicBool>,
     stats: Mutex<RenderStats>,
     thread: ThreadId,
     last_render_log: Mutex<Option<Instant>>,
@@ -157,6 +160,7 @@ impl RenderSession {
             display,
             live: AtomicBool::new(true),
             shutdown: AtomicBool::new(false),
+            frame_pending: Arc::new(AtomicBool::new(true)),
             stats: Mutex::new(RenderStats::default()),
             thread: std::thread::current().id(),
             last_render_log: Mutex::new(None),
@@ -186,11 +190,15 @@ impl RenderSession {
 
     /// Register the frame-ready callback. Must not call libmpv from the callback.
     pub fn set_update_callback(&self, ctx: egui::Context) {
+        let pending = Arc::clone(&self.frame_pending);
         let Ok(mut guard) = self.context.lock() else {
             return;
         };
         if let Some(context) = guard.as_mut() {
-            context.set_update_callback(move || ctx.request_repaint());
+            context.set_update_callback(move || {
+                pending.store(true, Ordering::Release);
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -206,6 +214,11 @@ impl RenderSession {
             rect,
             callback: Arc::new(callback),
         }
+    }
+
+    fn take_render_request(&self, recreated: bool) -> bool {
+        let pending = self.frame_pending.swap(false, Ordering::AcqRel);
+        recreated || pending
     }
 
     fn paint_inner(&self, info: &PaintCallbackInfo, painter: &Painter) {
@@ -224,27 +237,31 @@ impl RenderSession {
             return;
         };
         // Lock order matches `shutdown`: render context, then target.
-        let Some((framebuffer, native)) = self.target(painter.gl(), width, height) else {
+        let Some((framebuffer, native, recreated)) = self.target(painter.gl(), width, height)
+        else {
             return;
         };
 
         let gl = painter.gl();
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.viewport(0, 0, width, height);
-            // mpv leaves alpha undefined outside the video; start opaque.
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
-        let result = context.render::<ProcAddress>(native, width, height, true);
-        match result {
-            Ok(()) => {
-                if let Ok(mut stats) = self.stats.lock() {
-                    stats.frames += 1;
-                }
+        if self.take_render_request(recreated) {
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                gl.viewport(0, 0, width, height);
+                // mpv leaves alpha undefined outside the video; start opaque.
+                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
             }
-            Err(error) => {
-                self.record_render_error(error.to_string());
+            let result = context.render::<ProcAddress>(native, width, height, true);
+            match result {
+                Ok(()) => {
+                    if let Ok(mut stats) = self.stats.lock() {
+                        stats.frames += 1;
+                    }
+                }
+                Err(error) => {
+                    self.frame_pending.store(true, Ordering::Release);
+                    self.record_render_error(error.to_string());
+                }
             }
         }
 
@@ -297,11 +314,11 @@ impl RenderSession {
         gl: &glow::Context,
         width: i32,
         height: i32,
-    ) -> Option<(glow::Framebuffer, i32)> {
+    ) -> Option<(glow::Framebuffer, i32, bool)> {
         let mut slot = self.target.lock().ok()?;
         if let Some(target) = slot.as_ref() {
             if target.size == (width, height) {
-                return Some((target.framebuffer, target.native));
+                return Some((target.framebuffer, target.native, false));
             }
         }
 
@@ -355,7 +372,7 @@ impl RenderSession {
             texture,
             size: (width, height),
         });
-        Some((framebuffer, framebuffer.0.get() as i32))
+        Some((framebuffer, framebuffer.0.get() as i32, true))
     }
 
     /// Free the render context and the player, on the GL thread.
@@ -452,6 +469,7 @@ impl RenderSession {
             display: DisplayKind::None,
             live: AtomicBool::new(true),
             shutdown: AtomicBool::new(false),
+            frame_pending: Arc::new(AtomicBool::new(true)),
             stats: Mutex::new(RenderStats::default()),
             thread: std::thread::current().id(),
             last_render_log: Mutex::new(None),
@@ -502,5 +520,18 @@ mod tests {
         assert!(!session.is_live());
         session.shutdown(None);
         assert!(session.with_player(|_| ()).is_none());
+    }
+
+    #[test]
+    fn cached_frame_is_reused_until_a_new_one_arrives() {
+        let session = RenderSession::test_stub();
+        assert!(session.take_render_request(false));
+        assert!(!session.take_render_request(false));
+        session.frame_pending.store(true, Ordering::Release);
+        assert!(session.take_render_request(false));
+        assert!(!session.take_render_request(false));
+        session.frame_pending.store(true, Ordering::Release);
+        assert!(session.take_render_request(true));
+        assert!(!session.take_render_request(false));
     }
 }

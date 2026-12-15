@@ -185,7 +185,9 @@ paint happens inside egui's paint pass on the main thread, with no advanced cont
 that a busy UI delays a frame. Mitigations:
 
 - The interface does no per-frame heavy work and has no async task that can stall paint.
-- mpv's update callback requests a repaint per new frame; egui coalesces and paints once.
+- mpv's update callback marks a frame pending and requests a repaint; egui coalesces and paints once.
+  UI repaints without a pending mpv frame blit the cached FBO instead of calling the mpv render API
+  again, which would redraw the previous video frame at the UI refresh rate.
 - Frame-drop counters and a frame-time log are always available in diagnostics.
 - If measurements show UI-induced drops, the fallback is a dedicated render thread and shared
   context, recorded as ADR-006. That is a real project, not a tweak, so it is not done first.
@@ -219,8 +221,12 @@ egui_glow paint
       target exists at size? ──no──► create FBO + texture, delete old
         │yes
         ▼
+      frame pending or target recreated? ──no──► skip render, keep cached FBO
+        │yes
+        ▼
       bind FBO, viewport, clear black opaque
       mpv_render_context_render(fbo, width, height, flip=true)
+      clear pending flag
       blit FBO → painter.intermediate_fbo() at the viewport offset
       bind intermediate FBO, force alpha = 1
         │
@@ -237,6 +243,11 @@ offscreen target exists because egui gives the callback a viewport inside the wi
 always renders to the framebuffer origin. `painter.intermediate_fbo()` is `None` in egui_glow
 0.37; the code must keep working if it becomes `Some` (bind `None` as the draw target only when it
 is `None`).
+
+The update callback sets an atomic pending flag; the paint callback swaps it to false when it
+renders. Initial creation starts pending so the first paint renders, and a recreated target forces
+one render. If a render fails, the flag is set again so the next repaint retries. Pausing or
+seeking re-renders when mpv signals a new frame or redraw request.
 
 Alpha: mpv leaves alpha undefined outside the video; the FBO is cleared to opaque black, and the
 final blit forces alpha to 1 so the compositor cannot blur the desktop through the window. This
