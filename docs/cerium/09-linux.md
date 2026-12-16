@@ -144,6 +144,8 @@ cerium [OPTIONS] [FILE…]
 
 - Unknown options print usage to stderr and exit 2; no silent swallowing.
 - Multiple files become the playlist in argument order; the first is played.
+- A single media file queues the supported media files in its directory, sorted naturally by
+  name, with that file selected. An M3U/M3U8 argument expands its entries and is not scanned.
 - `--` ends option parsing, so a file named `--weird.mkv` is openable.
 - No `--mpv-option` passthrough in 1.0; it would bypass validation.
 

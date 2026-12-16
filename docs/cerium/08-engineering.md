@@ -218,6 +218,9 @@ enum Command {
 - `time_formats_hours`.
 - `remove_current_playlist_item_loads_next_or_stops`.
 - `cli_multiple_paths_become_playlist`.
+- `directory_playlist_lists_media_files_in_natural_order`.
+- `resolve_open_paths_does_not_scan_a_playlist_file`.
+- `open_files_with_one_file_queues_its_directory`.
 
 ### Test data
 

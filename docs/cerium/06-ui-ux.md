@@ -300,6 +300,9 @@ centre button is the same action with a larger target.
 - One primary action (`Open file…`) and a text list of up to five recent files.
 - Recent rows show name and duration; missing files are removed with a toast when selected.
 - “Open file…” uses the portal picker; `Ctrl+O` works.
+- Opening one file queues the supported media files in the same directory, sorted by name, with
+  that file selected. Picking several files, opening a playlist or dropping files keeps the
+  explicit list and order.
 - No giant illustration, no feature grid, no tips carousel.
 - If history is empty, the recent block is omitted, not filled with placeholder text.
 

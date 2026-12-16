@@ -36,7 +36,7 @@ not every control.
 
 | ID | Requirement | Priority | Notes |
 | --- | --- | --- | --- |
-| PLY-01 | Open one or more local files through the system file picker, drag-and-drop, or CLI. Multiple CLI paths form a playlist. | P1 | `rfd`/XDG portal for the picker; no custom file browser. |
+| PLY-01 | Open one or more local files through the system file picker, drag-and-drop, or CLI. Opening a single media file queues the supported media files in its directory, sorted naturally by name, with the opened file selected; multiple paths and playlists keep their order. | P1 | `rfd`/XDG portal for the picker; no custom file browser. Directory scan is non-recursive and skips hidden files and playlist files. |
 | PLY-02 | Play, pause, stop, and replay. At end of file, advance to the next playlist item when autoplay is on; otherwise keep the last frame and offer replay. | P1 | Uses `keep-open` and end-file events; no position-threshold guessing. |
 | PLY-03 | Seek by click/drag on the progress bar, by keyboard step, and to the start/end. Show a time preview while scrubbing. | P1 | Defaults: 5 s step; Shift = 1 s. |
 | PLY-04 | Volume 0–100 by default, 0–130 when the user unlocks it; mute; keyboard step; persist the level. | P1 | Unmute on volume-up; never surprise-unmute on startup. |
