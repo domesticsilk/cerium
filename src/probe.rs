@@ -408,14 +408,12 @@ fn read_meta(core: &mut Option<Mpv>, path: &Path) -> Option<TrackMeta> {
 fn probe_core(slot: &mut Option<Mpv>) -> Option<&Mpv> {
     if slot.is_none() {
         match Mpv::with_initializer(|init| {
-            init.set_option("config", "no")?;
+            crate::player::quiet_mpv(&init)?;
             init.set_option("vo", "null")?;
             init.set_option("ao", "null")?;
             init.set_option("pause", "yes")?;
             init.set_option("hr-seek", "no")?;
             init.set_option("hwdec", "no")?;
-            init.set_option("osc", "no")?;
-            init.set_option("input-default-bindings", "no")?;
             init.set_option("cover-art-auto", "no")?;
             init.set_option("screenshot-format", "jpg")?;
             init.set_option("screenshot-jpeg-quality", JPEG_QUALITY)?;

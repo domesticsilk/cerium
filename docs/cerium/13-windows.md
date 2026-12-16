@@ -1,9 +1,9 @@
 # Cerium — Windows port
 
-**Status:** merged into `main` and shipped in the `v0.3.2` release; the portable build and
+**Status:** merged into `main` and shipped in the `v0.3.3` release; the portable build and
 installer are Wine smoke-tested. A real Windows 10/11 pass is still required before the port
 leaves pre-release.
-**Basis:** `v0.3.2`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
+**Basis:** `v0.3.3`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
 cargo-zigbuild 0.25.0, then run under Wine 11.23. Wine is not Windows: every runtime claim below
 still needs a pass on real hardware.
 
@@ -19,10 +19,10 @@ scripts/build-windows.sh
 The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
 SHA-256, cross-builds with Zig, and writes:
 
-- `dist/cerium-0.3.2-windows-x64.zip` — 51,432,220 bytes,
-  SHA-256 `7359969ba02be4d41914cff0d54923d86b6d6d784d35e8fee4fac2bc1775a6f3`
-- `dist/cerium-0.3.2-windows-x64-setup.exe` (when `makensis` is available) — 39,069,194 bytes,
-  SHA-256 `4b5a93ef8045db35e69581776b4b21cd0b935c9ac7cbb229896fbd4188e7bce9`
+- `dist/cerium-0.3.3-windows-x64.zip` — 51,434,798 bytes,
+  SHA-256 `6e82e6a1ea963cf2331eff68abc68d87605affba413f5dcb5eda9071dd9e5154`
+- `dist/cerium-0.3.3-windows-x64-setup.exe` (when `makensis` is available) — 39,070,075 bytes,
+  SHA-256 `245bf5bd8c57990a1b1e62476993827040dafc35f60922182d3b176af0898627`
 
 These hashes are for the current build and change with any code or dependency update. The
 portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the
@@ -38,6 +38,15 @@ Windows decodes on the GPU with D3D11VA copy-back: the native WGL context cannot
 textures, so decoded frames are copied to system memory for the OpenGL upload. Zero-copy hardware
 decoding needs an ANGLE context and is not available. The hardware-decoding selector is replaced
 by a one-line explanation and the stored Linux choice is preserved but not applied.
+
+Every mpv core starts quiet: user config, built-in Lua scripts, ytdl, OSC and default input
+bindings are off, and all three cores share the same options. The thumbnail core is created on
+the first seek-bar hover, decodes with one thread and is dropped after 30 s idle; 1080p/4K hover
+runs on Linux rose by about 50 MB instead of 300–370 MB. `hwdec-threads` stays at its default of
+four: fewer threads save a few copy-back surfaces but dropped frames at 4K60 in the Linux
+control. The D3D11VA copy-back pool itself remains (about 75 MB at 1080p and 300 MB at 4K for
+24 NV12 surfaces). Details and Linux measurements are in
+[`evidence/2026-12-16-memory.md`](evidence/2026-12-16-memory.md).
 
 ## 1. Verdict
 
@@ -56,7 +65,7 @@ memory, and software fallback is automatic.
 | Item | Result |
 | --- | --- |
 | Cross-build | `cargo zigbuild --target x86_64-pc-windows-gnu` links and produces `cerium.exe` |
-| Startup | `cerium.exe --version` prints `cerium 0.3.2` |
+| Startup | `cerium.exe --version` prints `cerium 0.3.3` |
 | GL context | eframe creates a WGL display; GL 4.6 reported; egui shaders compile |
 | Playback | libmpv loads a generated MP4 and reaches first playback; Wine has no D3D11VA, so `hwdec-current` falls back to `no` there |
 | Shaders | 23 bundled files materialize under the state directory; the Anime4K Fast preset applies with no shader warnings |
@@ -275,7 +284,7 @@ Consequences:
 
 - `cargo zigbuild --target x86_64-pc-windows-gnu` with Zig 0.15.2, cargo-zigbuild 0.25.0,
   Rust 1.100.1, `RUSTFLAGS=-L native=<mpv-dev-dir>`.
-- `wine cerium.exe --version` prints `cerium 0.3.2` and exits 0.
+- `wine cerium.exe --version` prints `cerium 0.3.3` and exits 0.
 - On the `v0.2.0-windows.2` build, a GUI run with a generated 640×360 H.264 MP4 reached first
   frame and first playback in about 0.7 s and 1.4 s; the test pattern, controls, timeline and
   speed indicator rendered. The 0.3.0 release session could not repeat the GUI pass because the
@@ -289,6 +298,12 @@ Consequences:
 - On 0.3.2, the same X11 Wine session with the chrome faded out held `ui-fps 30.0` over 30 s
   (`render-frames` 885, `paint-ms` 492, drops unchanged), against `ui-fps 143.6–143.7` for 0.3.1.
   The Windows binary now repaints on video frames alone when the chrome is hidden.
+- On 0.3.3, the Windows binary in an X11 Wine session played the 640×360 H.264 MP4 to first
+  playback in 717 ms (startup first frame 158 ms) with the quiet mpv options accepted, and held
+  `hwdec no` as Wine has no D3D11VA. Idle RSS of the `cerium.exe` process fell from 324–327 MB
+  (33 threads) on 0.3.2 to 316–321 MB (17 threads); 1080p software-decode runs were noisy under
+  Wine (0.3.2: 492–493 MB / 59 threads; 0.3.3: 476–498 MB / 43 threads), so playback memory on
+  real D3D11VA hardware is not measured here.
 - The same run with `shader_preset = "anime4k-fast"` and `custom_speed = 1.5` materializes all
   23 shader files, applies the preset without warnings, keeps the speed at 1× and preserves both
   settings.
@@ -307,6 +322,8 @@ Consequences:
 - Installer, `v0.3.1`: silent install, the installed `cerium.exe --version` (`cerium 0.3.1`) and
   silent uninstall were re-verified under Wine.
 - Installer, `v0.3.2`: silent install, the installed `cerium.exe --version` (`cerium 0.3.2`) and
+  silent uninstall were re-verified under Wine.
+- Installer, `v0.3.3`: silent install, the installed `cerium.exe --version` (`cerium 0.3.3`) and
   silent uninstall were re-verified under Wine.
 - Compile errors were reproduced with plain `cargo check --target x86_64-pc-windows-gnu` before
   the spike fixes.

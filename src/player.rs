@@ -15,6 +15,28 @@ use crate::time::clock;
 
 pub type PlayerError = libmpv2::Error;
 
+/// Turn off the mpv features Cerium replaces or never offers: user config and
+/// Lua UI scripts, ytdl, and default input bindings. Every core starts quiet.
+pub(crate) fn quiet_mpv(init: &libmpv2::MpvInitializer) -> Result<(), libmpv2::Error> {
+    for (option, value) in [
+        ("config", "no"),
+        ("osc", "no"),
+        ("ytdl", "no"),
+        ("load-scripts", "no"),
+        ("load-commands", "no"),
+        ("load-console", "no"),
+        ("load-context-menu", "no"),
+        ("load-positioning", "no"),
+        ("load-select", "no"),
+        ("load-stats-overlay", "no"),
+        ("load-auto-profiles", "no"),
+        ("input-default-bindings", "no"),
+    ] {
+        init.set_option(option, value)?;
+    }
+    Ok(())
+}
+
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const POSITION_POLL: Duration = Duration::from_millis(100);
 
@@ -91,10 +113,8 @@ pub struct Player {
 impl Player {
     pub fn new() -> Result<Self, PlayerError> {
         let mpv = libmpv2::Mpv::with_initializer(|init| {
-            init.set_option("config", "no")?;
+            quiet_mpv(&init)?;
             init.set_option("vo", "libmpv")?;
-            init.set_option("osc", "no")?;
-            init.set_option("input-default-bindings", "no")?;
             init.set_option("force-window", "no")?;
             init.set_option("hwdec", "auto-safe")?;
             init.set_option("audio-pitch-correction", "yes")?;

@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use libmpv2::{events::Event, Mpv};
 
 const BUCKET: f64 = 1.0;
 const CACHE: usize = 16;
+const IDLE_UNLOAD: Duration = Duration::from_secs(30);
 const THUMB_WIDTH: i64 = 256;
 const JPEG_QUALITY: i64 = 80;
 const BLUR_SIGMA: f32 = 8.0;
@@ -188,35 +189,63 @@ impl Thumbnailer {
     }
 }
 
-fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
+fn start_core() -> Result<Mpv, libmpv2::Error> {
     let vf = format!("scale={THUMB_WIDTH}:-2");
-    let Ok(mpv) = Mpv::with_initializer(|init| {
-        init.set_option("config", "no")?;
+    Mpv::with_initializer(|init| {
+        crate::player::quiet_mpv(&init)?;
         init.set_option("vo", "null")?;
         init.set_option("audio", "no")?;
         init.set_option("pause", "yes")?;
         init.set_option("hr-seek", "no")?;
         init.set_option("hwdec", "no")?;
-        init.set_option("osc", "no")?;
-        init.set_option("input-default-bindings", "no")?;
+        // One frame per second needs no frame threading; 16 threads on a 4K
+        // file cost ~300 MB of decoder buffers.
+        init.set_option("vd-lavc-threads", "1")?;
         init.set_option("screenshot-format", "jpg")?;
         init.set_option("screenshot-jpeg-quality", JPEG_QUALITY)?;
         init.set_option("screenshot-high-bit-depth", "no")?;
         init.set_option("vf", vf.as_str())?;
         Ok(())
-    }) else {
-        log::warn!("thumbnail mpv core did not start");
-        return;
-    };
+    })
+}
+
+fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
     let shot = std::env::temp_dir().join(format!("cerium-thumb-{}.jpg", std::process::id()));
+    let mut mpv: Option<Mpv> = None;
     let mut loaded: Option<PathBuf> = None;
 
-    while let Ok(mut request) = requests.recv() {
+    loop {
+        let mut request = if mpv.is_some() {
+            match requests.recv_timeout(IDLE_UNLOAD) {
+                Ok(request) => request,
+                Err(RecvTimeoutError::Timeout) => {
+                    mpv = None;
+                    loaded = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match requests.recv() {
+                Ok(request) => request,
+                Err(_) => break,
+            }
+        };
         // Keep only the newest queued frame: fast cursor movement must not
         // build a decode backlog.
         while let Ok(newer) = requests.try_recv() {
             request = newer;
         }
+        if mpv.is_none() {
+            match start_core() {
+                Ok(core) => mpv = Some(core),
+                Err(error) => {
+                    log::warn!("thumbnail mpv core did not start: {error}");
+                    return;
+                }
+            }
+        }
+        let mpv = mpv.as_ref().expect("thumbnail core started above");
         let generation = request.generation;
         let path = request.path;
         let bucket = request.bucket;
@@ -229,7 +258,7 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
             {
                 continue;
             }
-            if !wait_for(&mpv, |event| matches!(event, Event::FileLoaded)) {
+            if !wait_for(mpv, |event| matches!(event, Event::FileLoaded)) {
                 continue;
             }
             loaded = Some(path.clone());
@@ -242,7 +271,7 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         if mpv.command("seek", &[&seek, "absolute+keyframes"]).is_err() {
             continue;
         }
-        if !wait_for(&mpv, |event| matches!(event, Event::PlaybackRestart)) {
+        if !wait_for(mpv, |event| matches!(event, Event::PlaybackRestart)) {
             continue;
         }
         let _ = std::fs::remove_file(&shot);
