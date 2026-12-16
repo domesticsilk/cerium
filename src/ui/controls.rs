@@ -838,7 +838,7 @@ fn subtitle_popup(
 /// Audio and subtitle choices for the surface menu; the footer buttons hide
 /// on narrow windows.
 pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
-    ui.menu_button("Audio track", |ui| {
+    submenu_row(ui, "Audio track", false, |ui| {
         ui.set_width(240.0);
         if menu_row(ui, "No audio", state.audio_id.is_none()) {
             (callbacks.on_track)("audio", 0);
@@ -856,7 +856,7 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
             ui.close();
         }
     });
-    ui.menu_button("Subtitles", |ui| {
+    submenu_row(ui, "Subtitles", false, |ui| {
         ui.set_width(240.0);
         if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
             (callbacks.on_track)("sub", 0);
@@ -1105,7 +1105,7 @@ fn playlist_popup(
                 }
             }
             ui.separator();
-            ui.menu_button("Shaders", |ui| {
+            submenu_row(ui, "Shaders", false, |ui| {
                 shader_menu(ui, shader_preset, &mut *callbacks.on_shader_preset);
             });
             if menu_row(ui, "Playback profiles…", false) {
@@ -1149,7 +1149,7 @@ pub fn shader_menu(ui: &mut Ui, current: ShaderPreset, callback: &mut dyn FnMut(
     }
 }
 
-pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
+fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     response
@@ -1169,18 +1169,40 @@ pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let color = if selected {
+        theme::background()
+    } else {
+        theme::secondary()
+    };
     ui.painter().text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
         short(label, 38),
         theme::sans(12.0),
-        if selected {
-            theme::background()
-        } else {
-            theme::secondary()
-        },
+        color,
     );
-    response.clicked()
+    if submenu {
+        let center = egui::pos2(rect.right() - 20.0, rect.center().y);
+        let stroke = Stroke::new(1.3, color);
+        ui.painter().line_segment(
+            [center + Vec2::new(-2.0, -3.5), center + Vec2::new(1.5, 0.0)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [center + Vec2::new(1.5, 0.0), center + Vec2::new(-2.0, 3.5)],
+            stroke,
+        );
+    }
+    response
+}
+
+pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    menu_row_at(ui, label, selected, false).clicked()
+}
+
+pub fn submenu_row(ui: &mut Ui, label: &str, selected: bool, add_contents: impl FnOnce(&mut Ui)) {
+    let response = menu_row_at(ui, label, selected, true);
+    egui::menu::SubMenu::new().show(ui, &response, add_contents);
 }
 
 pub fn short(text: &str, max: usize) -> String {

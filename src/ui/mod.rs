@@ -729,8 +729,10 @@ pub fn root_ui(
 }
 
 fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)) {
-    ui.menu_button(
-        format!("{name} {}", crate::session::format_delay(value)),
+    controls::submenu_row(
+        ui,
+        &format!("{name} {}", crate::session::format_delay(value)),
+        false,
         |ui| {
             ui.set_width(190.0);
             for (text, delta) in [("-0.5 s", -0.5), ("-0.1 s", -0.1)] {
@@ -796,9 +798,8 @@ fn surface_menu(
                 ui.separator();
                 controls::track_menus(ui, state, callbacks);
                 if state.has_video {
-                    ui.menu_button("Video", |ui| {
+                    controls::submenu_row(ui, "Video", false, |ui| {
                         ui.set_width(200.0);
-                        ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
                         if controls::menu_row(ui, "Rotate 90° right", state.rotation != 0) {
                             (callbacks.on_rotate)();
                             ui.close();
@@ -811,7 +812,7 @@ fn surface_menu(
                             (callbacks.on_flip_v)();
                             ui.close();
                         }
-                        ui.menu_button("Aspect ratio", |ui| {
+                        controls::submenu_row(ui, "Aspect ratio", false, |ui| {
                             ui.set_width(160.0);
                             for aspect in AspectMode::ALL {
                                 if controls::menu_row(ui, aspect.label(), state.aspect == *aspect) {
@@ -820,7 +821,7 @@ fn surface_menu(
                                 }
                             }
                         });
-                        ui.menu_button("Crop", |ui| {
+                        controls::submenu_row(ui, "Crop", false, |ui| {
                             ui.set_width(160.0);
                             for crop in AspectMode::ALL {
                                 let label = if *crop == AspectMode::Auto {
@@ -840,10 +841,10 @@ fn surface_menu(
                         }
                     });
                 }
-                ui.menu_button("Shaders", |ui| {
+                controls::submenu_row(ui, "Shaders", false, |ui| {
                     controls::shader_menu(ui, shader_preset, &mut *callbacks.on_shader_preset);
                 });
-                ui.menu_button("A–B loop", |ui| {
+                controls::submenu_row(ui, "A–B loop", false, |ui| {
                     ui.set_width(160.0);
                     if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
                         (callbacks.on_loop_ab_start)();
@@ -2326,6 +2327,119 @@ mod tests {
             .iter()
             .find(|node| node.label().is_some_and(|value| value == label))
             .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
+    #[test]
+    fn playlist_popup_rows_share_the_same_height() {
+        use crate::playlist::Playlist;
+        use crate::thumbs::Thumbnailer;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let state = video_state();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("clip.mkv"));
+        playlist.push(PathBuf::from("second.mkv"));
+        let picked = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let mut callbacks = callbacks();
+        let chosen = picked.clone();
+        callbacks.on_shader_preset = Box::new(move |preset| *chosen.lock().unwrap() = Some(preset));
+        let mut thumbs = Thumbnailer::new();
+        let nodes = accesskit_nodes(root_frame(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            vec![],
+        ));
+        let rect = labeled(&nodes, "Playlist")
+            .bounds()
+            .expect("playlist bounds");
+        let center = |rect: egui::accesskit::Rect| {
+            egui::pos2(
+                ((rect.x0 + rect.x1) / 2.0) as f32,
+                ((rect.y0 + rect.y1) / 2.0) as f32,
+            )
+        };
+        let click = |pos: egui::Pos2| {
+            let modifiers = egui::Modifiers::NONE;
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                },
+            ]
+        };
+        let queue = center(rect);
+        let mut events = click(queue);
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            nodes = accesskit_nodes(root_frame(
+                &ctx,
+                &state,
+                &playlist,
+                &mut callbacks,
+                &mut thumbs,
+                std::mem::take(&mut events),
+            ));
+        }
+        let rows = [
+            "Export playlist…",
+            "Shaders",
+            "Playback profiles…",
+            "Settings…",
+            "Shortcuts…",
+            "About Cerium",
+        ];
+        let shaders = center(labeled(&nodes, "Shaders").bounds().unwrap());
+        for label in rows {
+            let row = labeled(&nodes, label);
+            let bounds = row.bounds().expect("row bounds");
+            assert_eq!(bounds.y1 - bounds.y0, 26.0, "{label} height");
+            assert_eq!(bounds.x0, 893.0, "{label} left");
+            assert_eq!(bounds.x1, 1203.0, "{label} right");
+            assert_eq!(row.role(), egui::Role::MenuItem, "{label} role");
+        }
+        let mut events = click(shaders);
+        let mut submenu = Vec::new();
+        for _ in 0..2 {
+            submenu = accesskit_nodes(root_frame(
+                &ctx,
+                &state,
+                &playlist,
+                &mut callbacks,
+                &mut thumbs,
+                std::mem::take(&mut events),
+            ));
+        }
+        let fast = labeled(&submenu, "Anime4K · Fast");
+        let bounds = fast.bounds().expect("preset bounds");
+        assert_eq!(bounds.y1 - bounds.y0, 26.0, "submenu row height");
+        let preset = center(bounds);
+        events = click(preset);
+        for _ in 0..2 {
+            root_frame(
+                &ctx,
+                &state,
+                &playlist,
+                &mut callbacks,
+                &mut thumbs,
+                std::mem::take(&mut events),
+            );
+        }
+        assert_eq!(*picked.lock().unwrap(), Some(ShaderPreset::Anime4kFast));
     }
 
     #[test]
