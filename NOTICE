@@ -18,8 +18,8 @@ Theme palettes (palette values only):
 Bundled assets:
 - Loop button icon, `assets/icons/loop-circular.svg` — free-licence icon supplied by the project
   owner from SVG Repo (svgrepo.com). Only the SVG path is used, rendered to a local PNG.
-- Instrument Sans and IBM Plex Mono — SIL Open Font License 1.1. The licence texts are in
-  `assets/fonts/`.
+- Instrument Sans, Vazirmatn and IBM Plex Mono — SIL Open Font License 1.1. The licence texts
+  are in `assets/fonts/`.
 
 Bundled shader files (`assets/shaders/`, source github.com/Chinna95P/mpv-anime-build at commit
 dfaf7df1305ae881232302ac012efb24db0aa324):

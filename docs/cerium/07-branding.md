@@ -108,6 +108,7 @@ letterbox if the user selects it (P2); the default letterbox is Cerium Black.
 | Role | Face | Licence | Notes |
 | --- | --- | --- | --- |
 | Interface, wordmark | Instrument Sans | SIL OFL 1.1 | Variable, weights 400–700; bundled |
+| Persian | Vazirmatn | SIL OFL 1.1 | Regular and SemiBold; bundled |
 | Timecode, technical values | IBM Plex Mono | SIL OFL 1.1 | Regular; bundled; tabular by nature |
 
 Wordmark: Instrument Sans SemiBold (600), 96 px reference size, tracking −2.5%, converted to
@@ -120,8 +121,9 @@ Type rules:
   wordmark at very small sizes, where 600 is not available.
 - No synthetic bold or italic. If a weight is missing, use the nearest real weight.
 - No letter-spacing on body text. Badges and micro labels: +0.02 em.
-- Fallback: scripts Instrument Sans lacks are resolved per glyph through the system font
-  provider (fontconfig on Linux). The brand face never changes; only the missing glyphs do.
+- Fallback: Persian glyphs resolve to Vazirmatn per glyph after the Latin face; remaining
+  scripts Instrument Sans and Vazirmatn lack resolve through the system font provider
+  (fontconfig on Linux). The brand face never changes; only the missing glyphs do.
 - Do not use SF Pro, Inter, Roboto, or a generic “system-ui” as the brand face. Those are
   fallbacks, not identity.
 

@@ -149,7 +149,7 @@ The remaining Windows limits and the real-hardware checklist are in
 - Remappable shortcuts with capture, conflict detection and per-action reset.
 - AccessKit roles, labels and values on custom controls; animated controls that honour reduced
   motion; full keyboard operation.
-- System font fallback for CJK and RTL-aware ordering for file names.
+- Vazirmatn for Persian, system font fallback for CJK and RTL-aware ordering for file names.
 
 ### Truthful by design
 
@@ -169,8 +169,8 @@ that does not carry state.
   palette; it is not a play triangle, a rounded square or a waveform.
 - **Palette.** Warm near-black surfaces (`#0A0B0C`), one amber accent (`#D9A441`) reserved for
   state, and six bundled themes with matching accents.
-- **Type.** Instrument Sans for the interface and wordmark, IBM Plex Mono for numbers and code,
-  both bundled under the SIL Open Font License.
+- **Type.** Instrument Sans for the interface and wordmark, Vazirmatn for Persian, IBM Plex Mono
+  for numbers and code, all bundled under the SIL Open Font License.
 - **Voice.** Precise, calm, warm, technical: state what happened and what the control does; no
   exclamation marks or emoji in the UI.
 
@@ -365,5 +365,5 @@ Cerium is built on [libmpv](https://mpv.io) and FFmpeg, with
 [egui/eframe](https://github.com/emilk/egui) for the interface. On Linux it links against the
 system libmpv and FFmpeg rather than bundling them. The Windows portable ZIP and installer bundle
 `libmpv-2.dll` from the pinned shinchiro build; the licence split and source pointers are in
-[`packaging/windows/THIRD-PARTY.txt`](packaging/windows/THIRD-PARTY.txt). Instrument Sans and IBM
-Plex Mono are bundled under the SIL Open Font License.
+[`packaging/windows/THIRD-PARTY.txt`](packaging/windows/THIRD-PARTY.txt). Instrument Sans,
+Vazirmatn and IBM Plex Mono are bundled under the SIL Open Font License.

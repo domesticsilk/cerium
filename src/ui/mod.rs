@@ -1067,7 +1067,7 @@ pub fn about_panel(
             });
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Fonts: Instrument Sans and IBM Plex Mono (SIL OFL). Built with egui, libmpv and FFmpeg.")
+                RichText::new("Fonts: Instrument Sans, Vazirmatn and IBM Plex Mono (SIL OFL). Built with egui, libmpv and FFmpeg.")
                     .font(theme::sans(10.5))
                     .color(theme::tertiary()),
             );

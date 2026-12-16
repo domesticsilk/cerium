@@ -304,6 +304,8 @@ const SANS: &str = "cerium-sans";
 const SEMIBOLD: &str = "cerium-semibold";
 const DISPLAY: &str = "cerium-display";
 const MONO: &str = "cerium-mono";
+const PERSIAN: &str = "cerium-persian";
+const PERSIAN_SEMIBOLD: &str = "cerium-persian-semibold";
 
 pub fn sans(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -323,24 +325,33 @@ pub fn mono(size: f32) -> FontId {
 
 const SANS_REGULAR: &[u8] = include_bytes!("../../assets/fonts/InstrumentSans-Regular.otf");
 const SANS_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/InstrumentSans-SemiBold.otf");
+const PERSIAN_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Vazirmatn-Regular.ttf");
+const PERSIAN_SEMIBOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/Vazirmatn-SemiBold.ttf");
 const MONO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
 
 fn font(bytes: &'static [u8]) -> Arc<FontData> {
     Arc::new(FontData::from_static(bytes))
 }
 
-/// Bundled Instrument Sans and IBM Plex Mono. Called once, before the first
-/// frame. Missing glyphs fall back to egui's bundled Noto/Ubuntu faces.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Bundled Instrument Sans, Vazirmatn for Persian and IBM Plex Mono. Missing
+/// glyphs fall back to egui's bundled Noto/Ubuntu faces.
+fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(SANS.into(), font(SANS_REGULAR));
     fonts
         .font_data
         .insert("cerium-sans-semibold".into(), font(SANS_SEMIBOLD));
+    fonts
+        .font_data
+        .insert(PERSIAN.into(), font(PERSIAN_REGULAR));
+    fonts
+        .font_data
+        .insert(PERSIAN_SEMIBOLD.into(), font(PERSIAN_SEMIBOLD_BYTES));
     fonts.font_data.insert(MONO.into(), font(MONO_REGULAR));
 
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, SANS.into());
+    proportional.insert(1, PERSIAN.into());
 
     let fallback: Vec<String> = fonts
         .families
@@ -354,18 +365,25 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     if let Some(family) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
         family[0] = "cerium-sans-semibold".to_string();
+        family[1] = PERSIAN_SEMIBOLD.to_string();
     }
     if let Some(family) = fonts.families.get_mut(&FontFamily::Name(DISPLAY.into())) {
         family[0] = "cerium-sans-semibold".to_string();
+        family[1] = PERSIAN_SEMIBOLD.to_string();
     }
     let mut mono = fallback;
     mono.insert(0, MONO.to_string());
     fonts.families.insert(FontFamily::Name(MONO.into()), mono);
     if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
         family.insert(0, MONO.into());
+        family.insert(1, PERSIAN.into());
     }
+    fonts
+}
 
-    ctx.set_fonts(fonts);
+/// Called once, before the first frame.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -495,5 +513,27 @@ mod tests {
     fn foreground_on_accent_is_not_used_for_text() {
         assert!(contrast(foreground(), accent()) < 4.5);
         assert!(contrast(background(), accent()) >= 4.5);
+    }
+
+    #[test]
+    fn persian_uses_vazirmatn_after_the_latin_face() {
+        let fonts = font_definitions();
+        assert!(fonts.font_data.contains_key(PERSIAN));
+        assert!(fonts.font_data.contains_key(PERSIAN_SEMIBOLD));
+        let first = |family: FontFamily| fonts.families.get(&family).unwrap()[..2].to_vec();
+        assert_eq!(first(FontFamily::Proportional), [SANS, PERSIAN]);
+        assert_eq!(
+            first(FontFamily::Name(SEMIBOLD.into())),
+            ["cerium-sans-semibold", PERSIAN_SEMIBOLD]
+        );
+        assert_eq!(
+            first(FontFamily::Name(DISPLAY.into())),
+            ["cerium-sans-semibold", PERSIAN_SEMIBOLD]
+        );
+        assert_eq!(first(FontFamily::Monospace), [MONO, PERSIAN]);
+        assert_eq!(
+            fonts.families.get(&FontFamily::Name(MONO.into())).unwrap()[..3],
+            [MONO, SANS, PERSIAN]
+        );
     }
 }
