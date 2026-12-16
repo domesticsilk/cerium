@@ -120,6 +120,7 @@ fn dropped_file_becomes_playlist_current() {
     playlist.push(PathBuf::from("old.mkv"));
     handle_dropped_files(vec![wav.clone()], &mut player, &mut playlist, &mut state).unwrap();
     assert_eq!(playlist.current(), Some(wav.as_path()));
+    assert_eq!(playlist.entries(), &[PathBuf::from("old.mkv"), wav.clone()]);
 }
 
 #[test]

@@ -80,18 +80,25 @@ pub fn handle_dropped_files(
     player.load(&first, state)
 }
 
-/// Open picked or command-line files: replace the queue, play the first.
+/// Open picked, recent or command-line paths: replace the queue with the
+/// resolved entries and play the selected one.
 pub fn handle_open_files(
     paths: Vec<PathBuf>,
     player: &mut Player,
     playlist: &mut Playlist,
     state: &mut PlaybackState,
 ) -> Result<(), crate::state::CeriumError> {
-    let paths = expand(paths)?;
-    let Some(first) = paths.first().cloned() else {
+    let (paths, index) = crate::playlist::resolve_open_paths(paths).map_err(|detail| {
+        crate::state::CeriumError::new(
+            crate::state::ErrorKind::Unsupported,
+            "The playlist could not be read.",
+        )
+        .with_detail(detail)
+    })?;
+    let Some(first) = paths.get(index).cloned() else {
         return Ok(());
     };
-    playlist.replace(paths);
+    playlist.restore(paths, index);
     player.load(&first, state)
 }
 
@@ -846,5 +853,24 @@ mod tests {
         let mut state = PlaybackState::default();
         handle_open_files(Vec::new(), &mut player, &mut playlist, &mut state).unwrap();
         assert_eq!(playlist.current(), Some(std::path::Path::new("old.mkv")));
+    }
+
+    #[test]
+    fn open_files_with_one_file_queues_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.mp4");
+        let b = dir.path().join("b.mp4");
+        let c = dir.path().join("c.mp4");
+        for path in [&a, &b, &c] {
+            std::fs::write(path, b"not decoded by this test").unwrap();
+        }
+        let mut player = Player::new().unwrap();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("old.mkv"));
+        let mut state = PlaybackState::default();
+        handle_open_files(vec![b.clone()], &mut player, &mut playlist, &mut state).unwrap();
+        assert_eq!(playlist.entries(), &[a, b.clone(), c]);
+        assert_eq!(playlist.current(), Some(b.as_path()));
+        assert_eq!(state.pending_path.as_deref(), Some(b.as_path()));
     }
 }

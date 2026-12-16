@@ -195,8 +195,8 @@ impl CeriumApp {
 
         let mut playlist = Playlist::new();
         let mut playlist_notice = None;
-        match cerium::playlist::expand_playlists(args.files) {
-            Ok(files) => playlist.replace(files),
+        match cerium::playlist::resolve_open_paths(args.files) {
+            Ok((files, index)) => playlist.restore(files, index),
             Err(error) => playlist_notice = Some(format!("Could not read the playlist: {error}")),
         }
         let allow_resume = !args.no_resume;
@@ -2425,11 +2425,6 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
-    "wav", "m4a", "aac", "m3u", "m3u8",
-];
-
 /// Keep the settings page at its designed size while it is open; the player
 /// itself may shrink to a music strip.
 fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
@@ -2520,7 +2515,12 @@ fn pick_audio_file(dir: Option<&str>) -> Option<PathBuf> {
 }
 
 fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {
-    let mut dialog = rfd::FileDialog::new().add_filter("Media", MEDIA_EXTENSIONS);
+    let extensions: Vec<&str> = cerium::playlist::MEDIA_EXTENSIONS
+        .iter()
+        .chain(cerium::playlist::PLAYLIST_EXTENSIONS)
+        .copied()
+        .collect();
+    let mut dialog = rfd::FileDialog::new().add_filter("Media", &extensions);
     if let Some(dir) = dir {
         dialog = dialog.set_directory(dir);
     }
