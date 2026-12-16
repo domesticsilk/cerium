@@ -108,15 +108,11 @@ pub fn directory_playlist(path: &Path) -> Vec<PathBuf> {
         entries.push(path.to_path_buf());
     }
     entries.sort_by(|a, b| {
-        let a_name = a
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        let b_name = b
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        natural_cmp(&a_name, &b_name).then_with(|| a_name.cmp(&b_name))
+        let a_raw = a.file_name();
+        let b_raw = b.file_name();
+        let a_name = a_raw.map(|name| name.to_string_lossy()).unwrap_or_default();
+        let b_name = b_raw.map(|name| name.to_string_lossy()).unwrap_or_default();
+        natural_cmp(&a_name, &b_name).then_with(|| a_raw.cmp(&b_raw))
     });
     entries
 }
