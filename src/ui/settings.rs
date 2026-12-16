@@ -929,7 +929,7 @@ impl SettingsEditor {
                         ui,
                         filter,
                         "Frame rate",
-                        "Cerium redraws at least this often while playing. The display and the video can still cap it.",
+                        "The visible chrome redraws at least this often. `auto` follows the display; a hidden chrome repaints on video frames only.",
                         Level::Standard,
                         None,
                         |ui| {

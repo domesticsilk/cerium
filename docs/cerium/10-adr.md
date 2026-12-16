@@ -78,9 +78,10 @@ extension allowlist.
 
 **Decision:** Use libmpv events and property observation for discrete state. Keep a
 lock-protected snapshot written by callbacks. Observe `time-pos` and interpolate between
-observations while playing; repaint the progress every UI frame, with a configurable redraw floor
-(`.interface.frame_rate`; `auto` follows the display and 30–144 cap it) that changes UI smoothness
-only, never video frame rate or engine timing. Set `video-timing-offset=0` so the render API never
+observations while playing; repaint the progress while the chrome is visible, with a configurable
+redraw floor (`.interface.frame_rate`; `auto` follows the display and 30–144 cap it) that changes
+UI smoothness only, never video frame rate or engine timing. A hidden chrome is repainted by video
+frames alone. Set `video-timing-offset=0` so the render API never
 blocks the UI thread until a video frame's due time. Load asynchronously with a load id, a loading
 state, and `FileLoaded`/`EndFile` completion. Classify audio-only from the loaded track list
 (`has_real_video` or an album-art stream), not the extension.

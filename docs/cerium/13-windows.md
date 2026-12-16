@@ -1,10 +1,10 @@
 # Cerium — Windows port
 
-**Status:** merged into `main` and shipped in the `v0.3.1` release; the portable build and
+**Status:** merged into `main` and shipped in the `v0.3.2` release; the portable build and
 installer are Wine smoke-tested. A real Windows 10/11 pass is still required before the port
 leaves pre-release.
-**Basis:** `v0.3.1`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
-cargo-zigbuild 0.24.1, then run under Wine 11.23. Wine is not Windows: every runtime claim below
+**Basis:** `v0.3.2`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
+cargo-zigbuild 0.25.0, then run under Wine 11.23. Wine is not Windows: every runtime claim below
 still needs a pass on real hardware.
 
 ## 0. Build and install
@@ -19,10 +19,10 @@ scripts/build-windows.sh
 The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
 SHA-256, cross-builds with Zig, and writes:
 
-- `dist/cerium-0.3.1-windows-x64.zip` — 51,423,316 bytes,
-  SHA-256 `68285ec80bd6e53babb9c9a83cca4928d917ed9e2cd1877b7e2494a5578acaf6`
-- `dist/cerium-0.3.1-windows-x64-setup.exe` (when `makensis` is available) — 38,994,725 bytes,
-  SHA-256 `55e24c98f080b0d32e8b151a5d9768651e6223d3b09630a61984c1d373e55f6e`
+- `dist/cerium-0.3.2-windows-x64.zip` — 51,432,220 bytes,
+  SHA-256 `7359969ba02be4d41914cff0d54923d86b6d6d784d35e8fee4fac2bc1775a6f3`
+- `dist/cerium-0.3.2-windows-x64-setup.exe` (when `makensis` is available) — 39,069,194 bytes,
+  SHA-256 `4b5a93ef8045db35e69581776b4b21cd0b935c9ac7cbb229896fbd4188e7bce9`
 
 These hashes are for the current build and change with any code or dependency update. The
 portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the
@@ -56,7 +56,7 @@ memory, and software fallback is automatic.
 | Item | Result |
 | --- | --- |
 | Cross-build | `cargo zigbuild --target x86_64-pc-windows-gnu` links and produces `cerium.exe` |
-| Startup | `cerium.exe --version` prints `cerium 0.3.1` |
+| Startup | `cerium.exe --version` prints `cerium 0.3.2` |
 | GL context | eframe creates a WGL display; GL 4.6 reported; egui shaders compile |
 | Playback | libmpv loads a generated MP4 and reaches first playback; Wine has no D3D11VA, so `hwdec-current` falls back to `no` there |
 | Shaders | 23 bundled files materialize under the state directory; the Anime4K Fast preset applies with no shader warnings |
@@ -273,9 +273,9 @@ Consequences:
 
 ## 7. How this was verified
 
-- `cargo zigbuild --target x86_64-pc-windows-gnu` with Zig 0.15.2, cargo-zigbuild 0.24.1,
+- `cargo zigbuild --target x86_64-pc-windows-gnu` with Zig 0.15.2, cargo-zigbuild 0.25.0,
   Rust 1.100.1, `RUSTFLAGS=-L native=<mpv-dev-dir>`.
-- `wine cerium.exe --version` prints `cerium 0.3.1` and exits 0.
+- `wine cerium.exe --version` prints `cerium 0.3.2` and exits 0.
 - On the `v0.2.0-windows.2` build, a GUI run with a generated 640×360 H.264 MP4 reached first
   frame and first playback in about 0.7 s and 1.4 s; the test pattern, controls, timeline and
   speed indicator rendered. The 0.3.0 release session could not repeat the GUI pass because the
@@ -286,6 +286,9 @@ Consequences:
   `ui-fps 143.9`; 0.3.1 rendered 579 frames (about one per source frame) and spent 725 ms at the same
   `ui-fps 143.9`. This checks the frame-cache fix through the Windows binary under Wine; it is
   not a GPU-load measurement on real Windows hardware.
+- On 0.3.2, the same X11 Wine session with the chrome faded out held `ui-fps 30.0` over 30 s
+  (`render-frames` 885, `paint-ms` 492, drops unchanged), against `ui-fps 143.6–143.7` for 0.3.1.
+  The Windows binary now repaints on video frames alone when the chrome is hidden.
 - The same run with `shader_preset = "anime4k-fast"` and `custom_speed = 1.5` materializes all
   23 shader files, applies the preset without warnings, keeps the speed at 1× and preserves both
   settings.
@@ -302,6 +305,8 @@ Consequences:
 - Installer, `v0.3.0`: silent install and the installed `cerium.exe --version` were re-verified;
   the full install/launch/uninstall pass was not repeated.
 - Installer, `v0.3.1`: silent install, the installed `cerium.exe --version` (`cerium 0.3.1`) and
+  silent uninstall were re-verified under Wine.
+- Installer, `v0.3.2`: silent install, the installed `cerium.exe --version` (`cerium 0.3.2`) and
   silent uninstall were re-verified under Wine.
 - Compile errors were reproduced with plain `cargo check --target x86_64-pc-windows-gnu` before
   the spike fixes.

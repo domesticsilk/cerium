@@ -34,10 +34,50 @@ other paints blit the cached FBO to the window and change no settings. A render 
 flag again for retry. Explicit `FrameRate` values and the UI's vsync-paced `Auto` behavior are
 unchanged, and user settings files are untouched.
 
+## 0.3.2: the UI still redrew at display rate
+
+After 0.3.1 the video draw tracked the video, but the UI pass still ran at the display refresh
+rate for as long as the app was playing. With the chrome faded out nothing on screen changes
+between video frames, so those passes only re-presented the same picture. egui makes this worse:
+a zero-delay `request_repaint()` is documented to run **two** passes ("just to give some things
+time to settle"), so a 30 fps video drove about 60 full-window paints per second.
+
+Changes:
+
+- The display-rate timer runs only while the playback chrome is visible. Once the chrome has
+  faded out, mpv's update callback is the only repaint source. `interface.frame_rate` still paces
+  the visible chrome and still caps at the display; it has no effect on the hidden steady state.
+- Focus changes and modifier-key events no longer wake the chrome, and a parked pointer no longer
+  holds it open. Only pointer movement, clicks, keys, scroll and touch do.
+- The video surface skips its background rect when the paint callback already covers the area.
+- The render update callback and the mpv wakeup callback request the repaint after 1 ms instead of
+  immediately, avoiding egui's double pass. One pass presents each new video frame.
+
+Same `long.mp4` (640×360, 30 fps, H.264), isolated configs, Intel GL, pointer parked outside the
+window, 10 s measurement window after 14 s of settling:
+
+| Build | vf-fps | ui-fps | render-frames (20 s) | paint-ms (20 s) | CPU (of one core) |
+| --- | --- | --- | --- | --- | --- |
+| 0.3.1 | 30.00 | 143.8 | 525–589 | 422–439 | 16.4% |
+| 0.3.2 | 30.00 | 30.0–36.2 | 582–583 | 445–447 | 9.8–10.3% |
+
+The video work is unchanged (`render-frames`, `paint-ms` and drop counters match); the removed
+work is the extra full-window present. While the chrome is visible, `Auto` still follows the
+display (first 10 s window: `ui-fps` 124–135), so menus and control animation are as smooth as
+before.
+
+The Windows binary under Wine 11.23 (X11, `hwdec no`), same file, over 30 s after the chrome
+faded out:
+
+| Build | ui-fps | render-frames | paint-ms |
+| --- | --- | --- | --- |
+| 0.3.1 | 143.6–143.7 | 835 | 940 |
+| 0.3.2 | 30.0 | 885 | 492 |
+
 ## Limits
 
-- The cached-FBO blit and egui's own UI mesh still draw at the UI redraw rate; `Auto` follows
-  vsync by design. The change removes the repeated mpv video draw, not the UI frame.
+- The cached-FBO blit and egui's own UI mesh still draw once per video frame; a hidden chrome
+  cannot repaint less often than the video itself without hiding frames.
 - Real Windows 10/11 hardware (including Intel iGPU and WGL/D3D11VA copy-back) still needs a
   visual and GPU-utilisation pass; Wine uses its own GL stack and reports `hwdec no` here.
 - Unit coverage: `cached_frame_is_reused_until_a_new_one_arrives` checks pending consumption,

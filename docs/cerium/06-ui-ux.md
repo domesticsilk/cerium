@@ -40,6 +40,9 @@ window’s edge.
 - Letterbox/pillarbox bars are `bg`, not pure black, so the video edge is perceptible on OLED and
   the interface does not look like a hole.
 - Cursor hides with the chrome after the timeout; it returns on any pointer movement.
+- Chrome wakes on pointer movement, clicks, keys, scroll and touch; focus changes and modifier
+  keys do not wake it. A pointer parked over the video or the controls does not hold the chrome
+  open.
 
 ### Chrome
 

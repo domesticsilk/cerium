@@ -188,6 +188,9 @@ that a busy UI delays a frame. Mitigations:
 - mpv's update callback marks a frame pending and requests a repaint; egui coalesces and paints once.
   UI repaints without a pending mpv frame blit the cached FBO instead of calling the mpv render API
   again, which would redraw the previous video frame at the UI refresh rate.
+- The display-rate timer runs only while the playback chrome is visible. Once it has faded out,
+  mpv's frame callback is the only repaint source, so a 30 fps video costs 30 presents per second,
+  not 60 or 144. Focus and modifier events do not wake the chrome.
 - Frame-drop counters and a frame-time log are always available in diagnostics.
 - If measurements show UI-induced drops, the fallback is a dedicated render thread and shared
   context, recorded as ADR-006. That is a real project, not a tweak, so it is not done first.
@@ -248,6 +251,10 @@ The update callback sets an atomic pending flag; the paint callback swaps it to 
 renders. Initial creation starts pending so the first paint renders, and a recreated target forces
 one render. If a render fails, the flag is set again so the next repaint retries. Pausing or
 seeking re-renders when mpv signals a new frame or redraw request.
+
+The update and wakeup callbacks request the repaint after 1 ms rather than immediately: egui counts
+a zero-delay `request_repaint()` as two passes, and the second pass would only blit the same cached
+frame. A 1 ms delay presents each new video frame once.
 
 Alpha: mpv leaves alpha undefined outside the video; the FBO is cleared to opaque black, and the
 final blit forces alpha to 1 so the compositor cannot blur the desktop through the window. This

@@ -489,7 +489,8 @@ impl Default for InterfaceSettings {
     }
 }
 
-/// A minimum UI redraw rate while media plays. The display stays the ceiling.
+/// A UI redraw rate while media plays with the chrome visible. The display
+/// stays the ceiling, and a hidden chrome is repainted by video frames alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum FrameRate {
     #[default]
@@ -528,7 +529,8 @@ impl FrameRate {
         }
     }
 
-    /// Repaint interval. `Auto` is zero: repaint every frame and let vsync pace it.
+    /// Repaint interval. `Auto` is zero: while the chrome is visible, repaint
+    /// every frame and let vsync pace it. A hidden chrome ignores the timer.
     pub fn interval(self) -> Duration {
         match self {
             Self::Auto => Duration::ZERO,

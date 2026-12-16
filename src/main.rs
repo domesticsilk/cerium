@@ -299,9 +299,12 @@ impl CeriumApp {
                     }
                     let ctx = cc.egui_ctx.clone();
                     let wake_ctx = ctx.clone();
-                    player
-                        .handle_mut()
-                        .set_wakeup_callback(move || wake_ctx.request_repaint());
+                    // mpv wakes the event loop at audio-buffer rate; video
+                    // frames already repaint through the render callback. The
+                    // 1 ms delay avoids egui's double pass per zero-delay request.
+                    player.handle_mut().set_wakeup_callback(move || {
+                        wake_ctx.request_repaint_after(Duration::from_millis(1));
+                    });
                     match RenderSession::new(player, proc, display) {
                         Ok(session) => {
                             session.set_update_callback(ctx);
@@ -2013,20 +2016,6 @@ impl eframe::App for CeriumApp {
         self.apply_commands(&ctx);
         self.publish_mpris();
         self.flush_saves();
-        if self.state.phase == Phase::Loading {
-            // The load timeout is checked in sync_state; keep ticking even when
-            // mpv is stuck probing and sends no wakeup.
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
-        } else if self.state.playing {
-            // The position stream keeps its own rate; the setting only sets the redraw floor.
-            let interval = self.settings.interface.frame_rate.interval();
-            if interval.is_zero() {
-                ctx.request_repaint();
-            } else {
-                ctx.request_repaint_after(interval);
-            }
-        }
-
         let window_title = self
             .state
             .path
@@ -2129,6 +2118,26 @@ impl eframe::App for CeriumApp {
         if self.shortcuts.open {
             if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {
                 self.apply_shortcut_edit(edit);
+            }
+        }
+
+        if self.state.phase == Phase::Loading {
+            // The load timeout is checked in sync_state; keep ticking even when
+            // mpv is stuck probing and sends no wakeup.
+            ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.state.playing
+            && !self.settings_editor.is_open()
+            && !cerium::ui::chrome_hidden(&ctx)
+        {
+            // The chrome is on screen, so keep it animated. Once it has faded
+            // out nothing moves except the video, and mpv's frame callback is
+            // the only reason to repaint; a display-rate timer would only blit
+            // the same frame again.
+            let interval = self.settings.interface.frame_rate.interval();
+            if interval.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(interval);
             }
         }
     }

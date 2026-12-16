@@ -415,33 +415,36 @@ fn opacity_id() -> Id {
     Id::new("cerium_opacity")
 }
 
+/// True when the playback chrome has faded out completely. The player can then
+/// repaint on mpv frames alone instead of at the display refresh rate.
+pub fn chrome_hidden(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<f32>(opacity_id()).unwrap_or(1.0)) < 0.02
+}
+
 fn lerp_opacity(current: f32, target: f32, dt: f32) -> f32 {
     let step = 1.0 - (-dt / 0.11).exp();
     current + (target - current) * step.clamp(0.0, 1.0)
 }
 
-fn chrome_opacity(
-    ctx: &egui::Context,
-    state: &PlaybackState,
-    area: Rect,
-    reduced_motion: bool,
-) -> f32 {
+fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, reduced_motion: bool) -> f32 {
     // The audio deck is the whole interface, not chrome over a picture; it
     // never fades out.
     if view_for_state(state) == View::AudioOnly {
+        ctx.data_mut(|data| data.insert_temp(opacity_id(), 1.0));
         return 1.0;
     }
     let now = Instant::now();
-    let pointer = ctx.input(|input| input.pointer.latest_pos());
-    let waking = ctx.input(|input| !input.events.is_empty())
-        || ctx.input(|input| input.pointer.any_down())
-        || pointer
-            .map(|p| {
-                p.y > area.bottom() - FOOTER - 30.0
-                    || p.y < area.top() + TITLE_BAR
-                    || p.distance(area.center()) < 64.0
+    // Real input wakes the chrome; focus and modifier churn must not, or a
+    // window playing in the background would keep animating.
+    let waking = ctx.input(|input| {
+        input.pointer.any_down()
+            || input.events.iter().any(|event| {
+                !matches!(
+                    event,
+                    egui::Event::WindowFocused(_) | egui::Event::ModifiersChanged(_)
+                )
             })
-            .unwrap_or(false);
+    });
     if waking {
         ctx.data_mut(|data| data.insert_temp(last_input_id(), now));
     }
@@ -497,14 +500,18 @@ pub fn root_ui(
     let stage = stage_rect(area);
     let view = view_for_state(state);
     let hovering = ctx.input(|input| input.raw.hovered_files.len());
-    let opacity = chrome_opacity(&ctx, state, area, reduced_motion);
+    let opacity = chrome_opacity(&ctx, state, reduced_motion);
     set_reduced_motion(&ctx, reduced_motion);
 
     if opacity < 0.02 && state.playing {
         ctx.set_cursor_icon(egui::CursorIcon::None);
     }
 
-    ui.painter().rect_filled(area, 0.0, theme::background());
+    let keep_frame = keeps_last_frame(state);
+    let video_surface = render.is_some() && (view == View::Video || keep_frame);
+    if !video_surface {
+        ui.painter().rect_filled(area, 0.0, theme::background());
+    }
 
     if view == View::AudioOnly {
         audio::backdrop(ui, area, state, media, *audio_backdrop);
@@ -519,8 +526,7 @@ pub fn root_ui(
         }
     }
 
-    let keep_frame = keeps_last_frame(state);
-    if view == View::Video || keep_frame {
+    if video_surface {
         if let Some(session) = render {
             ui.painter().add(session.paint(area));
         }
@@ -1990,7 +1996,7 @@ mod tests {
                     Instant::now() - super::FADE_AFTER - Duration::from_secs(1),
                 )
             });
-            opacity = chrome_opacity(ctx, &state, window_area(), true);
+            opacity = chrome_opacity(ctx, &state, true);
         });
         output.textures_delta.clear();
         assert_eq!(opacity, 0.0);

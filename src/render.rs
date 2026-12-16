@@ -197,7 +197,10 @@ impl RenderSession {
         if let Some(context) = guard.as_mut() {
             context.set_update_callback(move || {
                 pending.store(true, Ordering::Release);
-                ctx.request_repaint();
+                // egui turns a zero-delay request into two repaints; one is
+                // enough to present this frame, and the second would only blit
+                // the same picture again.
+                ctx.request_repaint_after(Duration::from_millis(1));
             });
         }
     }
