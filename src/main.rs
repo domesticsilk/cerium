@@ -25,7 +25,7 @@ use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
 use cerium::settings::schema::PROFILE_LIMIT;
-use cerium::settings::{store, Hwdec, PlaybackProfile, Settings, ShaderPreset};
+use cerium::settings::{store, FrameRate, Hwdec, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
     speed_step, toggle_speed, view_for_state, AspectMode, CeriumError, LoopMode, Phase, Picture,
     PlaybackState, SubtitleStyle, View,
@@ -2291,19 +2291,17 @@ impl eframe::App for CeriumApp {
             // The load timeout is checked in sync_state; keep ticking even when
             // mpv is stuck probing and sends no wakeup.
             ctx.request_repaint_after(Duration::from_millis(200));
-        } else if self.state.playing
-            && !self.settings_editor.is_open()
-            && !cerium::ui::chrome_hidden(&ctx)
-        {
-            // The chrome is on screen, so keep it animated. Once it has faded
-            // out nothing moves except the video, and mpv's frame callback is
-            // the only reason to repaint; a display-rate timer would only blit
-            // the same frame again.
-            let interval = self.settings.interface.frame_rate.interval();
-            if interval.is_zero() {
-                ctx.request_repaint();
-            } else {
-                ctx.request_repaint_after(interval);
+        } else if self.state.playing && !self.settings_editor.is_open() {
+            if let Some(interval) = playback_repaint_interval(
+                view_for_state(&self.state),
+                cerium::ui::chrome_hidden(&ctx),
+                self.settings.interface.frame_rate,
+            ) {
+                if interval.is_zero() {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(interval);
+                }
             }
         }
     }
@@ -2463,6 +2461,23 @@ fn hwdec_value(hwdec: Hwdec) -> &'static str {
     }
 }
 
+/// Repaint interval while media plays, or `None` when video frames alone drive
+/// the UI. The audio deck never fades out, so repainting it at display rate
+/// only redraws the same 100 ms position poll.
+fn playback_repaint_interval(
+    view: View,
+    chrome_hidden: bool,
+    frame_rate: FrameRate,
+) -> Option<Duration> {
+    if view == View::AudioOnly {
+        return Some(Duration::from_millis(100));
+    }
+    if chrome_hidden {
+        return None;
+    }
+    Some(frame_rate.interval())
+}
+
 fn apply_window_geometry(ctx: &egui::Context, geometry: WindowGeometry, place: bool) {
     use egui::ViewportCommand;
     if geometry.maximized {
@@ -2510,4 +2525,31 @@ fn pick_media_files(dir: Option<&str>) -> Option<Vec<PathBuf>> {
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_files()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_playback_repaints_at_the_position_poll_rate() {
+        for frame_rate in [FrameRate::Auto, FrameRate::Fps144] {
+            assert_eq!(
+                playback_repaint_interval(View::AudioOnly, false, frame_rate),
+                Some(Duration::from_millis(100))
+            );
+        }
+        assert_eq!(
+            playback_repaint_interval(View::Video, true, FrameRate::Auto),
+            None
+        );
+        assert_eq!(
+            playback_repaint_interval(View::Video, false, FrameRate::Auto),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            playback_repaint_interval(View::Video, false, FrameRate::Fps60),
+            Some(Duration::from_millis(16))
+        );
+    }
 }
