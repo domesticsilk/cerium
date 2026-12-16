@@ -12,7 +12,7 @@
   <a href="docs/cerium/04-architecture.md"><img src="docs/cerium/assets/badges/engine.svg" alt="Engine: libmpv"></a>
   <a href="docs/cerium/03-roadmap.md"><img src="docs/cerium/assets/badges/status.svg" alt="Status: pre-1.0"></a>
   <a href="docs/cerium/02-requirements.md"><img src="docs/cerium/assets/badges/telemetry.svg" alt="Telemetry: none"></a>
-  <img src="docs/cerium/assets/badges/version.svg" alt="Version: 0.3.3">
+  <img src="docs/cerium/assets/badges/version.svg" alt="Version: 0.4.0">
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@ a validated range, a real apply path and a defined failure.
 <p align="center">
   <img src="docs/cerium/assets/cerium-empty-state.png" alt="Cerium empty state with the brand mark and an Open file button" width="820">
   <br>
-  <sub>Cerium 0.3.3, empty state</sub>
+  <sub>Cerium 0.4.0, empty state</sub>
 </p>
 
 <p align="center">
@@ -50,7 +50,7 @@ Linux is the reference platform. The Windows port is pre-release and decodes wit
 
 | Area | Linux | Windows (pre-release) |
 | --- | --- | --- |
-| Build and packaging | source build; tarball on the v0.3.3 release | cross-built from Linux; portable ZIP and per-user NSIS installer |
+| Build and packaging | source build; tarball on the v0.4.0 release | cross-built from Linux; portable ZIP and per-user NSIS installer |
 | Display | X11 or Wayland | Win32 (WGL) |
 | Hardware decoding | `auto-safe`, with the active decoder reported | D3D11VA copy-back; the selector is replaced by an explanation and a stored Linux choice is preserved but not applied |
 | Always-on-top | X11; Wayland hides the control | supported |
@@ -104,6 +104,8 @@ The remaining Windows limits and the real-hardware checklist are in
 - Screenshots of the current frame, subtitles included, with a configurable folder and PNG, JPEG
   or WebP output.
 - Playlist with auto-advance, per-file resume, recent files, and remembered window geometry.
+- Opening one media file queues the supported media files in its folder, naturally sorted, with
+  that file selected.
 - M3U/M3U8 playlists open from the file picker, command line or drag-and-drop; export from the
   playlist menu.
 - Embedded album art for audio files, with the normal transport and seek behaviour.
@@ -184,15 +186,15 @@ The full rules, including clear space, minimum sizes and forbidden uses, are in
 ### Linux
 
 Prebuilt x86_64 archives are attached to the
-[v0.3.3 release](https://github.com/domesticsilk/cerium/releases/tag/v0.3.3). The binary needs
+[v0.4.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.4.0). The binary needs
 glibc 2.43 or newer, the system `libmpv` and OpenGL, system OpenSSL (for verified update
 downloads), and an XDG Desktop Portal backend for the Open dialog. On Arch / CachyOS:
 
 ```sh
 sudo pacman -S --needed mpv libglvnd openssl xdg-desktop-portal
-tar xzf cerium-0.3.3-x86_64-linux-gnu.tar.gz
-sha256sum -c cerium-0.3.3-x86_64-linux-gnu.tar.gz.sha256
-install -Dm755 cerium-0.3.3/cerium ~/.local/bin/cerium
+tar xzf cerium-0.4.0-x86_64-linux-gnu.tar.gz
+sha256sum -c cerium-0.4.0-x86_64-linux-gnu.tar.gz.sha256
+install -Dm755 cerium-0.4.0/cerium ~/.local/bin/cerium
 cerium /path/to/video.mkv
 ```
 
@@ -204,7 +206,7 @@ system-wide install, build from source below.
 ### Windows (pre-release)
 
 Prebuilt x86_64 archives are attached to the
-[v0.3.3 release](https://github.com/domesticsilk/cerium/releases/tag/v0.3.3):
+[v0.4.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.4.0):
 a portable ZIP and a per-user NSIS installer. Installation needs no administrator rights. The
 installer adds a Start Menu shortcut and an uninstaller and registers Cerium in Windows' Default
 Apps list without claiming any file type. Windows decodes on the GPU with D3D11VA copy-back:
@@ -322,7 +324,7 @@ implemented. What remains before 1.0:
 - performance and soak evidence on real GPU hardware, including display pacing.
 
 A pre-1.0 x86_64 binary is attached to the
-[v0.3.3 release](https://github.com/domesticsilk/cerium/releases/tag/v0.3.3); building from source
+[v0.4.0 release](https://github.com/domesticsilk/cerium/releases/tag/v0.4.0); building from source
 is still the recommended path. Linux is the reference platform; the Windows port is pre-release
 and decodes with D3D11VA copy-back. Network streams, a media library, plugins and HDR passthrough
 are deliberately out of 1.0.

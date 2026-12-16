@@ -1,9 +1,9 @@
 # Cerium — Windows port
 
-**Status:** merged into `main` and shipped in the `v0.3.3` release; the portable build and
+**Status:** merged into `main` and shipped in the `v0.4.0` release; the portable build and
 installer are Wine smoke-tested. A real Windows 10/11 pass is still required before the port
 leaves pre-release.
-**Basis:** `v0.3.3`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
+**Basis:** `v0.4.0`, cross-compiled on Linux with Rust 1.100.1, Zig 0.15.2 and
 cargo-zigbuild 0.25.0, then run under Wine 11.23. Wine is not Windows: every runtime claim below
 still needs a pass on real hardware.
 
@@ -19,10 +19,10 @@ scripts/build-windows.sh
 The script downloads the pinned mpv dev archive into `target/windows-deps`, verifies its
 SHA-256, cross-builds with Zig, and writes:
 
-- `dist/cerium-0.3.3-windows-x64.zip` — 51,434,798 bytes,
-  SHA-256 `6e82e6a1ea963cf2331eff68abc68d87605affba413f5dcb5eda9071dd9e5154`
-- `dist/cerium-0.3.3-windows-x64-setup.exe` (when `makensis` is available) — 39,070,075 bytes,
-  SHA-256 `245bf5bd8c57990a1b1e62476993827040dafc35f60922182d3b176af0898627`
+- `dist/cerium-0.4.0-windows-x64.zip` — 51,926,121 bytes,
+  SHA-256 `315b88793334c14fb04f32950d767110222e0cbf628113ce44c61bc1a82aefdd`
+- `dist/cerium-0.4.0-windows-x64-setup.exe` (when `makensis` is available) — 39,418,545 bytes,
+  SHA-256 `a87e0c9fd73c361d0d8c9ba7bc82ba9e4564d4bad43fba3dbb7121eac49a5d2e`
 
 These hashes are for the current build and change with any code or dependency update. The
 portable ZIP uses normal ZIP compression (the 117 MB `libmpv-2.dll` barely compresses); the
@@ -67,7 +67,7 @@ memory, and software fallback is automatic.
 | Item | Result |
 | --- | --- |
 | Cross-build | `cargo zigbuild --target x86_64-pc-windows-gnu` links and produces `cerium.exe` |
-| Startup | `cerium.exe --version` prints `cerium 0.3.3` |
+| Startup | `cerium.exe --version` prints `cerium 0.4.0` |
 | GL context | eframe creates a WGL display; GL 4.6 reported; egui shaders compile |
 | Playback | libmpv loads a generated MP4 and reaches first playback; Wine has no D3D11VA, so `hwdec-current` falls back to `no` there |
 | Shaders | 23 bundled files materialize under the state directory; the Anime4K Fast preset applies with no shader warnings |
@@ -286,7 +286,7 @@ Consequences:
 
 - `cargo zigbuild --target x86_64-pc-windows-gnu` with Zig 0.15.2, cargo-zigbuild 0.25.0,
   Rust 1.100.1, `RUSTFLAGS=-L native=<mpv-dev-dir>`.
-- `wine cerium.exe --version` prints `cerium 0.3.3` and exits 0.
+- `wine cerium.exe --version` prints `cerium 0.4.0` and exits 0.
 - On the `v0.2.0-windows.2` build, a GUI run with a generated 640×360 H.264 MP4 reached first
   frame and first playback in about 0.7 s and 1.4 s; the test pattern, controls, timeline and
   speed indicator rendered. The 0.3.0 release session could not repeat the GUI pass because the
@@ -326,6 +326,8 @@ Consequences:
 - Installer, `v0.3.2`: silent install, the installed `cerium.exe --version` (`cerium 0.3.2`) and
   silent uninstall were re-verified under Wine.
 - Installer, `v0.3.3`: silent install, the installed `cerium.exe --version` (`cerium 0.3.3`) and
+  silent uninstall were re-verified under Wine.
+- Installer, `v0.4.0`: silent install, the installed `cerium.exe --version` (`cerium 0.4.0`) and
   silent uninstall were re-verified under Wine.
 - Compile errors were reproduced with plain `cargo check --target x86_64-pc-windows-gnu` before
   the spike fixes.
