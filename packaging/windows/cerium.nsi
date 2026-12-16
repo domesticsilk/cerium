@@ -66,8 +66,33 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
     DeleteRegValue HKCU "Software\Cerium\Capabilities\FileAssociations" "${EXT}"
 !macroend
 
+Var WaitPid
+Var Relaunch
+
+Function .onInit
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/LAUNCH" $R1
+    IfErrors +2
+        StrCpy $Relaunch "1"
+    ClearErrors
+    ${GetOptions} $R0 "/WAITPID=" $R1
+    IfErrors +2
+        StrCpy $WaitPid $R1
+FunctionEnd
+
 Section "Cerium" SecMain
     SetShellVarContext current
+    StrCmp $WaitPid "" wait_done
+    StrCpy $2 0
+    wait_loop:
+        System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i $WaitPid) p .r0'
+        StrCmp $0 0 wait_done
+        System::Call 'kernel32::WaitForSingleObject(p r0, i 1000) i .r1'
+        System::Call 'kernel32::CloseHandle(p r0)'
+        IntOp $2 $2 + 1
+        IntCmp $2 60 wait_done wait_loop wait_done
+    wait_done:
     SetOutPath "$INSTDIR"
     File "${SOURCE_DIR}\${APP_EXE}"
     File "${SOURCE_DIR}\libmpv-2.dll"
@@ -130,6 +155,9 @@ Section "Cerium" SecMain
     WriteRegDWORD HKCU "${APP_UNINSTALL_KEY}" "NoRepair" 1
 
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+    StrCmp $Relaunch "" no_launch
+        Exec '"$INSTDIR\${APP_EXE}"'
+    no_launch:
 SectionEnd
 
 Section "Uninstall"

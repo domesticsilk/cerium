@@ -79,9 +79,9 @@ Rules:
   without an ADR.
 - No global mutable state. No `lazy_static`/`OnceLock` for player state. Immutable tables
   (`OnceLock`) are acceptable for the settings registry and default keymap.
-- Threads are explicit and named. The thumbnail worker is the only product thread: it owns a
-  second `vo=null` mpv core, receives requests on a channel, and exits when that channel closes.
-  No async runtime in 1.0.
+- Threads are explicit and named. The thumbnail worker owns a second `vo=null` mpv core and
+  exits when its channel closes; the update check and install workers are short-lived and report
+  back over a channel. No async runtime in 1.0.
 - Time: `std::time::Instant` for intervals; never wall-clock for frame logic. `f64` seconds for
   media time, formatted at the edge.
 - Paths: `PathBuf` internally, `String` only at the libmpv boundary, lossy conversion logged when
@@ -120,6 +120,9 @@ Current and planned dependencies, with the reason:
 | `egui` / `egui_glow` | Immediate-mode UI and GL painter | Same versions as eframe |
 | `libmpv2` | Safe-ish libmpv binding and render API | Pin 7.x; capability-check at runtime |
 | `serde` + `toml` | Typed settings/session files | Derive, `preserve_order` not needed |
+| `serde_json` + `sha2` | Release metadata and update checksum verification | Parsed into typed structs; SHA-256 checked before install |
+| `ureq` + `native-tls` | GitHub release update check and download | Only network client; platform TLS roots, HTTPS only; no default features |
+| `flate2` + `tar` | Extract the Linux update archive | Linux only; writes a temporary file and renames it over Cerium |
 | `rfd` | File picker through the portal | Must use the XDG portal on Wayland; fallback documented |
 | `dirs` | XDG config/state/cache/pictures | Or a 30-line XDG resolver; choose one, not both |
 | `log` + `env_logger` | Diagnostics | File logging is P2; `RUST_LOG` for developers |
@@ -130,9 +133,9 @@ Removed: `libc` (unused), eframe's unused `wgpu` feature.
 Rules:
 
 - No dependency for something the standard library or the existing stack does already.
-- No async runtime, no HTTP client, no telemetry, no plugin framework, no image decoding beyond
-  what egui needs in 1.0 (album art may need `image`; decide when the audio view is built, and
-  document it).
+- No async runtime, no telemetry, no plugin framework, no image decoding beyond what egui needs
+  in 1.0 (album art may need `image`; decide when the audio view is built, and document it).
+  `ureq` is the only HTTP client and exists solely for updates.
 - Every new dependency: licence compatible, maintained, builds on stable, no default features
   that pull a second renderer or network stack.
 - `cargo deny` checks licences, duplicates and advisories. `cargo audit` runs in CI.

@@ -17,6 +17,7 @@ use crate::state::{
     AssOverride, PlaybackState, SubtitleAlignX, SubtitleBorderStyle, SubtitleFallback,
     SubtitleForcedFallback, SubtitleHinting, SubtitleMatchingAudio, SubtitleShaper, SubtitleStyle,
 };
+use crate::update::{UpdateState, UpdateStatus};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
@@ -49,10 +50,11 @@ enum Section {
     History,
     Screenshots,
     Shortcuts,
+    Updates,
 }
 
 impl Section {
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 11] = [
         Section::Playback,
         Section::Video,
         Section::Audio,
@@ -63,6 +65,7 @@ impl Section {
         Section::History,
         Section::Screenshots,
         Section::Shortcuts,
+        Section::Updates,
     ];
 
     fn label(self) -> &'static str {
@@ -77,6 +80,7 @@ impl Section {
             Self::History => "History",
             Self::Screenshots => "Screenshots",
             Self::Shortcuts => "Shortcuts",
+            Self::Updates => "Updates",
         }
     }
 }
@@ -106,6 +110,8 @@ impl Filter {
 pub struct SettingsResponse {
     pub open_shortcuts: bool,
     pub restart_now: bool,
+    pub check_update: bool,
+    pub install_update: bool,
     /// Absolute subtitle delay requested from the Synchronization group.
     pub subtitle_delay: Option<f64>,
 }
@@ -125,6 +131,8 @@ pub struct SettingsEditor {
     subtitle_profile_name: String,
     subtitle_profile_selected: Option<usize>,
     pending_subtitle_delay: Option<f64>,
+    check_update_requested: bool,
+    install_update_requested: bool,
 }
 
 impl Default for SettingsEditor {
@@ -144,6 +152,8 @@ impl Default for SettingsEditor {
             subtitle_profile_name: String::new(),
             subtitle_profile_selected: None,
             pending_subtitle_delay: None,
+            check_update_requested: false,
+            install_update_requested: false,
         }
     }
 }
@@ -190,6 +200,7 @@ impl SettingsEditor {
         ui: &mut Ui,
         settings: &mut Settings,
         state: &PlaybackState,
+        update: &UpdateState,
     ) -> SettingsResponse {
         let mut response = SettingsResponse::default();
         if !self.open {
@@ -357,7 +368,8 @@ impl SettingsEditor {
                                 ui.set_opacity(alpha);
                             }
                             let before = ui.min_rect().bottom();
-                            changed |= self.content(ui, settings, &defaults, &filter, state);
+                            changed |=
+                                self.content(ui, settings, &defaults, &filter, state, update);
                             if filter.searching()
                                 && ui.min_rect().bottom() - before < 0.5
                                 && empty_search(ui, &self.search)
@@ -384,6 +396,10 @@ impl SettingsEditor {
         }
         response.open_shortcuts = self.shortcuts_requested;
         self.shortcuts_requested = false;
+        response.check_update = self.check_update_requested;
+        self.check_update_requested = false;
+        response.install_update = self.install_update_requested;
+        self.install_update_requested = false;
         response
     }
 
@@ -394,6 +410,7 @@ impl SettingsEditor {
         defaults: &Settings,
         filter: &Filter,
         state: &PlaybackState,
+        update: &UpdateState,
     ) -> bool {
         let mut changed = false;
         let current = self.section;
@@ -1177,6 +1194,75 @@ impl SettingsEditor {
                     });
                     ui.add_space(6.0);
                     ui.separator();
+                }
+                Section::Updates => {
+                    if !filter.searching() {
+                        ui.label(section_heading("Updates"));
+                    }
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Check for updates on startup",
+                        "Asks GitHub for the latest release when Cerium starts. No telemetry is sent.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.updates.auto_check != defaults.updates.auto_check;
+                            let mut changed = toggle(
+                                ui,
+                                &mut settings.updates.auto_check,
+                                "Check for updates on startup",
+                            );
+                            if reset(ui, was) {
+                                settings.updates.auto_check = defaults.updates.auto_check;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    if filter.matches(
+                        "Software updates",
+                        "Check GitHub for a newer release and install it.",
+                        Level::Standard,
+                    ) {
+                        let busy = update.status.busy();
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Software updates")
+                                        .font(theme::sans(13.0))
+                                        .color(theme::foreground()),
+                                );
+                                ui.label(
+                                    RichText::new(update_status_text(update))
+                                        .font(theme::sans(11.5))
+                                        .color(
+                                            if matches!(update.status, UpdateStatus::Failed(_)) {
+                                                theme::danger()
+                                            } else {
+                                                theme::secondary()
+                                            },
+                                        ),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if update.info.is_some()
+                                    && !busy
+                                    && ui.button("Download and install").clicked()
+                                {
+                                    self.install_update_requested = true;
+                                }
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("Check now"))
+                                    .clicked()
+                                {
+                                    self.check_update_requested = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                    }
                 }
             }
             changed |= section_changed;
@@ -2901,6 +2987,35 @@ fn toggle(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
     response.clicked()
 }
 
+fn update_status_text(update: &UpdateState) -> String {
+    match &update.status {
+        UpdateStatus::Idle => format!(
+            "Cerium {}. Updates have not been checked yet.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        UpdateStatus::Checking => "Checking for updates…".to_string(),
+        UpdateStatus::UpToDate => {
+            format!("Cerium {} is up to date.", env!("CARGO_PKG_VERSION"))
+        }
+        UpdateStatus::Available { version } => format!("Cerium {version} is available."),
+        UpdateStatus::Downloading {
+            version,
+            received,
+            total,
+        } => match total {
+            Some(total) if *total > 0 => format!(
+                "Downloading Cerium {version}… {}%",
+                (received.saturating_mul(100) / total).min(100)
+            ),
+            _ => format!(
+                "Downloading Cerium {version}… {:.1} MB",
+                *received as f64 / (1024.0 * 1024.0)
+            ),
+        },
+        UpdateStatus::Failed(message) => format!("Update failed: {message}"),
+    }
+}
+
 fn reset(ui: &mut Ui, changed: bool) -> bool {
     if !changed {
         return false;
@@ -3036,6 +3151,32 @@ mod tests {
         subtitles.shadow_offset = 8.0;
         let (_, padded) = preview_layout(rect, &subtitles, block);
         assert!(padded.width() > block.x);
+    }
+
+    #[test]
+    fn update_status_text_reports_progress_and_failure() {
+        let mut update = UpdateState::default();
+        assert!(update_status_text(&update).contains("not been checked"));
+        update.status = UpdateStatus::UpToDate;
+        assert!(update_status_text(&update).contains("up to date"));
+        update.status = UpdateStatus::Available {
+            version: "0.4.0".to_string(),
+        };
+        assert!(update_status_text(&update).contains("0.4.0 is available"));
+        update.status = UpdateStatus::Downloading {
+            version: "0.4.0".to_string(),
+            received: 50,
+            total: Some(200),
+        };
+        assert!(update_status_text(&update).contains("25%"));
+        update.status = UpdateStatus::Downloading {
+            version: "0.4.0".to_string(),
+            received: 2 * 1024 * 1024,
+            total: None,
+        };
+        assert!(update_status_text(&update).contains("2.0 MB"));
+        update.status = UpdateStatus::Failed("network".to_string());
+        assert!(update_status_text(&update).contains("network"));
     }
 
     #[test]

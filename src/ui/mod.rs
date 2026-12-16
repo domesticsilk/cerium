@@ -23,6 +23,7 @@ use crate::state::{
 };
 use crate::thumbs::Thumbnailer;
 use crate::time::clock;
+use crate::update::UpdateState;
 
 use controls::{fade, short};
 
@@ -79,6 +80,7 @@ pub struct UiCallbacks {
     pub on_profiles: Box<dyn FnMut()>,
     pub on_open_config: Box<dyn FnMut()>,
     pub on_retry: Box<dyn FnMut()>,
+    pub on_install_update: Box<dyn FnMut()>,
 }
 
 const FADE_AFTER: Duration = Duration::from_millis(2200);
@@ -493,6 +495,7 @@ pub fn root_ui(
     media: &mut Media,
     reduced_motion: bool,
     audio_backdrop: &mut AudioBackdrop,
+    update_version: Option<&str>,
 ) {
     let ctx = ui.ctx().clone();
     media.poll(&ctx);
@@ -675,6 +678,7 @@ pub fn root_ui(
             opacity,
             callbacks,
             thumbnails,
+            update_version,
         );
     }
 
@@ -921,6 +925,7 @@ pub fn settings_page(
     editor: &mut settings::SettingsEditor,
     settings: &mut Settings,
     state: &PlaybackState,
+    update: &UpdateState,
 ) -> settings::SettingsResponse {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
@@ -961,7 +966,7 @@ pub fn settings_page(
     );
     let response = ui
         .scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-            editor.page(ui, settings, state)
+            editor.page(ui, settings, state, update)
         })
         .inner;
 
@@ -1941,6 +1946,7 @@ mod tests {
     };
     use crate::settings::{AudioBackdrop, ShaderPreset};
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
+    use crate::update::UpdateState;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -2089,6 +2095,18 @@ mod tests {
         thumbs: &mut crate::thumbs::Thumbnailer,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        root_frame_with_update(ctx, state, playlist, callbacks, thumbs, None, events)
+    }
+
+    fn root_frame_with_update(
+        ctx: &egui::Context,
+        state: &PlaybackState,
+        playlist: &crate::playlist::Playlist,
+        callbacks: &mut super::UiCallbacks,
+        thumbs: &mut crate::thumbs::Thumbnailer,
+        update_version: Option<&str>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let mut media = crate::probe::Media::new();
         let mut backdrop = AudioBackdrop::Blur;
         let input = egui::RawInput {
@@ -2116,6 +2134,7 @@ mod tests {
                         &mut media,
                         false,
                         &mut backdrop,
+                        update_version,
                     );
                 });
         });
@@ -2300,6 +2319,7 @@ mod tests {
             on_profiles: Box::new(|| {}),
             on_open_config: Box::new(|| {}),
             on_retry: Box::new(|| {}),
+            on_install_update: Box::new(|| {}),
         }
     }
 
@@ -2443,6 +2463,93 @@ mod tests {
     }
 
     #[test]
+    fn playlist_popup_offers_available_update() {
+        use crate::playlist::Playlist;
+        use crate::thumbs::Thumbnailer;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let state = video_state();
+        let mut playlist = Playlist::new();
+        playlist.push(PathBuf::from("clip.mkv"));
+        let mut callbacks = callbacks();
+        let clicked = Arc::new(AtomicUsize::new(0));
+        let flag = clicked.clone();
+        callbacks.on_install_update = Box::new(move || {
+            flag.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut thumbs = Thumbnailer::new();
+        let center = |rect: egui::accesskit::Rect| {
+            egui::pos2(
+                ((rect.x0 + rect.x1) / 2.0) as f32,
+                ((rect.y0 + rect.y1) / 2.0) as f32,
+            )
+        };
+        let click = |pos: egui::Pos2| {
+            let modifiers = egui::Modifiers::NONE;
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                },
+            ]
+        };
+        let nodes = accesskit_nodes(root_frame_with_update(
+            &ctx,
+            &state,
+            &playlist,
+            &mut callbacks,
+            &mut thumbs,
+            Some("0.4.0"),
+            vec![],
+        ));
+        let queue = center(labeled(&nodes, "Playlist").bounds().unwrap());
+        let mut events = click(queue);
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            nodes = accesskit_nodes(root_frame_with_update(
+                &ctx,
+                &state,
+                &playlist,
+                &mut callbacks,
+                &mut thumbs,
+                Some("0.4.0"),
+                std::mem::take(&mut events),
+            ));
+        }
+        let row = labeled(&nodes, "Update to v0.4.0…");
+        assert_eq!(row.role(), egui::Role::MenuItem);
+        let bounds = row.bounds().unwrap();
+        assert_eq!(bounds.y1 - bounds.y0, 26.0, "update row height");
+        let mut events = click(center(bounds));
+        for _ in 0..2 {
+            root_frame_with_update(
+                &ctx,
+                &state,
+                &playlist,
+                &mut callbacks,
+                &mut thumbs,
+                Some("0.4.0"),
+                std::mem::take(&mut events),
+            );
+        }
+        assert_eq!(clicked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn core_controls_have_accesskit_labels() {
         use crate::playlist::Playlist;
         use crate::state::Phase;
@@ -2486,6 +2593,7 @@ mod tests {
                         &mut media,
                         false,
                         &mut backdrop,
+                        None,
                     );
                 });
         });
@@ -2548,6 +2656,7 @@ mod tests {
                                 &mut editor,
                                 &mut settings,
                                 &PlaybackState::default(),
+                                &UpdateState::default(),
                             );
                         });
                 },
@@ -2582,6 +2691,104 @@ mod tests {
     }
 
     #[test]
+    fn settings_updates_section_offers_check_and_install() {
+        use crate::update::{UpdateInfo, UpdateState, UpdateStatus};
+
+        let ctx = egui::Context::default();
+        super::theme::install_fonts(&ctx);
+        super::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut settings = crate::settings::Settings::default();
+        let mut editor = super::settings::SettingsEditor::default();
+        editor.toggle();
+        let mut callbacks = callbacks();
+        let update = UpdateState {
+            status: UpdateStatus::Available {
+                version: "0.4.0".to_string(),
+            },
+            info: Some(UpdateInfo {
+                version: "0.4.0".to_string(),
+                asset_name: "cerium-0.4.0-x86_64-linux-gnu.tar.gz".to_string(),
+                asset_url: "https://example.test/cerium.tar.gz".to_string(),
+                checksum_url: "https://example.test/cerium.tar.gz.sha256".to_string(),
+                size: Some(1024),
+            }),
+        };
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let mut last_response = None;
+        let mut run = |events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            last_response = Some(super::settings_page(
+                                ui,
+                                false,
+                                &mut callbacks,
+                                &mut editor,
+                                &mut settings,
+                                &PlaybackState::default(),
+                                &update,
+                            ));
+                        });
+                },
+            );
+            (accesskit_nodes(output), last_response.take().unwrap())
+        };
+        let click_at = |pos: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+        };
+        let center = |node: &egui::accesskit::Node| {
+            let rect = node.bounds().expect("bounds");
+            egui::pos2(
+                ((rect.x0 + rect.x1) / 2.0) as f32,
+                ((rect.y0 + rect.y1) / 2.0) as f32,
+            )
+        };
+        let (nodes, _) = run(vec![]);
+        let nav = center(labeled(&nodes, "Updates"));
+        let (nodes, response) = run(click_at(nav));
+        assert!(!response.check_update);
+        assert!(!response.install_update);
+        let texts: Vec<String> = nodes
+            .iter()
+            .flat_map(|node| [node.label(), node.value()])
+            .flatten()
+            .map(str::to_string)
+            .collect();
+        for expected in [
+            "Check for updates on startup",
+            "Software updates",
+            "Cerium 0.4.0 is available.",
+            "Check now",
+            "Download and install",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "missing {expected}: {texts:?}"
+            );
+        }
+        let check = center(labeled(&nodes, "Check now"));
+        let (_, response) = run(click_at(check));
+        assert!(response.check_update);
+        let install = center(labeled(&nodes, "Download and install"));
+        let (_, response) = run(click_at(install));
+        assert!(response.install_update);
+    }
+
+    #[test]
     fn settings_controls_have_accesskit_labels() {
         let ctx = egui::Context::default();
         super::theme::install_fonts(&ctx);
@@ -2603,6 +2810,7 @@ mod tests {
                         &mut editor,
                         &mut settings,
                         &PlaybackState::default(),
+                        &UpdateState::default(),
                     ));
                 });
         });
@@ -2701,6 +2909,7 @@ mod tests {
                         &mut media,
                         false,
                         &mut backdrop,
+                        None,
                     );
                 });
         });
@@ -2788,6 +2997,7 @@ mod tests {
                         &mut media,
                         false,
                         &mut backdrop,
+                        None,
                     );
                 });
         });

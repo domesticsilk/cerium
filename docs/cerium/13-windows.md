@@ -30,6 +30,8 @@ installer uses solid LZMA.
 
 The installer is per-user (`%LOCALAPPDATA%\Programs\Cerium`), needs no administrator rights, adds
 a Start Menu shortcut and an uninstaller, and registers Cerium in Windows' Default Apps list.
+Silent installs also accept `/LAUNCH` and `/WAITPID=<pid>` so the in-app updater can wait for the
+running instance to exit before replacing files and relaunch Cerium afterwards.
 It does not claim any extension as the default handler; choose Cerium in Settings → Apps →
 Default apps. Settings live in `%APPDATA%\cerium\settings.toml`; session state and shaders live
 in `%LOCALAPPDATA%\cerium\`; screenshots go to `%USERPROFILE%\Pictures\Cerium\`.

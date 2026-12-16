@@ -127,7 +127,7 @@ not every control.
 | INT-08 | Use the XDG desktop portal file picker on Wayland; graceful fallback. | P1 | `rfd` is acceptable if it uses the portal. |
 | DIA-01 | Local logs with levels; no telemetry; paths only at debug level. | P1 | `log` + `env_logger`; file logging in P2. |
 | DIA-02 | A diagnostics snapshot: version, renderer, GL, display server, scale, hwdec, codecs, dropped frames. | P1 | Copyable text; no upload. |
-| DIA-03 | Cerium makes no network requests in 1.0: no URLs, no update check, no telemetry, no remote metadata. | P1 | libmpv may be built with network support; Cerium does not expose URL opening or add its own network client. |
+| DIA-03 | Cerium's only network request is a user-configurable update check against GitHub releases (prereleases included, SHA-256 verified before install): no telemetry, accounts, URL opening or remote metadata. | P1 | `src/update.rs`; `[updates] auto_check` defaults to true and can be disabled in Settings; libmpv may be built with network support, but Cerium does not expose URL opening. |
 | DIA-04 | Local crash report written on panic, offered on next start. | P2 | No automatic upload. |
 
 ## P2 — Cerium 1.1
@@ -196,7 +196,9 @@ must change it before these numbers mean anything.
 
 ### Security and privacy
 
-- No network access in 1.0; no telemetry, accounts, or remote content.
+- No telemetry, accounts, or remote content. The only network access is the update check
+  against GitHub releases, which can be disabled under Settings → Updates; downloaded updates
+  are verified by SHA-256 before installation.
 - No shell execution. If an external command is ever needed, use an argument vector, never a
   shell string.
 - Treat file paths and metadata as untrusted; never interpolate them into commands or logs at

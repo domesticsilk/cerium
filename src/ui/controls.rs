@@ -131,6 +131,7 @@ pub fn bottom_bar(
     opacity: f32,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
+    update_version: Option<&str>,
 ) {
     if opacity <= 0.01 {
         return;
@@ -246,7 +247,14 @@ pub fn bottom_bar(
         if queue.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        playlist_popup(ui, &queue, playlist, shader_preset, callbacks);
+        playlist_popup(
+            ui,
+            &queue,
+            playlist,
+            shader_preset,
+            callbacks,
+            update_version,
+        );
         queue.on_hover_text("Playlist");
         edge -= gap;
     }
@@ -918,6 +926,7 @@ fn playlist_popup(
     playlist: &Playlist,
     shader_preset: ShaderPreset,
     callbacks: &mut UiCallbacks,
+    update_version: Option<&str>,
 ) {
     let popup_id = egui::Popup::default_response_id(response);
     let filter_id = popup_id.with("filter");
@@ -1124,6 +1133,13 @@ fn playlist_popup(
             if menu_row(ui, "Shortcuts…", false) {
                 (callbacks.on_shortcuts)();
                 ui.close();
+            }
+            if let Some(version) = update_version {
+                ui.separator();
+                if menu_row(ui, &format!("Update to v{version}…"), false) {
+                    (callbacks.on_install_update)();
+                    ui.close();
+                }
             }
             ui.separator();
             if menu_row(ui, "About Cerium", false) {

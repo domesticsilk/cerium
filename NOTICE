@@ -39,12 +39,19 @@ Direct dependencies:
 - log — MIT OR Apache-2.0
 - env_logger — MIT OR Apache-2.0
 - serde — MIT OR Apache-2.0
+- serde_json — MIT OR Apache-2.0
+- sha2 — MIT OR Apache-2.0
 - toml — MIT OR Apache-2.0
+- ureq — MIT OR Apache-2.0
+- native-tls — MIT OR Apache-2.0 (schannel on Windows, OpenSSL on Linux)
+- flate2 — MIT OR Apache-2.0 (Linux)
+- tar — MIT OR Apache-2.0 (Linux)
 
 System libraries (not distributed with this source tree):
 - mpv / libmpv — GPL-2.0-or-later or LGPL-2.1-or-later, depending on the build
 - FFmpeg — LGPL-2.1-or-later, with optional GPL parts depending on the build
 - OpenGL loader and drivers — vendor licences
+- OpenSSL — Apache-2.0 (linked dynamically on Linux by native-tls)
 
 On Linux, Cerium links against the system libmpv and FFmpeg; it does not bundle them. The Windows
 portable ZIP and installer bundle `libmpv-2.dll` from the pinned shinchiro mpv-winbuild-cmake

@@ -80,7 +80,7 @@ These are quoted or derived from the installed headers, not from memory:
 ```
 
 There is no second window, no `--wid`, no external mpv binary, no socket IPC, and no network
-component in 1.0.
+component other than the opt-out update checker in `update.rs`.
 
 ## 4. Module map
 

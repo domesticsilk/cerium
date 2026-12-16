@@ -121,6 +121,9 @@ decoder_threads = 0
 [shortcuts]
 play_pause = ["Space"]
 fullscreen = ["F"]
+
+[updates]
+auto_check = true
 ```
 
 ## 2. Type system
@@ -179,6 +182,7 @@ explicitly labelled. A setting whose apply path is unknown is not shipped.
 | `history.recent_limit` | int 0–50 | `15` | live | app | 0 disables the recent list; clearing history is a separate action. |
 | `screenshots.directory` | path | `""` | live | app | Empty uses `$XDG_PICTURES_DIR/Cerium`; the folder is created on demand. |
 | `screenshots.format` | enum `png`, `jpeg`, `webp` | `png` | live | `screenshot-format` | The file extension follows the choice; an existing shot is never overwritten. |
+| `updates.auto_check` | bool | `true` | live | app | Checks GitHub releases for a newer version on startup. Manual Check now and Download and install live under Settings → Updates; no telemetry is sent. |
 
 The Standard set stays small on purpose. If a proposed Standard row needs an explanation longer
 than its help text, it belongs in Expert.

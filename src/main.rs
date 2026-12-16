@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,7 @@ use cerium::ui::{
     about_panel, default_player_panel, display_text, gallery, media_info_panel, picture_panel,
     profiles_panel, root_ui, set_reduced_motion, settings_page, theme, ProfileAction, UiCallbacks,
 };
+use cerium::update::{self, InstallAction, UpdateInfo, UpdateState, UpdateStatus};
 
 enum Command {
     TogglePlay,
@@ -97,6 +99,17 @@ enum Command {
     ClearHistory,
     Screenshot,
     ExportPlaylist,
+    InstallUpdate,
+}
+
+enum UpdateEvent {
+    CheckFinished(Result<Option<UpdateInfo>, String>),
+    Progress {
+        version: String,
+        received: u64,
+        total: Option<u64>,
+    },
+    InstallFinished(Result<InstallAction, String>),
 }
 
 #[derive(Clone, Default)]
@@ -156,6 +169,12 @@ struct CeriumApp {
     profiles_open: bool,
     profile_name: String,
     restart_requested: bool,
+    restart_exe: Option<PathBuf>,
+    update_handoff: bool,
+    auto_update_checked: bool,
+    update_state: UpdateState,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
     thumbnails: Thumbnailer,
     media: Media,
     inhibitor: Inhibitor,
@@ -551,8 +570,13 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::Retry)
             }),
+            on_install_update: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::InstallUpdate)
+            }),
         };
         let geometry = session_store.window.clone();
+        let (update_tx, update_rx) = mpsc::channel();
 
         let mut app = Self {
             session,
@@ -598,6 +622,12 @@ impl CeriumApp {
             profiles_open: false,
             profile_name: String::new(),
             restart_requested: false,
+            restart_exe: None,
+            update_handoff: false,
+            auto_update_checked: false,
+            update_state: UpdateState::default(),
+            update_tx,
+            update_rx,
             thumbnails: Thumbnailer::new(),
             media: Media::new(),
             inhibitor: Inhibitor::start(),
@@ -760,6 +790,115 @@ impl CeriumApp {
             log::warn!("could not save settings: {error}");
         }
         self.settings_debounce.clear();
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_state.status.busy() {
+            return;
+        }
+        self.update_state.info = None;
+        self.update_state.status = UpdateStatus::Checking;
+        ctx.request_repaint();
+        let tx = self.update_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cerium-update-check".to_string())
+            .spawn(move || {
+                let result = update::check_for_update();
+                let _ = tx.send(UpdateEvent::CheckFinished(result));
+                ctx.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.update_state.status =
+                UpdateStatus::Failed(format!("Could not start the update check: {error}"));
+        }
+    }
+
+    fn start_update_install(&mut self, ctx: &egui::Context) {
+        if self.update_state.status.busy() {
+            return;
+        }
+        let Some(info) = self.update_state.info.clone() else {
+            return;
+        };
+        // The Linux installer renames a new binary over the running one, after which
+        // /proc/self/exe points at "... (deleted)"; keep the real path for the restart.
+        self.restart_exe = std::env::current_exe().ok();
+        let version = info.version.clone();
+        self.update_state.status = UpdateStatus::Downloading {
+            version: version.clone(),
+            received: 0,
+            total: info.size,
+        };
+        ctx.request_repaint();
+        let tx = self.update_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cerium-update-install".to_string())
+            .spawn(move || {
+                let result = {
+                    let mut progress = |received, total| {
+                        let _ = tx.send(UpdateEvent::Progress {
+                            version: version.clone(),
+                            received,
+                            total,
+                        });
+                        ctx.request_repaint();
+                    };
+                    update::download_and_install(&info, &mut progress)
+                };
+                let _ = tx.send(UpdateEvent::InstallFinished(result));
+                ctx.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.restart_exe = None;
+            self.update_state.status =
+                UpdateStatus::Failed(format!("Could not start the update: {error}"));
+        }
+    }
+
+    fn poll_update_events(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        while let Ok(event) = self.update_rx.try_recv() {
+            match event {
+                UpdateEvent::Progress {
+                    version,
+                    received,
+                    total,
+                } => {
+                    if matches!(self.update_state.status, UpdateStatus::Downloading { .. }) {
+                        self.update_state.status = UpdateStatus::Downloading {
+                            version,
+                            received,
+                            total,
+                        };
+                    }
+                }
+                UpdateEvent::CheckFinished(result) => match result {
+                    Ok(Some(info)) => {
+                        let version = info.version.clone();
+                        self.update_state.info = Some(info);
+                        self.update_state.status = UpdateStatus::Available { version };
+                    }
+                    Ok(None) => {
+                        self.update_state.info = None;
+                        self.update_state.status = UpdateStatus::UpToDate;
+                    }
+                    Err(message) => self.update_state.status = UpdateStatus::Failed(message),
+                },
+                UpdateEvent::InstallFinished(result) => match result {
+                    Ok(action) => {
+                        self.update_handoff = matches!(action, InstallAction::Handoff);
+                        self.restart_requested = true;
+                        close = true;
+                    }
+                    Err(message) => self.update_state.status = UpdateStatus::Failed(message),
+                },
+            }
+        }
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn flush_saves(&mut self) {
@@ -962,6 +1101,12 @@ impl CeriumApp {
                 .truncate(after.history.recent_limit);
             self.session_debounce.mark(Instant::now());
         }
+        if after.updates.auto_check
+            && !before.updates.auto_check
+            && !self.update_state.status.busy()
+        {
+            self.start_update_check(ctx);
+        }
     }
 
     fn apply_shortcut_edit(&mut self, edit: ShortcutEdit) {
@@ -1157,6 +1302,10 @@ impl CeriumApp {
                 }
                 Command::Settings => {
                     self.settings_editor.toggle();
+                    continue;
+                }
+                Command::InstallUpdate => {
+                    self.start_update_install(ctx);
                     continue;
                 }
                 Command::About => {
@@ -1798,6 +1947,13 @@ impl eframe::App for CeriumApp {
             gallery::gallery_ui(ui);
             return;
         }
+        if !self.auto_update_checked {
+            self.auto_update_checked = true;
+            if self.settings.updates.auto_check {
+                self.start_update_check(&ctx);
+            }
+        }
+        self.poll_update_events(&ctx);
 
         if self.state.playing && self.last_stats.elapsed() >= Duration::from_secs(10) {
             let elapsed = self.last_stats.elapsed().as_secs_f64();
@@ -2038,6 +2194,7 @@ impl eframe::App for CeriumApp {
                 &mut self.settings_editor,
                 &mut self.settings,
                 &self.state,
+                &self.update_state,
             );
             self.settings.clamp();
             if self.settings != before {
@@ -2052,8 +2209,16 @@ impl eframe::App for CeriumApp {
             if response.open_shortcuts {
                 self.shortcuts.toggle();
             }
+            if response.check_update {
+                self.start_update_check(&ctx);
+            }
+            if response.install_update {
+                self.start_update_install(&ctx);
+            }
             if response.restart_now {
                 self.restart_requested = true;
+                self.restart_exe = None;
+                self.update_handoff = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         } else {
@@ -2075,6 +2240,7 @@ impl eframe::App for CeriumApp {
                 &mut self.media,
                 self.settings.interface.reduced_motion,
                 &mut self.settings.interface.audio_backdrop,
+                self.update_state.installable_version(),
             );
             if self.settings.interface.audio_backdrop != backdrop_before {
                 self.settings_debounce.mark(Instant::now());
@@ -2161,13 +2327,19 @@ impl eframe::App for CeriumApp {
             if let Some(server) = self.instance.take() {
                 server.release_name();
             }
-            match std::env::current_exe() {
-                Ok(exe) => {
-                    if let Err(error) = std::process::Command::new(exe).spawn() {
-                        log::warn!("could not restart cerium: {error}");
+            if !self.update_handoff {
+                let exe = self
+                    .restart_exe
+                    .take()
+                    .or_else(|| std::env::current_exe().ok());
+                match exe {
+                    Some(exe) => {
+                        if let Err(error) = std::process::Command::new(exe).spawn() {
+                            log::warn!("could not restart cerium: {error}");
+                        }
                     }
+                    None => log::warn!("could not restart cerium: executable path is unknown"),
                 }
-                Err(error) => log::warn!("could not restart cerium: {error}"),
             }
         }
     }

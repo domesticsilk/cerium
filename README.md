@@ -24,10 +24,10 @@
   <sub><a href="#platforms">Platforms</a> · <a href="#highlights">Highlights</a> · <a href="#features">Features</a> · <a href="#design">Design</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build</a> · <a href="#usage">Usage</a> · <a href="#files-and-state">State</a> · <a href="#status">Status</a> · <a href="#test">Test</a> · <a href="#documentation">Docs</a> · <a href="#licence">Licence</a></sub>
 </p>
 
-Cerium plays local files and stays out of the way: no library, accounts, telemetry or network
-requests. Video is drawn into the application's own OpenGL surface through libmpv, and playback
-state comes from mpv events and observed properties rather than a timer guessing what the engine
-is doing.
+Cerium plays local files and stays out of the way: no library, accounts or telemetry. Its only
+network request is an update check against GitHub releases, which can be turned off in Settings.
+Video is drawn into the application's own OpenGL surface through libmpv, and playback state comes
+from mpv events and observed properties rather than a timer guessing what the engine is doing.
 
 Playback controls map to real mpv commands and properties, and a setting ships only with a type,
 a validated range, a real apply path and a defined failure.
@@ -74,8 +74,9 @@ The remaining Windows limits and the real-hardware checklist are in
   section resets.
 - A playlist with recents, per-file resume, chapter thumbnails and named playback profiles that
   persist between runs.
-- No library, accounts, telemetry or network requests; controls exist only when they map to real
-  behaviour.
+- In-app updates: check GitHub releases (including prereleases), verify the SHA-256 checksum,
+  install and restart from Settings or the playlist menu.
+- No library, accounts or telemetry; controls exist only when they map to real behaviour.
 
 ## Features
 
@@ -158,7 +159,8 @@ The remaining Windows limits and the real-hardware checklist are in
   frames.
 - A copyable diagnostics snapshot; settings and session state under the platform's config and
   state directories, written atomically with owner-only permissions on Unix.
-- Cerium makes no network requests and collects no telemetry.
+- Cerium collects no telemetry and sends nothing about your files or usage. Its only network
+  request is the update check against GitHub, which can be disabled under Settings → Updates.
 
 ## Design
 
@@ -183,20 +185,21 @@ The full rules, including clear space, minimum sizes and forbidden uses, are in
 
 Prebuilt x86_64 archives are attached to the
 [v0.3.3 release](https://github.com/domesticsilk/cerium/releases/tag/v0.3.3). The binary needs
-glibc 2.43 or newer, the system `libmpv` and OpenGL, and an XDG Desktop Portal backend for the Open
-dialog. On Arch / CachyOS:
+glibc 2.43 or newer, the system `libmpv` and OpenGL, system OpenSSL (for verified update
+downloads), and an XDG Desktop Portal backend for the Open dialog. On Arch / CachyOS:
 
 ```sh
-sudo pacman -S --needed mpv libglvnd xdg-desktop-portal
+sudo pacman -S --needed mpv libglvnd openssl xdg-desktop-portal
 tar xzf cerium-0.3.3-x86_64-linux-gnu.tar.gz
 sha256sum -c cerium-0.3.3-x86_64-linux-gnu.tar.gz.sha256
 install -Dm755 cerium-0.3.3/cerium ~/.local/bin/cerium
 cerium /path/to/video.mkv
 ```
 
-The archive does not install a desktop entry or icons yet; launch `cerium` from a terminal until
-packaging lands. On distributions with an older glibc, or for a system-wide install, build from
-source below.
+In-app updates on Linux replace the binary in place, so the install folder must be writable
+(for example `~/.local/bin`). The archive does not install a desktop entry or icons yet; launch
+`cerium` from a terminal until packaging lands. On distributions with an older glibc, or for a
+system-wide install, build from source below.
 
 ### Windows (pre-release)
 
@@ -218,19 +221,20 @@ On Linux:
 
 - current stable Rust;
 - system `libmpv` and OpenGL;
+- OpenSSL development files for HTTPS update downloads;
 - an X11 or Wayland session;
 - an XDG Desktop Portal backend for the Open dialog (most desktops provide one).
 
 CachyOS / Arch:
 
 ```sh
-sudo pacman -S --needed mpv libglvnd xdg-desktop-portal
+sudo pacman -S --needed mpv libglvnd openssl xdg-desktop-portal
 ```
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install libmpv-dev libgl1-mesa-dev xdg-desktop-portal
+sudo apt install libmpv-dev libgl1-mesa-dev libssl-dev xdg-desktop-portal
 ```
 
 Then:

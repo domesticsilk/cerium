@@ -16,3 +16,4 @@ pub mod state;
 pub mod thumbs;
 pub mod time;
 pub mod ui;
+pub mod update;

@@ -25,6 +25,7 @@ pub struct Settings {
     pub screenshots: ScreenshotSettings,
     pub interface: InterfaceSettings,
     pub shortcuts: ShortcutSettings,
+    pub updates: UpdateSettings,
     /// Saved playback shapes; not registry rows, but validated like settings.
     pub profiles: Vec<PlaybackProfile>,
     /// Subtitle-only style snapshots.
@@ -45,6 +46,7 @@ impl Default for Settings {
             screenshots: ScreenshotSettings::default(),
             interface: InterfaceSettings::default(),
             shortcuts: ShortcutSettings::default(),
+            updates: UpdateSettings::default(),
             profiles: Vec::new(),
             subtitle_profiles: Vec::new(),
         }
@@ -146,6 +148,18 @@ impl Default for PlaybackSettings {
 pub struct ShortcutSettings {
     #[serde(flatten)]
     pub bindings: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub auto_check: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1191,6 +1205,7 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "custom_accent",
                 "audio_backdrop",
             ],
+            "updates" => &["auto_check"],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
             // Profile fields are validated by `clamp_profiles` and
@@ -1661,6 +1676,20 @@ mod tests {
     #[test]
     fn shortcut_action_names_are_not_unknown_schema_keys() {
         let value: toml::Value = toml::from_str("[shortcuts]\nplay_pause = [\"K\"]\n").unwrap();
+        assert!(unknown_keys(&value).is_empty());
+    }
+
+    #[test]
+    fn updates_round_trip_and_auto_check_is_a_known_key() {
+        let mut settings = Settings::default();
+        assert!(settings.updates.auto_check);
+        settings.updates.auto_check = false;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("[updates]"), "{text}");
+        assert!(text.contains("auto_check = false"), "{text}");
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert!(!parsed.updates.auto_check);
+        let value: toml::Value = toml::from_str("[updates]\nauto_check = false\n").unwrap();
         assert!(unknown_keys(&value).is_empty());
     }
 
