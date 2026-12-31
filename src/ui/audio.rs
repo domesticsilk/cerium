@@ -91,10 +91,14 @@ pub(crate) fn backdrop(
                 cover_uv(blur.size_vec2(), area.size()),
                 Color32::from_white_alpha((intro * 255.0).round() as u8),
             );
-            // The veil is what keeps the title and transport readable over a
-            // bright sleeve; it never fades, so the image emerges from the
-            // theme instead of flashing.
-            painter.rect_filled(area, 0.0, with_alpha(theme::background(), 0.76));
+            // The veil is what keeps the title and transport readable over
+            // an extreme sleeve; it never fades, so the image emerges from
+            // the theme instead of flashing. A light veil over a dark
+            // sleeve needs to be stronger than a dark veil over a bright
+            // one for the foreground to keep 4.5:1 (Catppuccin Latte is
+            // the binding palette); `backdrop_worst_surface` mirrors this.
+            let veil = if theme::is_light() { 0.82 } else { 0.76 };
+            painter.rect_filled(area, 0.0, with_alpha(theme::background(), veil));
         }
         AudioBackdrop::Color => {
             let top = theme::mix(tint, theme::background(), 0.82);
@@ -152,17 +156,34 @@ fn fit_display(
 }
 
 /// The quietest step from `role` toward the foreground that still clears
-/// 4.5:1 on `surface`. A bright sleeve under the veil is a surface we do not
-/// choose, so the ink moves instead.
+/// 4.5:1 on `surface`. An extreme sleeve under the veil is a surface we do
+/// not choose, so the ink moves instead.
 fn readable_ink(role: Color32, surface: Color32) -> Color32 {
+    readable_ink_toward(role, surface, theme::foreground())
+}
+
+/// Pure form of `readable_ink`, so every palette can be tested without
+/// mutating the global theme.
+fn readable_ink_toward(role: Color32, surface: Color32, foreground: Color32) -> Color32 {
     let mut ink = role;
     for step in 1..=20 {
         if theme::contrast(ink, surface) >= 4.5 {
             break;
         }
-        ink = theme::mix(role, theme::foreground(), step as f32 / 20.0);
+        ink = theme::mix(role, foreground, step as f32 / 20.0);
     }
     ink
+}
+
+/// The most extreme surface the backdrop can put under the text: a white
+/// sleeve under the dark veil, or a black sleeve under the light veil.
+/// The mix factors are the veil's complement in `backdrop`.
+fn backdrop_worst_surface(background: Color32, light: bool) -> Color32 {
+    if light {
+        theme::mix(background, Color32::BLACK, 0.18)
+    } else {
+        theme::mix(background, Color32::WHITE, 0.24)
+    }
 }
 
 /// The whole audio screen below the title bar.
@@ -244,11 +265,12 @@ pub fn audio_view(
             )
         })
         .unwrap_or(1.0);
-    // A lit backdrop lifts the surface under the text; give the quiet roles
-    // only as much brightness as the worst-case sleeve needs to stay legible.
+    // A lit backdrop shifts the surface under the text toward the sleeve;
+    // give the quiet roles only as much help as the worst-case sleeve
+    // (bright in dark appearance, dark in light) needs to stay legible.
     let lit = *backdrop != AudioBackdrop::Plain && media.backdrop(state.path.as_deref()).is_some();
     let (secondary_ink, tertiary_ink) = if lit {
-        let surface = theme::mix(theme::background(), Color32::WHITE, 0.24);
+        let surface = backdrop_worst_surface(theme::background(), theme::is_light());
         (
             readable_ink(theme::secondary(), surface),
             readable_ink(theme::tertiary(), surface),
@@ -685,7 +707,15 @@ fn transport(
         egui::pos2(left, bottom - 86.0),
         egui::pos2(right, bottom - 58.0),
     );
-    controls::seek_bar(ui, seek, state, 1.0, callbacks, thumbnails);
+    controls::seek_bar(
+        ui,
+        seek,
+        state,
+        1.0,
+        callbacks,
+        thumbnails,
+        controls::SeekStyle::Plain,
+    );
     let painter = ui.painter();
     painter.text(
         egui::pos2(left, bottom - 47.0),
@@ -1494,12 +1524,15 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_ink_stays_readable_over_a_white_sleeve() {
-        // The lightest backdrop the veil can produce: a white cover under it.
+    fn backdrop_ink_stays_readable_over_an_extreme_sleeve() {
+        // The most extreme backdrop the veil can produce in each
+        // appearance: a white cover under the dark veil, a black cover
+        // under the light one. The foreground itself (title, transport
+        // icons) must clear 4.5:1 there too, since it is not adjusted.
         for palette in &theme::PALETTES {
-            let surface = theme::mix(palette.background, Color32::WHITE, 0.24);
-            for role in [palette.secondary, palette.tertiary] {
-                let ink = readable_ink(role, surface);
+            let surface = backdrop_worst_surface(palette.background, palette.light);
+            for role in [palette.foreground, palette.secondary, palette.tertiary] {
+                let ink = readable_ink_toward(role, surface, palette.foreground);
                 let ratio = theme::contrast(ink, surface);
                 assert!(
                     ratio >= 4.5,

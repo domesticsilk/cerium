@@ -167,6 +167,74 @@ impl Default for UpdateSettings {
 pub struct VideoSettings {
     pub hwdec: Hwdec,
     pub shader_preset: ShaderPreset,
+    pub deband: bool,
+    pub deband_strength: DebandStrength,
+    pub deinterlace: Deinterlace,
+    /// CAS sharpening, appended after any shader preset chain.
+    pub sharpen: bool,
+}
+
+/// How hard mpv's debander works. `Medium` is mpv's own default tuning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DebandStrength {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl DebandStrength {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+
+    /// `(deband-threshold, deband-iterations)` for mpv.
+    pub const fn mpv_params(self) -> (i64, i64) {
+        match self {
+            Self::Low => (32, 1),
+            Self::Medium => (48, 1),
+            Self::High => (64, 2),
+        }
+    }
+}
+
+/// mpv's `deinterlace` choice. The default preserves mpv's own default
+/// (off); `Auto` lets mpv decide from the stream's interlacing flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Deinterlace {
+    #[default]
+    No,
+    Auto,
+    Yes,
+}
+
+impl Deinterlace {
+    pub const ALL: [Self; 3] = [Self::No, Self::Auto, Self::Yes];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::No => "Off",
+            Self::Auto => "Auto",
+            Self::Yes => "On",
+        }
+    }
+
+    /// The name mpv expects for `deinterlace`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Auto => "auto",
+            Self::Yes => "yes",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +316,105 @@ impl From<VolumeLimit> for u32 {
     }
 }
 
+/// Centre frequencies of the ten EQ bands, in Hz.
+pub const EQ_FREQUENCIES: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+/// EQ band gains are in dB and clamp to this range either way.
+pub const EQ_GAIN_LIMIT: f64 = 12.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EqPreset {
+    #[default]
+    Flat,
+    Voice,
+    Bass,
+    Treble,
+    Classical,
+    Rock,
+}
+
+impl EqPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Flat,
+        Self::Voice,
+        Self::Bass,
+        Self::Treble,
+        Self::Classical,
+        Self::Rock,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Voice => "Voice",
+            Self::Bass => "Bass",
+            Self::Treble => "Treble",
+            Self::Classical => "Classical",
+            Self::Rock => "Rock",
+        }
+    }
+
+    /// Band gains in dB, in [`EQ_FREQUENCIES`] order. Selecting a preset
+    /// copies these into `eq_bands`; the bands stay editable afterwards.
+    pub const fn bands(self) -> [f64; 10] {
+        match self {
+            Self::Flat => [0.0; 10],
+            // Cut rumble, lift the speech range.
+            Self::Voice => [-4.0, -3.0, -1.0, 0.0, 1.0, 3.0, 4.0, 3.0, 1.0, 0.0],
+            Self::Bass => [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::Treble => [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0],
+            // A slight V.
+            Self::Classical => [3.0, 2.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 2.0, 3.0],
+            // The same V, stronger.
+            Self::Rock => [5.0, 4.0, 2.0, 0.0, -2.0, -1.0, 1.0, 3.0, 4.0, 5.0],
+        }
+    }
+}
+
+/// The mpv `af` value for the EQ: one `lavfi` filter whose graph chains an
+/// `equalizer` per non-zero band, so a single `@label:` covers the whole
+/// EQ and removing the label removes all of it. Empty when every band is
+/// flat (or non-finite). Gains clamp to ±[`EQ_GAIN_LIMIT`] dB.
+pub fn build_eq_filter(bands: &[f64; 10]) -> String {
+    let parts: Vec<String> = EQ_FREQUENCIES
+        .iter()
+        .zip(bands)
+        .filter_map(|(frequency, gain)| {
+            let gain = clamp_float(*gain, -EQ_GAIN_LIMIT, EQ_GAIN_LIMIT, 0.0);
+            (gain != 0.0)
+                .then(|| format!("equalizer=f={frequency}:t=o:w=1:g={}", format_gain(gain)))
+        })
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("lavfi=[{}]", parts.join(","))
+    }
+}
+
+/// `3`, `-2.5`, `0.25`: no trailing zeros for mpv to trip over.
+fn format_gain(gain: f64) -> String {
+    let mut text = format!("{gain:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
+}
+
+/// A hand-edited band list of the wrong length pads with flat bands or
+/// truncates instead of failing the whole audio section.
+fn deserialize_eq_bands<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 10], D::Error> {
+    let values = Vec::<f64>::deserialize(deserializer)?;
+    let mut bands = [0.0; 10];
+    for (band, value) in bands.iter_mut().zip(values) {
+        *band = value;
+    }
+    Ok(bands)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
@@ -255,6 +422,15 @@ pub struct AudioSettings {
     pub mute: bool,
     pub volume_limit: VolumeLimit,
     pub device: String,
+    pub eq_enabled: bool,
+    pub eq_preset: EqPreset,
+    #[serde(deserialize_with = "deserialize_eq_bands")]
+    pub eq_bands: [f64; 10],
+    /// Dialogue normalizer (`dynaudnorm`): evens out quiet and loud scenes.
+    pub normalizer: bool,
+    /// mpv's `audio-normalize-downmix`; on is mpv's own default, so the
+    /// default here preserves the behaviour Cerium always had.
+    pub normalize_downmix: bool,
 }
 
 impl Default for AudioSettings {
@@ -264,6 +440,11 @@ impl Default for AudioSettings {
             mute: false,
             volume_limit: VolumeLimit::Standard,
             device: "auto".to_string(),
+            eq_enabled: false,
+            eq_preset: EqPreset::Flat,
+            eq_bands: [0.0; 10],
+            normalizer: false,
+            normalize_downmix: true,
         }
     }
 }
@@ -490,6 +671,12 @@ pub struct InterfaceSettings {
     pub theme: Theme,
     pub custom_accent: Option<String>,
     pub audio_backdrop: AudioBackdrop,
+    /// Player chrome arrangement; orthogonal to theme and appearance.
+    pub layout: PlayerLayout,
+    /// Dark or light variant of the selected theme family.
+    pub appearance: Appearance,
+    /// macOS layout only: traffic-light window buttons instead of – □ ×.
+    pub macos_traffic_lights: bool,
 }
 
 impl Default for InterfaceSettings {
@@ -501,6 +688,9 @@ impl Default for InterfaceSettings {
             theme: Theme::Cerium,
             custom_accent: None,
             audio_backdrop: AudioBackdrop::Blur,
+            layout: PlayerLayout::Classic,
+            appearance: Appearance::Dark,
+            macos_traffic_lights: true,
         }
     }
 }
@@ -628,16 +818,19 @@ pub enum Theme {
     TokyoNight,
     #[serde(rename = "dracula")]
     Dracula,
+    #[serde(rename = "material")]
+    Material,
 }
 
 impl Theme {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Cerium,
         Self::Gruvbox,
         Self::Nord,
         Self::CatppuccinMocha,
         Self::TokyoNight,
         Self::Dracula,
+        Self::Material,
     ];
 
     pub fn label(self) -> &'static str {
@@ -648,6 +841,7 @@ impl Theme {
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::TokyoNight => "Tokyo Night",
             Self::Dracula => "Dracula",
+            Self::Material => "Material",
         }
     }
 }
@@ -661,7 +855,192 @@ impl<'de> Deserialize<'de> for Theme {
             "catppuccin-mocha" => Self::CatppuccinMocha,
             "tokyo-night" => Self::TokyoNight,
             "dracula" => Self::Dracula,
+            "material" => Self::Material,
             _ => Self::Cerium,
+        })
+    }
+}
+
+/// Dark or light variant of the selected theme family. Orthogonal to
+/// [`Theme`] and [`PlayerLayout`]: every layout renders in both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum Appearance {
+    #[default]
+    #[serde(rename = "dark")]
+    Dark,
+    #[serde(rename = "light")]
+    Light,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        self == Self::Light
+    }
+}
+
+impl<'de> Deserialize<'de> for Appearance {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            _ => Self::Dark,
+        })
+    }
+}
+
+/// Player chrome arrangement. Every layout exposes the same controls;
+/// minimal layouts keep secondary actions in the menu and on the keyboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub enum PlayerLayout {
+    #[default]
+    #[serde(rename = "classic")]
+    Classic,
+    #[serde(rename = "island")]
+    Island,
+    #[serde(rename = "cinema")]
+    Cinema,
+    #[serde(rename = "rail")]
+    Rail,
+    #[serde(rename = "top-deck")]
+    TopDeck,
+    #[serde(rename = "center-cluster")]
+    CenterCluster,
+    #[serde(rename = "chapters")]
+    Chapters,
+    #[serde(rename = "mini-card")]
+    MiniCard,
+    #[serde(rename = "glass")]
+    Glass,
+    #[serde(rename = "macos")]
+    Macos,
+    #[serde(rename = "fluent")]
+    Fluent,
+    #[serde(rename = "tv")]
+    Tv,
+    #[serde(rename = "terminal")]
+    Terminal,
+    #[serde(rename = "vertical")]
+    Vertical,
+    #[serde(rename = "ambient")]
+    Ambient,
+    #[serde(rename = "material")]
+    Material,
+}
+
+impl PlayerLayout {
+    pub const ALL: [Self; 16] = [
+        Self::Classic,
+        Self::Island,
+        Self::Cinema,
+        Self::Rail,
+        Self::TopDeck,
+        Self::CenterCluster,
+        Self::Chapters,
+        Self::MiniCard,
+        Self::Glass,
+        Self::Macos,
+        Self::Fluent,
+        Self::Tv,
+        Self::Terminal,
+        Self::Vertical,
+        Self::Ambient,
+        Self::Material,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Island => "Floating island",
+            Self::Cinema => "Minimal cinema",
+            Self::Rail => "Studio rail",
+            Self::TopDeck => "Top deck",
+            Self::CenterCluster => "Center cluster",
+            Self::Chapters => "Chapter segments",
+            Self::MiniCard => "Mini card",
+            Self::Glass => "Glass",
+            Self::Macos => "macOS",
+            Self::Fluent => "Windows 11 Fluent",
+            Self::Tv => "TV leanback",
+            Self::Terminal => "Terminal",
+            Self::Vertical => "Vertical timeline",
+            Self::Ambient => "Ambient glow",
+            Self::Material => "Material 3 Expressive",
+        }
+    }
+
+    /// One-line description for the settings picker.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Classic => "Bottom bar over a soft scrim.",
+            Self::Island => "Controls in a floating rounded pill.",
+            Self::Cinema => "Only a hairline seek bar and the time.",
+            Self::Rail => "Vertical toolbar on the right edge.",
+            Self::TopDeck => "Controls along the top, picture to the bottom edge.",
+            Self::CenterCluster => "Large transport cluster in the middle.",
+            Self::Chapters => "Seek bar split into named chapters.",
+            Self::MiniCard => "Small control card in the corner.",
+            Self::Glass => "Translucent panels over the picture.",
+            Self::Macos => "QuickTime-style floating bar and toolbar.",
+            Self::Fluent => "Windows 11 mica-style centred bar.",
+            Self::Tv => "Large title and leanback controls.",
+            Self::Terminal => "Monospace green-on-black chrome.",
+            Self::Vertical => "Vertical seek bar on the right rail.",
+            Self::Ambient => "Colour halo sampled from the picture.",
+            Self::Material => "Material 3 Expressive shapes and wavy progress.",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Island => "island",
+            Self::Cinema => "cinema",
+            Self::Rail => "rail",
+            Self::TopDeck => "top-deck",
+            Self::CenterCluster => "center-cluster",
+            Self::Chapters => "chapters",
+            Self::MiniCard => "mini-card",
+            Self::Glass => "glass",
+            Self::Macos => "macos",
+            Self::Fluent => "fluent",
+            Self::Tv => "tv",
+            Self::Terminal => "terminal",
+            Self::Vertical => "vertical",
+            Self::Ambient => "ambient",
+            Self::Material => "material",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PlayerLayout {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.trim().to_ascii_lowercase().as_str() {
+            "island" => Self::Island,
+            "cinema" => Self::Cinema,
+            "rail" => Self::Rail,
+            "top-deck" => Self::TopDeck,
+            "center-cluster" => Self::CenterCluster,
+            "chapters" => Self::Chapters,
+            "mini-card" => Self::MiniCard,
+            "glass" => Self::Glass,
+            "macos" => Self::Macos,
+            "fluent" => Self::Fluent,
+            "tv" => Self::Tv,
+            "terminal" => Self::Terminal,
+            "vertical" => Self::Vertical,
+            "ambient" => Self::Ambient,
+            "material" => Self::Material,
+            _ => Self::Classic,
         })
     }
 }
@@ -737,6 +1116,17 @@ impl Settings {
             ));
         }
         self.audio.volume = volume;
+
+        for (index, band) in self.audio.eq_bands.iter_mut().enumerate() {
+            let clamped = clamp_float(*band, -EQ_GAIN_LIMIT, EQ_GAIN_LIMIT, 0.0);
+            if clamped != *band {
+                warnings.push(format!(
+                    "audio.eq_bands[{index}] {} clamped to {clamped}",
+                    *band
+                ));
+            }
+            *band = clamped;
+        }
 
         let mut style = self.subtitles.style();
         clamp_subtitle_style(&mut style, &mut warnings, "subtitles");
@@ -1217,8 +1607,25 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "volume_step",
                 "custom_speed",
             ],
-            "video" => &["hwdec", "shader_preset"],
-            "audio" => &["volume", "mute", "volume_limit", "device"],
+            "video" => &[
+                "hwdec",
+                "shader_preset",
+                "deband",
+                "deband_strength",
+                "deinterlace",
+                "sharpen",
+            ],
+            "audio" => &[
+                "volume",
+                "mute",
+                "volume_limit",
+                "device",
+                "eq_enabled",
+                "eq_preset",
+                "eq_bands",
+                "normalizer",
+                "normalize_downmix",
+            ],
             "subtitles" => &[
                 "auto",
                 "fallback",
@@ -1271,6 +1678,9 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
                 "theme",
                 "custom_accent",
                 "audio_backdrop",
+                "layout",
+                "appearance",
+                "macos_traffic_lights",
             ],
             "updates" => &["auto_check"],
             // Action names inside `[shortcuts]` are validated by the keymap.
@@ -1534,6 +1944,42 @@ mod tests {
     }
 
     #[test]
+    fn layout_and_appearance_parse_and_fall_back() {
+        let settings: Settings =
+            toml::from_str("[interface]\nlayout = \"material\"\nappearance = \"light\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Material);
+        assert_eq!(settings.interface.appearance, Appearance::Light);
+        assert!(settings.interface.macos_traffic_lights);
+
+        let settings: Settings =
+            toml::from_str("[interface]\nlayout = \"unicorn\"\nappearance = \"sepia\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Classic);
+        assert_eq!(settings.interface.appearance, Appearance::Dark);
+
+        // Old settings files without the new keys keep working.
+        let settings: Settings = toml::from_str("[interface]\ntheme = \"nord\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Classic);
+        assert_eq!(settings.interface.appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn every_layout_round_trips_through_toml() {
+        for layout in PlayerLayout::ALL {
+            let mut settings = Settings::default();
+            settings.interface.layout = layout;
+            settings.interface.appearance = Appearance::Light;
+            settings.interface.macos_traffic_lights = false;
+            let text = toml::to_string(&settings).unwrap();
+            let back: Settings = toml::from_str(&text).unwrap();
+            assert_eq!(back.interface.layout, layout, "{}", layout.label());
+            assert_eq!(back.interface.appearance, Appearance::Light);
+            assert!(!back.interface.macos_traffic_lights);
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            assert!(unknown_keys(&value).is_empty(), "{}", layout.label());
+        }
+    }
+
+    #[test]
     fn audio_backdrop_defaults_to_blur_and_cycles() {
         assert_eq!(AudioBackdrop::default(), AudioBackdrop::Blur);
         assert_eq!(AudioBackdrop::Blur.next_mode(), AudioBackdrop::Color);
@@ -1627,6 +2073,136 @@ mod tests {
     fn shader_preset_is_a_known_video_key() {
         let value: toml::Value = toml::from_str("[video]\nshader_preset = \"off\"\n").unwrap();
         assert!(unknown_keys(&value).is_empty());
+    }
+
+    #[test]
+    fn eq_filter_skips_flat_bands_and_formats_gains() {
+        assert_eq!(build_eq_filter(&[0.0; 10]), "");
+        assert_eq!(build_eq_filter(&[f64::NAN; 10]), "");
+        let mut bands = [0.0; 10];
+        bands[0] = 3.0;
+        bands[5] = -2.5;
+        bands[9] = 0.25;
+        assert_eq!(
+            build_eq_filter(&bands),
+            "lavfi=[equalizer=f=31:t=o:w=1:g=3,\
+             equalizer=f=1000:t=o:w=1:g=-2.5,\
+             equalizer=f=16000:t=o:w=1:g=0.25]"
+        );
+        // Out-of-range gains clamp instead of reaching mpv raw.
+        bands[0] = 99.0;
+        assert!(build_eq_filter(&bands).contains("g=12"));
+    }
+
+    #[test]
+    fn eq_presets_are_flat_or_shaped_and_in_range() {
+        assert_eq!(EqPreset::Flat.bands(), [0.0; 10]);
+        for preset in EqPreset::ALL {
+            let bands = preset.bands();
+            assert_eq!(bands.len(), EQ_FREQUENCIES.len());
+            assert!(
+                bands
+                    .iter()
+                    .all(|gain| gain.is_finite() && gain.abs() <= EQ_GAIN_LIMIT),
+                "{}",
+                preset.label()
+            );
+            if preset != EqPreset::Flat {
+                assert!(!build_eq_filter(&bands).is_empty(), "{}", preset.label());
+            }
+        }
+        // Voice lifts speech and cuts rumble; Bass and Treble lean their way.
+        assert!(EqPreset::Voice.bands()[0] < 0.0 && EqPreset::Voice.bands()[6] > 0.0);
+        assert!(EqPreset::Bass.bands()[0] > EqPreset::Bass.bands()[9]);
+        assert!(EqPreset::Treble.bands()[9] > EqPreset::Treble.bands()[0]);
+    }
+
+    #[test]
+    fn audio_filters_default_off_and_round_trip() {
+        let settings = Settings::default();
+        assert!(!settings.audio.eq_enabled);
+        assert_eq!(settings.audio.eq_preset, EqPreset::Flat);
+        assert_eq!(settings.audio.eq_bands, [0.0; 10]);
+        assert!(!settings.audio.normalizer);
+        // mpv's own default; turning it off must be a choice, not a surprise.
+        assert!(settings.audio.normalize_downmix);
+
+        let mut settings = Settings::default();
+        settings.audio.eq_enabled = true;
+        settings.audio.eq_preset = EqPreset::Voice;
+        settings.audio.eq_bands = EqPreset::Voice.bands();
+        settings.audio.normalizer = true;
+        settings.audio.normalize_downmix = false;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("eq_preset = \"voice\""), "{text}");
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.audio, settings.audio);
+
+        let value: toml::Value = toml::from_str(
+            "[audio]\neq_enabled = true\neq_preset = \"rock\"\neq_bands = [1.0]\n\
+             normalizer = true\nnormalize_downmix = false\n",
+        )
+        .unwrap();
+        assert!(unknown_keys(&value).is_empty());
+    }
+
+    #[test]
+    fn eq_bands_clamp_and_tolerate_the_wrong_length() {
+        let mut settings: Settings =
+            toml::from_str("[audio]\neq_bands = [99.0, -99.0, 2.0]\n").unwrap();
+        // Short lists pad flat; the clamp then bounds what was given.
+        assert_eq!(settings.audio.eq_bands[3], 0.0);
+        let warnings = settings.clamp();
+        assert_eq!(settings.audio.eq_bands[0], EQ_GAIN_LIMIT);
+        assert_eq!(settings.audio.eq_bands[1], -EQ_GAIN_LIMIT);
+        assert_eq!(settings.audio.eq_bands[2], 2.0);
+        assert_eq!(warnings.len(), 2);
+
+        let settings: Settings = toml::from_str(
+            "[audio]\neq_bands = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 9.0]\n",
+        )
+        .unwrap();
+        assert_eq!(settings.audio.eq_bands, [1.0; 10]);
+    }
+
+    #[test]
+    fn video_filters_default_to_mpv_behaviour_and_round_trip() {
+        let settings = Settings::default();
+        assert!(!settings.video.deband);
+        assert_eq!(settings.video.deband_strength, DebandStrength::Medium);
+        // mpv deinterlaces only when told to; Auto is opt-in.
+        assert_eq!(settings.video.deinterlace, Deinterlace::No);
+        assert!(!settings.video.sharpen);
+
+        let mut settings = Settings::default();
+        settings.video.deband = true;
+        settings.video.deband_strength = DebandStrength::High;
+        settings.video.deinterlace = Deinterlace::Auto;
+        settings.video.sharpen = true;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("deband_strength = \"high\""), "{text}");
+        assert!(text.contains("deinterlace = \"auto\""), "{text}");
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.video, settings.video);
+
+        let value: toml::Value = toml::from_str(
+            "[video]\ndeband = true\ndeband_strength = \"low\"\n\
+             deinterlace = \"yes\"\nsharpen = true\n",
+        )
+        .unwrap();
+        assert!(unknown_keys(&value).is_empty());
+    }
+
+    #[test]
+    fn deband_strength_maps_to_mpv_params() {
+        // Medium is mpv's default tuning; the others step either side.
+        assert_eq!(DebandStrength::Medium.mpv_params(), (48, 1));
+        assert!(DebandStrength::Low.mpv_params().0 < DebandStrength::Medium.mpv_params().0);
+        assert!(DebandStrength::High.mpv_params().0 > DebandStrength::Medium.mpv_params().0);
+        assert!(DebandStrength::High.mpv_params().1 > DebandStrength::Medium.mpv_params().1);
+        assert_eq!(Deinterlace::No.as_str(), "no");
+        assert_eq!(Deinterlace::Auto.as_str(), "auto");
+        assert_eq!(Deinterlace::Yes.as_str(), "yes");
     }
 
     #[test]

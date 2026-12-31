@@ -500,6 +500,8 @@ pub struct PlaybackState {
     /// Session-only random next selection; the visible queue keeps its order.
     pub shuffle: bool,
     pub chapters: Vec<Chapter>,
+    /// Bookmark positions (seconds) for the current file, for seek markers.
+    pub bookmark_positions: Vec<f64>,
     pub chapter: Option<usize>,
     /// Session-only A and B points for the A–B loop, in seconds.
     pub loop_a: Option<f64>,
@@ -551,6 +553,7 @@ impl Default for PlaybackState {
             loop_mode: LoopMode::Off,
             shuffle: false,
             chapters: Vec::new(),
+            bookmark_positions: Vec::new(),
             chapter: None,
             loop_a: None,
             loop_b: None,

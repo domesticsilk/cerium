@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use guth_wayland_dnd::{DndEvent, DropCompletion, FileDnd};
 use raw_window_handle::HasDisplayHandle;
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use cerium::brand;
 use cerium::inhibit::Inhibitor;
@@ -33,8 +35,9 @@ use cerium::thumbs::Thumbnailer;
 use cerium::ui::settings::SettingsEditor;
 use cerium::ui::shortcuts::{ShortcutEdit, ShortcutEditor};
 use cerium::ui::{
-    about_panel, default_player_panel, display_text, gallery, media_info_panel, picture_panel,
-    profiles_panel, root_ui, set_reduced_motion, settings_page, theme, ProfileAction, UiCallbacks,
+    about_panel, bookmarks_panel, default_player_panel, display_text, gallery, media_info_panel,
+    picture_panel, profiles_panel, root_ui, set_reduced_motion, settings_page, theme,
+    BookmarkAction, ProfileAction, UiCallbacks,
 };
 use cerium::update::{self, InstallAction, UpdateInfo, UpdateState, UpdateStatus};
 
@@ -93,6 +96,10 @@ enum Command {
     SetDefaultPlayer,
     ApplyDefaultPlayer,
     Profiles,
+    BookmarkAdd(String),
+    Bookmarks,
+    BookmarkJump(usize),
+    BookmarkDelete(usize),
     SaveProfile(String),
     ApplyProfile(usize),
     DeleteProfile(usize),
@@ -127,6 +134,8 @@ enum DialogEvent {
     OpenFiles(Option<Vec<PathBuf>>),
     ExternalAudio(Option<PathBuf>),
     ExportPlaylist(Option<PathBuf>, Vec<PathBuf>),
+    ExportSettings(Option<PathBuf>),
+    ImportSettings(Option<PathBuf>),
 }
 
 /// Memoized MPRIS strings so publishing every frame does not re-normalize
@@ -224,6 +233,9 @@ struct CeriumApp {
     confirm_default: bool,
     profiles_open: bool,
     profile_name: String,
+    bookmarks_open: bool,
+    bookmark_note: String,
+    bookmark_path: Option<PathBuf>,
     restart_requested: bool,
     restart_exe: Option<PathBuf>,
     update_handoff: bool,
@@ -291,6 +303,7 @@ impl CeriumApp {
         settings.shortcuts.bindings = keymap.to_settings();
         theme::set_theme(
             settings.interface.theme,
+            settings.interface.appearance,
             settings.interface.custom_accent.as_deref(),
         );
         theme::apply(&cc.egui_ctx);
@@ -380,6 +393,11 @@ impl CeriumApp {
                         &settings.playback.subtitle_language,
                     );
                     player.apply_subtitle_settings(&settings.subtitles);
+                    player.apply_audio_filters(&settings.audio);
+                    if let Err(error) = player.apply_video_filters(&settings.video) {
+                        log::warn!("video filters: {error}");
+                        startup_notices.push(format!("Video filters: {error}"));
+                    }
                     if let Err(error) = player.apply_video_shaders(&settings.video) {
                         log::warn!("shaders: {error}");
                         startup_notices.push(format!("Shaders: {error}"));
@@ -657,6 +675,14 @@ impl CeriumApp {
                 let q = queue.clone();
                 move || q.push(Command::Profiles)
             }),
+            on_bookmark_add: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::BookmarkAdd(String::new()))
+            }),
+            on_bookmarks: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::Bookmarks)
+            }),
             on_retry: Box::new({
                 let q = queue.clone();
                 move || q.push(Command::Retry)
@@ -725,6 +751,9 @@ impl CeriumApp {
             about_text: String::new(),
             confirm_default: false,
             profiles_open: false,
+            bookmarks_open: false,
+            bookmark_note: String::new(),
+            bookmark_path: None,
             profile_name: String::new(),
             restart_requested: false,
             restart_exe: None,
@@ -737,12 +766,29 @@ impl CeriumApp {
             media: Media::new(),
             inhibitor: Inhibitor::start(),
             instance,
-            // MPRIS is a Linux desktop protocol; do not probe a session bus
-            // (and warn) on Windows.
-            mpris: if cfg!(unix) {
-                mpris::Service::start()
-            } else {
-                None
+            // MPRIS on Linux, SMTC on Windows; neither probes the other
+            // platform's desktop protocol.
+            mpris: {
+                #[cfg(unix)]
+                {
+                    mpris::Service::start()
+                }
+                #[cfg(windows)]
+                {
+                    match cc.window_handle().map(|handle| handle.as_raw()) {
+                        Ok(RawWindowHandle::Win32(handle)) => {
+                            mpris::Service::start_with_hwnd(handle.hwnd.get(), None)
+                        }
+                        _ => {
+                            log::warn!("smtc: no Win32 window handle; media controls are off");
+                            None
+                        }
+                    }
+                }
+                #[cfg(not(any(unix, windows)))]
+                {
+                    None
+                }
             },
             #[cfg(unix)]
             dnd,
@@ -1277,10 +1323,12 @@ impl CeriumApp {
             ctx.set_zoom_factor(after.interface.scale as f32);
         }
         if after.interface.theme != before.interface.theme
+            || after.interface.appearance != before.interface.appearance
             || after.interface.custom_accent != before.interface.custom_accent
         {
             theme::set_theme(
                 after.interface.theme,
+                after.interface.appearance,
                 after.interface.custom_accent.as_deref(),
             );
             theme::apply(ctx);
@@ -1325,7 +1373,25 @@ impl CeriumApp {
                 if after.subtitles != before.subtitles {
                     player.apply_subtitle_settings(&after.subtitles);
                 }
+                if after.audio.eq_enabled != before.audio.eq_enabled
+                    || after.audio.eq_bands != before.audio.eq_bands
+                    || after.audio.normalizer != before.audio.normalizer
+                    || after.audio.normalize_downmix != before.audio.normalize_downmix
+                {
+                    player.apply_audio_filters(&after.audio);
+                }
             });
+            if after.video.deband != before.video.deband
+                || after.video.deband_strength != before.video.deband_strength
+                || after.video.deinterlace != before.video.deinterlace
+                || after.video.sharpen != before.video.sharpen
+            {
+                if let Some(Err(error)) =
+                    session.with_player(|player| player.apply_video_filters(&after.video))
+                {
+                    self.state.notice = Some(format!("Video filters: {error}"));
+                }
+            }
             if after.video.shader_preset != before.video.shader_preset {
                 if let Some(Err(error)) =
                     session.with_player(|player| player.apply_video_shaders(&after.video))
@@ -1586,7 +1652,7 @@ impl CeriumApp {
         }
     }
 
-    fn poll_dialog_events(&mut self) {
+    fn poll_dialog_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.dialog_rx.try_recv() {
             self.dialog_open = false;
             match event {
@@ -1600,6 +1666,10 @@ impl CeriumApp {
                     self.export_playlist(&path, &entries);
                 }
                 DialogEvent::ExportPlaylist(None, _) => {}
+                DialogEvent::ExportSettings(Some(path)) => self.export_settings(&path),
+                DialogEvent::ExportSettings(None) => {}
+                DialogEvent::ImportSettings(Some(path)) => self.import_settings(&path, ctx),
+                DialogEvent::ImportSettings(None) => {}
             }
         }
     }
@@ -1641,6 +1711,100 @@ impl CeriumApp {
                 self.state.notice = Some(format!("Could not save the playlist: {error}"));
             }
         }
+    }
+
+    fn export_settings(&mut self, path: &Path) {
+        let path = if path.extension().is_none() {
+            path.with_extension("json")
+        } else {
+            path.to_path_buf()
+        };
+        let result = cerium::settings::transfer::export_json(&self.settings).and_then(|text| {
+            std::fs::write(&path, text)
+                .map_err(|error| format!("Could not write {}: {error}", path.display()))
+        });
+        match result {
+            Ok(()) => {
+                self.state.notice = Some(format!("Settings saved to {}", path.display()));
+                self.session_store.set_last_dir(&path);
+                self.session_debounce.mark(Instant::now());
+            }
+            Err(message) => self.state.notice = Some(message),
+        }
+    }
+
+    fn import_settings(&mut self, path: &Path, ctx: &egui::Context) {
+        use std::io::Read;
+        let read = std::fs::File::open(path).and_then(|file| {
+            let mut text = String::new();
+            file.take(cerium::settings::transfer::IMPORT_MAX_BYTES as u64 + 1)
+                .read_to_string(&mut text)?;
+            Ok(text)
+        });
+        let imported = read
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))
+            .and_then(|text| cerium::settings::transfer::import_json(&text));
+        match imported {
+            Ok(mut settings) => {
+                let before = self.settings.clone();
+                let (keymap, warnings) = Keymap::from_settings(&settings.shortcuts.bindings);
+                for warning in &warnings {
+                    log::warn!("settings import: {warning}");
+                }
+                settings.shortcuts.bindings = keymap.to_settings();
+                self.keymap = keymap;
+                self.settings = settings;
+                self.apply_settings_live(&before, ctx);
+                self.settings_debounce.mark(Instant::now());
+                ctx.request_repaint_after(Duration::from_millis(350));
+                self.state.notice = Some("Settings imported.".to_string());
+            }
+            Err(message) => {
+                self.state.notice = Some(format!("Settings import failed: {message}"));
+            }
+        }
+    }
+
+    fn add_bookmark(&mut self, note: &str) {
+        use cerium::bookmarks::BookmarkAddOutcome;
+        let Some(path) = self.state.path.clone() else {
+            self.state.notice = Some("Open a file before adding a bookmark.".to_string());
+            return;
+        };
+        if !self.state.position.is_finite() {
+            return;
+        }
+        match self
+            .session_store
+            .add_bookmark(&path, self.state.position, note)
+        {
+            BookmarkAddOutcome::Added(_) => {
+                self.state.notice = Some("Bookmark added.".to_string());
+            }
+            BookmarkAddOutcome::Updated(_) => {
+                self.state.notice = Some("Bookmark updated.".to_string());
+            }
+            BookmarkAddOutcome::Rejected => {
+                self.state.notice = Some("Bookmark limit reached for this file.".to_string());
+                return;
+            }
+        }
+        self.bookmark_note.clear();
+        self.refresh_bookmark_positions();
+        self.session_debounce.mark(Instant::now());
+    }
+
+    fn refresh_bookmark_positions(&mut self) {
+        self.bookmark_path = self.state.path.clone();
+        self.state.bookmark_positions = match &self.state.path {
+            Some(path) => self
+                .session_store
+                .bookmarks_for(path)
+                .iter()
+                .map(|bookmark| bookmark.position)
+                .collect(),
+            None => Vec::new(),
+        };
     }
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
@@ -1703,6 +1867,35 @@ impl CeriumApp {
                             ));
                         }
                         Err(message) => self.state.notice = Some(message),
+                    }
+                    continue;
+                }
+                Command::Bookmarks => {
+                    self.bookmarks_open = true;
+                    continue;
+                }
+                Command::BookmarkAdd(note) => {
+                    self.add_bookmark(note);
+                    continue;
+                }
+                Command::BookmarkJump(index) => {
+                    if let Some(path) = self.state.path.clone() {
+                        if let Some(bookmark) =
+                            self.session_store.bookmarks_for(&path).get(*index).cloned()
+                        {
+                            self.queue.push(Command::Seek(bookmark.position));
+                            ctx.request_repaint();
+                        }
+                    }
+                    continue;
+                }
+                Command::BookmarkDelete(index) => {
+                    if let Some(path) = self.state.path.clone() {
+                        if self.session_store.remove_bookmark(&path, *index).is_some() {
+                            self.refresh_bookmark_positions();
+                            self.session_debounce.mark(Instant::now());
+                            self.state.notice = Some("Bookmark deleted.".to_string());
+                        }
                     }
                     continue;
                 }
@@ -2459,6 +2652,30 @@ impl eframe::App for CeriumApp {
                 }
                 continue;
             }
+            if self.bookmarks_open {
+                let bookmarks: Vec<cerium::bookmarks::Bookmark> = match &self.state.path {
+                    Some(path) => self.session_store.bookmarks_for(path).to_vec(),
+                    None => Vec::new(),
+                };
+                if let Some(action) = bookmarks_panel(
+                    &ctx,
+                    &bookmarks,
+                    self.state.path.is_some(),
+                    &mut self.bookmark_note,
+                    &mut self.bookmarks_open,
+                ) {
+                    match action {
+                        BookmarkAction::Add(note) => self.queue.push(Command::BookmarkAdd(note)),
+                        BookmarkAction::Jump(index) => {
+                            self.queue.push(Command::BookmarkJump(index))
+                        }
+                        BookmarkAction::Delete(index) => {
+                            self.queue.push(Command::BookmarkDelete(index))
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+            }
             if self.shortcuts.open {
                 continue;
             }
@@ -2535,6 +2752,8 @@ impl eframe::App for CeriumApp {
                 }
                 Some(Action::SubtitlesToggle) => self.queue.push(Command::ToggleSubtitles),
                 Some(Action::Screenshot) => self.queue.push(Command::Screenshot),
+                Some(Action::BookmarkAdd) => self.queue.push(Command::BookmarkAdd(String::new())),
+                Some(Action::Bookmarks) => self.queue.push(Command::Bookmarks),
                 Some(Action::MediaInfo) => self.queue.push(Command::MediaInfo),
                 Some(Action::Picture) => self.queue.push(Command::PicturePanel),
                 Some(Action::Settings) => self.queue.push(Command::Settings),
@@ -2630,9 +2849,12 @@ impl eframe::App for CeriumApp {
         // mpv reports loop-playlist=no because the app owns playlist
         // looping; do not let that downgrade the chosen mode.
         self.state.loop_mode = self.loop_mode;
+        if self.bookmark_path != self.state.path {
+            self.refresh_bookmark_positions();
+        }
         self.track_session();
         self.inhibitor.set(self.state.playing);
-        self.poll_dialog_events();
+        self.poll_dialog_events(&ctx);
         self.apply_instance(&ctx);
         // User commands first: Stop or a loop change in the same frame as
         // EOF must win over auto-advance.
@@ -2683,6 +2905,29 @@ impl eframe::App for CeriumApp {
             if response.install_update {
                 self.start_update_install(&ctx);
             }
+            if response.export_settings {
+                let dir = self.session_store.last_dir.clone();
+                self.spawn_dialog(&ctx, move || {
+                    let mut dialog = rfd::FileDialog::new()
+                        .add_filter("Cerium settings", &["json"])
+                        .set_file_name("cerium-settings.json");
+                    if let Some(dir) = dir.as_deref() {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    DialogEvent::ExportSettings(dialog.save_file())
+                });
+            }
+            if response.import_settings {
+                let dir = self.session_store.last_dir.clone();
+                self.spawn_dialog(&ctx, move || {
+                    let mut dialog =
+                        rfd::FileDialog::new().add_filter("Cerium settings", &["json"]);
+                    if let Some(dir) = dir.as_deref() {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    DialogEvent::ImportSettings(dialog.pick_file())
+                });
+            }
             if response.restart_now {
                 self.restart_requested = true;
                 self.restart_exe = None;
@@ -2709,6 +2954,8 @@ impl eframe::App for CeriumApp {
                 self.settings.interface.reduced_motion,
                 &mut self.settings.interface.audio_backdrop,
                 self.update_state.installable_version(),
+                self.settings.interface.layout,
+                self.settings.interface.macos_traffic_lights,
             );
             if self.settings.interface.audio_backdrop != backdrop_before {
                 self.settings_debounce.mark(Instant::now());

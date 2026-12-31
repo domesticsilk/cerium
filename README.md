@@ -50,16 +50,16 @@ Linux is the reference platform. The Windows port is pre-release and decodes wit
 
 | Area | Linux | Windows (pre-release) |
 | --- | --- | --- |
-| Build and packaging | source build; tarball on the v0.4.0 release | cross-built from Linux; portable ZIP and per-user NSIS installer |
+| Build and packaging | source build or release tarball; `packaging/linux/install.sh` installs the binary, desktop entry, hicolor icons and AppStream metadata | cross-built from Linux; portable ZIP and per-user NSIS installer |
 | Display | X11 or Wayland | Win32 (WGL) |
 | Hardware decoding | `auto-safe`, with the active decoder reported | D3D11VA copy-back; the selector is replaced by an explanation and a stored Linux choice is preserved but not applied |
 | Always-on-top | X11; Wayland hides the control | supported |
-| Media keys | MPRIS `org.mpris.MediaPlayer2.cerium` | none yet |
-| Single instance | a second launch hands its files to the running window | not yet; a second window is allowed |
+| Media keys | MPRIS `org.mpris.MediaPlayer2.cerium` | SMTC (SystemMediaTransportControls) |
+| Single instance | a second launch hands its files to the running window | a second launch hands its files to the running window |
 | Screensaver | D-Bus `org.freedesktop.ScreenSaver`, logind fallback | `SetThreadExecutionState` |
 | Default player | "Set as default player…" rewrites MIME associations through `xdg-mime` | the installer registers Cerium in Default Apps; choose it there |
 | State | XDG config, state and cache directories | `%APPDATA%` and `%LOCALAPPDATA%` |
-| Screenshots | `$XDG_PICTURES_DIR/Cerium/`, configurable | `%USERPROFILE%\Pictures\Cerium\` |
+| Screenshots | `$XDG_PICTURES_DIR/Cerium/` (falling back to `~/Pictures/Cerium/`), configurable | the Pictures known folder's `Cerium\` (relocated folders honoured; falling back to `%USERPROFILE%\Pictures\Cerium\`), configurable |
 
 The remaining Windows limits and the real-hardware checklist are in
 [`docs/cerium/13-windows.md`](docs/cerium/13-windows.md).
@@ -139,9 +139,9 @@ The remaining Windows limits and the real-hardware checklist are in
 - The screensaver is inhibited while playing: `org.freedesktop.ScreenSaver` with a logind
   idle-inhibitor fallback on Linux, `SetThreadExecutionState` on Windows; released on pause, stop
   and exit.
-- One window on Linux: a second launch hands its files to the running window over
-  `org.cerium.Cerium` and exits; launching with no files brings the running window forward.
-  Windows does not hand files to a running instance yet.
+- One window: a second launch hands its files to the running window and exits; launching with
+  no files brings the running window forward. On Linux the hand-off runs over
+  `org.cerium.Cerium` on the session bus.
 - Playlist popup with a live file-name filter, drag-to-reorder and keyboard reordering
   (<kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd>); the order is saved with the session.
 - “Set as default player…” on Linux, behind a confirmation; it rewrites the associations for the
@@ -194,14 +194,23 @@ downloads), and an XDG Desktop Portal backend for the Open dialog. On Arch / Cac
 sudo pacman -S --needed mpv libglvnd openssl xdg-desktop-portal
 tar xzf cerium-0.4.0-x86_64-linux-gnu.tar.gz
 sha256sum -c cerium-0.4.0-x86_64-linux-gnu.tar.gz.sha256
-install -Dm755 cerium-0.4.0/cerium ~/.local/bin/cerium
+cd cerium-0.4.0
+PREFIX="$HOME/.local" ./packaging/linux/install.sh
 cerium /path/to/video.mkv
 ```
 
-In-app updates on Linux replace the binary in place, so the install folder must be writable
-(for example `~/.local/bin`). The archive does not install a desktop entry or icons yet; launch
-`cerium` from a terminal until packaging lands. On distributions with an older glibc, or for a
-system-wide install, build from source below.
+`packaging/linux/install.sh` installs the binary, the `cerium.desktop` desktop entry, the
+hicolor icons and the AppStream metadata under `PREFIX` (default `/usr/local`, so a system-wide
+install is `sudo ./packaging/linux/install.sh`). It finds the binary as `./cerium` in an
+extracted archive or `target/release/cerium` in a source checkout after
+`cargo build --release`; point `BIN` at the binary to override that, and set `DESTDIR` to stage
+an install for packaging. `PREFIX="$HOME/.local" ./packaging/linux/install.sh uninstall`
+removes exactly the files it installed and leaves settings and state alone.
+
+In-app updates on Linux replace the binary in place, so the install folder must be writable —
+a per-user `PREFIX="$HOME/.local"` install is the recommended setup, with `~/.local/bin` on
+`PATH` so the desktop entry can launch `cerium`. On distributions with an older glibc, build
+from source below and install the same way.
 
 ### Windows (pre-release)
 
@@ -245,6 +254,10 @@ Then:
 cargo build --release
 ./target/release/cerium /path/to/video.mkv
 ```
+
+To install the built binary with its desktop entry, icons and AppStream metadata, run
+`PREFIX="$HOME/.local" ./packaging/linux/install.sh` from the checkout (see
+[Install](#linux)).
 
 `RUST_LOG=cerium=debug` enables debug logging. Without a file argument the player opens empty and
 accepts dropped files.
@@ -318,8 +331,8 @@ invalid file falls back to defaults with a visible warning instead of a crash.
 Cerium is pre-1.0. The playback, track, subtitle, settings, theme and diagnostics scope is
 implemented. What remains before 1.0:
 
-- release packaging: desktop entry, hicolor icons, MIME associations, AppStream metadata and a
-  PKGBUILD for Arch/CachyOS;
+- release packaging: ship the desktop entry, hicolor icons, MIME associations and AppStream
+  metadata (in `packaging/linux/`) in the release tarball, and a PKGBUILD for Arch/CachyOS;
 - a human usability gate and a screen-reader pass;
 - performance and soak evidence on real GPU hardware, including display pacing.
 

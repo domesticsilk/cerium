@@ -30,9 +30,17 @@ pub(crate) fn focus_ring(ui: &Ui, response: &Response, corner: f32, opacity: f32
 /// softer than a straight linear ramp.
 pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
     let opacity = opacity.clamp(0.0, 1.0) * strength.clamp(0.0, 1.6);
-    let edge = Color32::from_black_alpha((175.0 * opacity).min(255.0) as u8);
-    let middle = Color32::from_black_alpha((85.0 * opacity).min(255.0) as u8);
-    let clear = Color32::from_black_alpha(0);
+    let wash = |alpha: f32| {
+        let alpha = (alpha * opacity).min(255.0) as u8;
+        if theme::is_light() {
+            Color32::from_white_alpha(alpha)
+        } else {
+            Color32::from_black_alpha(alpha)
+        }
+    };
+    let edge = wash(175.0);
+    let middle = wash(85.0);
+    let clear = wash(0.0);
     let mid_y = if top {
         rect.top() + rect.height() * 0.34
     } else {
@@ -90,12 +98,12 @@ pub fn center_transport(
     }
 
     let radius = 32.0 + hover * 2.0 - press * 1.3;
-    let fill = Color32::from_black_alpha((136.0 + hover * 28.0) as u8);
+    let fill = theme::panel_alpha((170.0 + hover * 40.0) as u8);
     painter.circle_filled(center, radius, fade(fill, opacity));
     painter.circle_stroke(
         center,
         radius - 0.5,
-        Stroke::new(1.0, fade(Color32::from_white_alpha(40), opacity)),
+        Stroke::new(1.0, fade(theme::edge(), opacity)),
     );
 
     let color = fade(theme::foreground(), opacity);
@@ -148,7 +156,15 @@ pub fn bottom_bar(
         egui::pos2(left, area.bottom() - 78.0),
         egui::pos2(right, area.bottom() - 46.0),
     );
-    seek_bar(ui, track, state, opacity, callbacks, thumbnails);
+    seek_bar(
+        ui,
+        track,
+        state,
+        opacity,
+        callbacks,
+        thumbnails,
+        SeekStyle::Plain,
+    );
 
     // Reserve the right-hand controls first so the time readout and chapter
     // title can shrink or drop pieces instead of painting under them.
@@ -174,7 +190,14 @@ pub fn bottom_bar(
     };
     let current = clock(position);
     let time_font = theme::mono(12.0);
-    let shadow = fade(Color32::from_black_alpha(130), opacity);
+    let shadow = fade(
+        if theme::is_light() {
+            Color32::from_white_alpha(150)
+        } else {
+            Color32::from_black_alpha(130)
+        },
+        opacity,
+    );
     painter.text(
         egui::pos2(left, row_y + 1.0),
         Align2::LEFT_CENTER,
@@ -427,7 +450,7 @@ pub fn format_speed(speed: f64) -> String {
     format!("{text}×")
 }
 
-fn speed_popup(
+pub(crate) fn speed_popup(
     _ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
@@ -479,7 +502,7 @@ fn speed_popup(
         });
 }
 
-fn loop_popup(
+pub(crate) fn loop_popup(
     _ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
@@ -570,6 +593,20 @@ fn slider_keyboard(
     value.filter(|v| v.is_finite()).map(|v| v.clamp(min, max))
 }
 
+/// How the seek track is painted. Interaction, markers, preview bubble and
+/// keyboard handling are identical for every style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeekStyle {
+    Plain,
+    /// Hairline at the very bottom edge (cinema).
+    Thin,
+    /// Material 3 Expressive sine-wave progress.
+    Wavy,
+    /// Chapter blocks with gaps (falls back to plain without chapters).
+    Segments,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn seek_bar(
     ui: &mut Ui,
     rect: Rect,
@@ -577,6 +614,7 @@ pub(crate) fn seek_bar(
     opacity: f32,
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
+    style: SeekStyle,
 ) {
     let id = ui.scope_id().with("seek");
     let response = ui.interact(rect, id, Sense::click_and_drag());
@@ -615,17 +653,84 @@ pub(crate) fn seek_bar(
         0.0
     };
 
-    painter.rect_filled(
-        line,
-        height / 2.0,
-        fade(Color32::from_white_alpha(60), opacity),
-    );
-    if fraction > 0.0 {
-        painter.rect_filled(
-            Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, height)),
-            height / 2.0,
-            fade(theme::accent(), opacity),
-        );
+    let track_color = fade(theme::hairline_strong(), opacity);
+    match style {
+        SeekStyle::Wavy => {
+            painter.rect_filled(line, height / 2.0, track_color);
+            if fraction > 0.0 {
+                let end_x = line.left() + line.width() * fraction;
+                let mut points = Vec::with_capacity(64);
+                let mut x = line.left();
+                while x < end_x {
+                    let phase = (x - line.left()) / 14.0;
+                    points.push(egui::pos2(x, line.center().y + phase.sin() * 3.0));
+                    x += 4.0;
+                }
+                points.push(egui::pos2(end_x, line.center().y));
+                painter.add(Shape::line(
+                    points,
+                    Stroke::new(4.0, fade(theme::accent(), opacity)),
+                ));
+                painter.circle_filled(
+                    egui::pos2(end_x, line.center().y),
+                    6.0,
+                    fade(theme::accent(), opacity),
+                );
+            }
+        }
+        SeekStyle::Segments if duration > 0.0 && state.chapters.len() > 1 => {
+            let mut starts: Vec<f64> = state
+                .chapters
+                .iter()
+                .map(|chapter| chapter.time)
+                .filter(|time| time.is_finite() && *time >= 0.0 && *time < duration)
+                .collect();
+            starts.sort_by(|a, b| a.total_cmp(b));
+            starts.dedup();
+            if starts.first().is_none_or(|first| *first > 0.0) {
+                starts.insert(0, 0.0);
+            }
+            for (index, start) in starts.iter().enumerate() {
+                let end = starts.get(index + 1).copied().unwrap_or(duration);
+                let x0 = line.left() + line.width() * (*start / duration) as f32;
+                let x1 = line.left() + line.width() * (end / duration) as f32;
+                let block = Rect::from_min_max(
+                    egui::pos2(x0 + 2.0, line.center().y - 9.0),
+                    egui::pos2((x1 - 2.0).max(x0 + 4.0), line.center().y + 9.0),
+                );
+                let current = position >= *start && position < end;
+                let done = position >= end;
+                let fill = if current {
+                    theme::accent()
+                } else if done {
+                    theme::mix(theme::accent(), theme::surface(), 0.55)
+                } else {
+                    theme::raised()
+                };
+                painter.rect_filled(block, 5.0, fade(fill, opacity));
+                if current && fraction > 0.0 {
+                    let played = Rect::from_min_max(
+                        block.min,
+                        egui::pos2(
+                            (line.left() + line.width() * fraction)
+                                .clamp(block.left(), block.right()),
+                            block.bottom(),
+                        ),
+                    );
+                    painter.rect_filled(played, 5.0, fade(theme::accent_pressed(), opacity));
+                }
+            }
+        }
+        _ => {
+            painter.rect_filled(line, height / 2.0, track_color);
+            if fraction > 0.0 {
+                painter.rect_filled(
+                    Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, height)),
+                    height / 2.0,
+                    fade(theme::accent(), opacity),
+                );
+            }
+        }
     }
 
     if duration > 0.0 {
@@ -665,10 +770,26 @@ pub(crate) fn seek_bar(
         }
     }
 
+    if duration > 0.0 {
+        for point in state
+            .bookmark_positions
+            .iter()
+            .copied()
+            .filter(|point| point.is_finite() && *point >= 0.0)
+        {
+            let fraction = (point / duration).clamp(0.0, 1.0) as f32;
+            painter.circle_filled(
+                egui::pos2(line.left() + line.width() * fraction, line.center().y - 7.0),
+                2.5,
+                fade(theme::accent(), opacity),
+            );
+        }
+    }
+
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let thumb = egui::pos2(line.left() + line.width() * fraction, line.center().y);
-        painter.circle_filled(thumb, 4.5 + grow, fade(Color32::WHITE, opacity));
+        painter.circle_filled(thumb, 4.5 + grow, fade(theme::foreground(), opacity));
         if duration > 0.0 {
             if let Some(x) = pointer.map(|p| p.x) {
                 let preview = preview_time(x, track, duration);
@@ -806,6 +927,96 @@ pub(crate) fn seek_bar(
     focus_ring(ui, &response, 4.0, opacity);
 }
 
+/// Vertical seek bar for the Vertical layout: same seek semantics, rotated.
+/// Bookmark and chapter markers sit beside the track.
+pub(crate) fn seek_bar_vertical(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &PlaybackState,
+    opacity: f32,
+    callbacks: &mut UiCallbacks,
+) {
+    let id = ui.scope_id().with("seek-vertical");
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let duration = if state.duration.is_finite() && state.duration > 0.0 {
+        state.duration
+    } else {
+        0.0
+    };
+    let position = if state.position.is_finite() {
+        state.position.max(0.0)
+    } else {
+        0.0
+    };
+    response.widget_info(|| egui::WidgetInfo::slider(true, position, "Seek"));
+    let painter = ui.painter();
+    let x = rect.center().x;
+    let line = Rect::from_center_size(rect.center(), Vec2::new(3.0, rect.height()));
+    painter.rect_filled(line, 1.5, fade(theme::hairline_strong(), opacity));
+    let fraction = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    if fraction > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_size(line.min, Vec2::new(3.0, line.height() * fraction)),
+            1.5,
+            fade(theme::accent(), opacity),
+        );
+    }
+    if duration > 0.0 {
+        for chapter in &state.chapters {
+            if !chapter.time.is_finite() || chapter.time <= 0.0 {
+                continue;
+            }
+            let f = (chapter.time / duration).clamp(0.0, 1.0) as f32;
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(x, line.top() + line.height() * f),
+                    Vec2::new(7.0, 2.0),
+                ),
+                1.0,
+                fade(theme::tertiary(), opacity),
+            );
+        }
+        for point in state
+            .bookmark_positions
+            .iter()
+            .copied()
+            .filter(|point| point.is_finite() && *point >= 0.0)
+        {
+            let f = (point / duration).clamp(0.0, 1.0) as f32;
+            painter.circle_filled(
+                egui::pos2(x - 9.0, line.top() + line.height() * f),
+                2.5,
+                fade(theme::accent(), opacity),
+            );
+        }
+    }
+    let thumb = egui::pos2(x, line.top() + line.height() * fraction);
+    painter.circle_filled(thumb, 6.0, fade(theme::accent(), opacity));
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if duration > 0.0 {
+        let seek_at = |callbacks: &mut UiCallbacks, pointer: Option<Pos2>| {
+            if let Some(p) = pointer {
+                let f = ((p.y - line.top()) / line.height()).clamp(0.0, 1.0) as f64;
+                (callbacks.on_seek)(f * duration);
+            }
+        };
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        if response.clicked() || response.drag_stopped() {
+            seek_at(callbacks, pointer);
+        }
+        if let Some(value) = slider_keyboard(ui, &response, position, 0.0, duration, 5.0, 60.0) {
+            (callbacks.on_seek)(value);
+        }
+    }
+    focus_ring(ui, &response, 4.0, opacity);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn volume(
     ui: &mut Ui,
@@ -879,11 +1090,7 @@ pub(crate) fn volume(
     );
     let height = 3.0 + grow * 1.5;
     let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), height));
-    painter.rect_filled(
-        line,
-        height / 2.0,
-        fade(Color32::from_white_alpha(60), opacity),
-    );
+    painter.rect_filled(line, height / 2.0, fade(theme::hairline_strong(), opacity));
     let fraction = (volume / volume_max).clamp(0.0, 1.0) as f32;
     if fraction > 0.0 {
         painter.rect_filled(
@@ -897,7 +1104,7 @@ pub(crate) fn volume(
         painter.circle_filled(
             egui::pos2(x, line.center().y),
             4.5,
-            fade(Color32::WHITE, opacity * grow),
+            fade(theme::foreground(), opacity * grow),
         );
     }
     if let Some(value) = slider_keyboard(ui, &response, volume, 0.0, volume_max, 5.0, 25.0) {
@@ -927,7 +1134,7 @@ fn cached_audio_devices(
     devices
 }
 
-fn audio_popup(
+pub(crate) fn audio_popup(
     ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
@@ -976,7 +1183,7 @@ fn audio_popup(
         });
 }
 
-fn subtitle_popup(
+pub(crate) fn subtitle_popup(
     _ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
@@ -1103,7 +1310,7 @@ pub(crate) fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
         ui.painter().circle_filled(
             response.rect.center(),
             14.0,
-            fade(Color32::from_white_alpha(24), opacity),
+            fade(theme::hover_wash(), opacity),
         );
     }
     focus_ring(ui, response, 8.0, opacity);
@@ -1127,7 +1334,7 @@ fn matches_query(name: &str, query: &str) -> bool {
     }
 }
 
-fn playlist_popup(
+pub(crate) fn playlist_popup(
     ui: &mut Ui,
     response: &Response,
     playlist: &Playlist,
@@ -1608,7 +1815,7 @@ pub(crate) fn draw_pause(painter: &Painter, center: Pos2, height: f32, color: Co
     );
 }
 
-fn draw_speaker(painter: &Painter, center: Pos2, muted: bool, color: Color32) {
+pub(crate) fn draw_speaker(painter: &Painter, center: Pos2, muted: bool, color: Color32) {
     let body = vec![
         center + Vec2::new(-8.0, -3.0),
         center + Vec2::new(-4.0, -3.0),
@@ -1635,7 +1842,7 @@ fn draw_speaker(painter: &Painter, center: Pos2, muted: bool, color: Color32) {
     }
 }
 
-fn draw_waveform(painter: &Painter, center: Pos2, color: Color32) {
+pub(crate) fn draw_waveform(painter: &Painter, center: Pos2, color: Color32) {
     for (offset, height) in [
         (-6.0, 6.0),
         (-3.0, 12.0),
@@ -1653,7 +1860,7 @@ fn draw_waveform(painter: &Painter, center: Pos2, color: Color32) {
     }
 }
 
-fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
+pub(crate) fn draw_fullscreen(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5, color);
     let p = 7.0;
     let l = 4.0;
@@ -1708,7 +1915,7 @@ fn loop_texture(ctx: &egui::Context) -> egui::TextureHandle {
     texture
 }
 
-fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {
+pub(crate) fn draw_cc(painter: &Painter, center: Pos2, color: Color32) {
     painter.text(center, Align2::CENTER_CENTER, "CC", theme::mono(9.5), color);
 }
 

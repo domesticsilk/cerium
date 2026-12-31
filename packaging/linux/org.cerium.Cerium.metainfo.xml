@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.cerium.Cerium</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Cerium</name>
+  <summary>Play local video and audio files</summary>
+  <developer id="org.cerium">
+    <name>Cerium contributors</name>
+  </developer>
+  <description>
+    <p>
+      Cerium is a quiet, reliable media player for local files, built on the
+      libmpv playback engine with a Rust and egui interface. It plays local
+      video and audio only: there is no media library, no account and no
+      telemetry, and network streams are not supported. Its only network
+      request is an update check against GitHub releases, which can be
+      turned off in Settings.
+    </p>
+    <p>
+      Playback controls map to real mpv commands and properties. Cerium
+      supports embedded and sidecar subtitles with full appearance control,
+      audio and subtitle track selection, chapters, a playlist with
+      per-file resume, M3U/M3U8 playlists, screenshots, and MPRIS media
+      keys on Linux.
+    </p>
+  </description>
+  <launchable type="desktop-id">cerium.desktop</launchable>
+  <icon type="stock">cerium</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Player</category>
+    <category>Video</category>
+  </categories>
+  <keywords>
+    <keyword>video</keyword>
+    <keyword>audio</keyword>
+    <keyword>player</keyword>
+    <keyword>film</keyword>
+    <keyword>movie</keyword>
+    <keyword>music</keyword>
+    <keyword>mpv</keyword>
+    <keyword>subtitles</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/domesticsilk/cerium</url>
+  <provides>
+    <binary>cerium</binary>
+  </provides>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Cerium empty state with the brand mark and an Open file button</caption>
+      <image>https://raw.githubusercontent.com/domesticsilk/cerium/main/docs/cerium/assets/cerium-empty-state.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+</component>
