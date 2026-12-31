@@ -611,7 +611,7 @@ impl Player {
                     log::debug!("file loaded (hwdec {hwdec:?})");
                     if let Err(error) = self.refresh_shaders() {
                         log::warn!("shaders: {error}");
-                        state.notice = Some(format!("Video shaders could not be applied: {error}"));
+                        state.set_notice(format!("Video shaders could not be applied: {error}"));
                     }
                     self.refresh_playing(state);
                     self.refresh_tags(state);
@@ -835,7 +835,7 @@ impl Player {
                     // changed tier; (re)build the chain for it now.
                     if let Err(error) = self.refresh_shaders() {
                         log::warn!("shaders: {error}");
-                        state.notice = Some(format!("Video shaders could not be applied: {error}"));
+                        state.set_notice(format!("Video shaders could not be applied: {error}"));
                     }
                 }
             }

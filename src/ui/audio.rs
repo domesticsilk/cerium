@@ -168,9 +168,24 @@ fn readable_ink_toward(role: Color32, surface: Color32, foreground: Color32) -> 
     let mut ink = role;
     for step in 1..=20 {
         if theme::contrast(ink, surface) >= 4.5 {
-            break;
+            return ink;
         }
         ink = theme::mix(role, foreground, step as f32 / 20.0);
+    }
+    // Mid-tone palettes (Everforest, One Dark) can leave even the
+    // foreground short over an extreme sleeve; keep going toward the
+    // appearance extreme so the ink always clears 4.5:1.
+    let extreme =
+        if theme::contrast(Color32::WHITE, surface) >= theme::contrast(Color32::BLACK, surface) {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+    for step in 1..=20 {
+        if theme::contrast(ink, surface) >= 4.5 {
+            break;
+        }
+        ink = theme::mix(foreground, extreme, step as f32 / 20.0);
     }
     ink
 }
@@ -631,7 +646,7 @@ fn cover_tile(ui: &mut Ui, rect: Rect, cover: Artwork<'_>, extension: &str) {
         _ => 1.0,
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, theme::raised());
+    painter.rect_filled(rect, theme::radius_sm(), theme::raised());
     painter.rect_stroke(
         rect,
         6.0,
@@ -715,6 +730,7 @@ fn transport(
         callbacks,
         thumbnails,
         controls::SeekStyle::Plain,
+        controls::BarColors::theme(),
     );
     let painter = ui.painter();
     painter.text(
@@ -884,7 +900,16 @@ fn transport(
     }
     queue.on_hover_text(if open { "Close queue" } else { "Open queue" });
 
-    controls::volume(ui, right, row_y, state, 1.0, callbacks, compact);
+    controls::volume(
+        ui,
+        right,
+        row_y,
+        state,
+        1.0,
+        callbacks,
+        compact,
+        controls::BarColors::theme(),
+    );
 }
 
 fn play_button(ui: &mut Ui, center: egui::Pos2, playing: bool, compact: bool) -> egui::Response {

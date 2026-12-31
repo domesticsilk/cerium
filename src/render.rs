@@ -1,5 +1,6 @@
+use std::cell::RefCell;
 use std::ffi::{c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -102,6 +103,13 @@ pub struct RenderSession {
     render_retry_after: Mutex<Option<Instant>>,
     /// Size whose framebuffer creation last failed, with the same backoff.
     target_failed_size: Mutex<Option<(i32, i32)>>,
+    /// Frosted-glass blur pipeline, created lazily on first use.
+    blur: Mutex<Option<Blur>>,
+    /// Set once if blur setup fails; surfaces keep translucent fills.
+    blur_failed: AtomicBool,
+    /// Bumped on every fresh mpv frame so the blur cache knows when the
+    /// picture changed (paused video reuses the blurred texture).
+    frame_serial: AtomicU64,
 }
 
 /// Lock, recovering from poisoning: a panic elsewhere must not strand the
@@ -185,6 +193,9 @@ impl RenderSession {
             render_failure_streak: Mutex::new(0),
             render_retry_after: Mutex::new(None),
             target_failed_size: Mutex::new(None),
+            blur: Mutex::new(None),
+            blur_failed: AtomicBool::new(false),
+            frame_serial: AtomicU64::new(0),
         }))
     }
 
@@ -294,6 +305,7 @@ impl RenderSession {
                         *lock(&self.render_failure_streak) = 0;
                         *lock(&self.render_retry_after) = None;
                         lock(&self.stats).frames += 1;
+                        self.frame_serial.fetch_add(1, Ordering::Release);
                     }
                     Err(error) => {
                         self.frame_pending.store(true, Ordering::Release);
@@ -484,6 +496,10 @@ impl RenderSession {
             }
         }
 
+        if let Some(blur) = lock(&self.blur).take() {
+            blur.destroy(gl);
+        }
+
         // 3. Core.
         let _player = lock(&self.player).take();
         log::debug!("render session shut down");
@@ -527,6 +543,479 @@ impl Drop for RenderSession {
     }
 }
 
+/// One frosted surface to composite: a rounded rect over the picture,
+/// filled with a blurred, tinted sample of the video behind it.
+#[derive(Clone, Copy)]
+pub struct Frost {
+    /// Surface rect in egui points.
+    pub rect: egui::Rect,
+    /// Whole video area in points; maps the rect to texture UVs.
+    pub area: egui::Rect,
+    pub radius: f32,
+    /// Tint colour (linear-ish sRGB bytes) mixed over the blur.
+    pub tint: [u8; 3],
+    /// How much tint replaces the blurred picture, 0..=1.
+    pub tint_mix: f32,
+    pub opacity: f32,
+    /// Points at the top edge over which alpha ramps in (Glass band
+    /// dissolving into the picture); 0 for a hard rounded edge.
+    pub feather_top: f32,
+}
+
+thread_local! {
+    /// The session + video area frosted surfaces sample this frame.
+    /// Set by the root UI each frame; UI-thread only by construction.
+    static FROST_CONTEXT: RefCell<Option<(Arc<RenderSession>, egui::Rect)>> =
+        const { RefCell::new(None) };
+}
+
+/// Publish the render session frosted surfaces may sample, or clear it
+/// when no video surface is showing (blur then falls back to fills).
+pub fn set_frost_context(session: Option<&Arc<RenderSession>>, area: egui::Rect) {
+    FROST_CONTEXT.with(|slot| {
+        *slot.borrow_mut() = session.map(|session| (Arc::clone(session), area));
+    });
+}
+
+/// Build the paint callback for one frosted surface, if a video session
+/// is available this frame. The caller still draws its translucent fill
+/// first: it is the fallback when GL blur setup ever fails.
+pub fn frost_callback(
+    rect: egui::Rect,
+    radius: f32,
+    tint: [u8; 3],
+    tint_mix: f32,
+    opacity: f32,
+    feather_top: f32,
+) -> Option<PaintCallback> {
+    FROST_CONTEXT.with(|slot| {
+        let (session, area) = slot.borrow().clone()?;
+        if session.blur_failed.load(Ordering::Acquire) || !session.is_live() {
+            return None;
+        }
+        let frost = Frost {
+            rect,
+            area,
+            radius,
+            tint,
+            tint_mix,
+            opacity,
+            feather_top,
+        };
+        let callback = CallbackFn::new(move |info, painter: &Painter| {
+            if session.live.load(Ordering::Acquire) {
+                session.paint_frost(&info, painter, &frost);
+            }
+        });
+        Some(PaintCallback {
+            rect,
+            callback: Arc::new(callback),
+        })
+    })
+}
+
+/// Downsample factor for the blur chain: quarter resolution plus two
+/// separable Gaussian passes reads as a ~20px backdrop blur and costs
+/// almost nothing, even on software GL.
+const BLUR_DIVISOR: i32 = 4;
+
+struct Blur {
+    blur_program: glow::Program,
+    composite_program: glow::Program,
+    vao: glow::VertexArray,
+    /// Ping-pong targets at quarter resolution.
+    targets: [(glow::Framebuffer, glow::Texture); 2],
+    size: (i32, i32),
+    /// Frame serial the blurred texture was built from.
+    serial: u64,
+    /// Whether `targets[0]` currently holds a valid blurred frame.
+    ready: bool,
+}
+
+impl Blur {
+    fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_program(self.blur_program);
+            gl.delete_program(self.composite_program);
+            gl.delete_vertex_array(self.vao);
+            for (framebuffer, texture) in self.targets {
+                gl.delete_framebuffer(framebuffer);
+                gl.delete_texture(texture);
+            }
+        }
+    }
+}
+
+const QUAD_VERTEX: &str = r"
+layout(location = 0) in vec2 pos;
+out vec2 uv;
+void main() {
+    uv = pos * 0.5 + 0.5;
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+";
+
+/// Separable Gaussian; `step` is one texel in the blur direction,
+/// scaled by the pass radius. Weights are a 9-tap sigma~2 kernel;
+/// two H+V rounds at quarter resolution give the wide soft falloff.
+const BLUR_FRAGMENT: &str = r"
+uniform sampler2D tex;
+uniform vec2 step;
+in vec2 uv;
+out vec4 color;
+void main() {
+    vec3 sum = texture(tex, uv).rgb * 0.227027;
+    sum += texture(tex, uv + step * 1.0).rgb * 0.194595;
+    sum += texture(tex, uv - step * 1.0).rgb * 0.194595;
+    sum += texture(tex, uv + step * 2.0).rgb * 0.121622;
+    sum += texture(tex, uv - step * 2.0).rgb * 0.121622;
+    sum += texture(tex, uv + step * 3.0).rgb * 0.054054;
+    sum += texture(tex, uv - step * 3.0).rgb * 0.054054;
+    sum += texture(tex, uv + step * 4.0).rgb * 0.016216;
+    sum += texture(tex, uv - step * 4.0).rgb * 0.016216;
+    color = vec4(sum, 1.0);
+}
+";
+
+/// Composite one frosted rect: sample the blurred picture where the
+/// rect sits over the video, boost saturation slightly (acrylic),
+/// mix the tint, and clip with a rounded-rect SDF. Output is
+/// premultiplied, matching egui's blend state.
+const COMPOSITE_FRAGMENT: &str = r"
+uniform sampler2D tex;
+uniform vec2 uv_min;
+uniform vec2 uv_max;
+uniform vec2 rect_size;
+uniform float radius;
+uniform vec3 tint;
+uniform float tint_mix;
+uniform float opacity;
+uniform float feather_top;
+in vec2 uv;
+out vec4 color;
+void main() {
+    vec2 sample_uv = clamp(mix(uv_min, uv_max, uv), 0.0, 1.0);
+    vec3 blurred = texture(tex, sample_uv).rgb;
+    float luma = dot(blurred, vec3(0.299, 0.587, 0.114));
+    blurred = clamp(mix(vec3(luma), blurred, 1.25), 0.0, 1.0);
+    vec3 rgb = mix(blurred, tint, tint_mix);
+    vec2 p = (uv - 0.5) * rect_size;
+    vec2 q = abs(p) - (rect_size * 0.5 - radius);
+    float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    float alpha = clamp(0.5 - dist, 0.0, 1.0);
+    if (feather_top > 0.0) {
+        float from_top = (1.0 - uv.y) * rect_size.y;
+        alpha *= smoothstep(0.0, feather_top, from_top);
+    }
+    alpha *= opacity;
+    color = vec4(rgb * alpha, alpha);
+}
+";
+
+fn shader_prefix(gl: &glow::Context) -> &'static str {
+    let version = unsafe { gl.get_parameter_string(glow::VERSION) };
+    if version.contains("OpenGL ES") {
+        "#version 300 es\nprecision highp float;\n"
+    } else {
+        "#version 330 core\n"
+    }
+}
+
+fn compile_program(
+    gl: &glow::Context,
+    prefix: &str,
+    fragment: &str,
+) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program().map_err(|error| error.to_string())?;
+        let mut shaders = Vec::new();
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, QUAD_VERTEX),
+            (glow::FRAGMENT_SHADER, fragment),
+        ] {
+            let shader = gl.create_shader(kind).map_err(|error| error.to_string())?;
+            gl.shader_source(shader, &format!("{prefix}{source}"));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                return Err(log);
+            }
+            gl.attach_shader(program, shader);
+            shaders.push(shader);
+        }
+        gl.link_program(program);
+        for shader in shaders {
+            gl.detach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(log);
+        }
+        Ok(program)
+    }
+}
+
+fn blur_target(
+    gl: &glow::Context,
+    width: i32,
+    height: i32,
+) -> Result<(glow::Framebuffer, glow::Texture), String> {
+    unsafe {
+        let texture = gl.create_texture().map_err(|error| error.to_string())?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            width,
+            height,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        for (param, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, param, value as i32);
+        }
+        let framebuffer = gl.create_framebuffer().map_err(|error| error.to_string())?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(texture),
+            0,
+        );
+        let complete = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        if !complete {
+            gl.delete_framebuffer(framebuffer);
+            gl.delete_texture(texture);
+            return Err("blur framebuffer incomplete".to_owned());
+        }
+        Ok((framebuffer, texture))
+    }
+}
+
+impl RenderSession {
+    fn paint_frost(&self, info: &PaintCallbackInfo, painter: &Painter, frost: &Frost) {
+        debug_assert_eq!(std::thread::current().id(), self.thread);
+        let gl = painter.gl();
+        // Source picture: the mpv offscreen texture, full viewport.
+        let (source_texture, source_size) = {
+            let slot = lock(&self.target);
+            match slot.as_ref() {
+                Some(target) => (target.texture, target.size),
+                None => return,
+            }
+        };
+        if source_size.0 <= 0 || source_size.1 <= 0 {
+            return;
+        }
+        let mut slot = lock(&self.blur);
+        if slot.is_none() {
+            match self.create_blur(gl, source_size) {
+                Ok(blur) => *slot = Some(blur),
+                Err(error) => {
+                    log::warn!("backdrop blur unavailable, keeping translucent fills: {error}");
+                    self.blur_failed.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        }
+        let blur = slot.as_mut().expect("blur just created");
+        let wanted = (
+            (source_size.0 / BLUR_DIVISOR).max(1),
+            (source_size.1 / BLUR_DIVISOR).max(1),
+        );
+        if blur.size != wanted {
+            match (
+                blur_target(gl, wanted.0, wanted.1),
+                blur_target(gl, wanted.0, wanted.1),
+            ) {
+                (Ok(a), Ok(b)) => {
+                    for (framebuffer, texture) in blur.targets {
+                        unsafe {
+                            gl.delete_framebuffer(framebuffer);
+                            gl.delete_texture(texture);
+                        }
+                    }
+                    blur.targets = [a, b];
+                    blur.size = wanted;
+                    blur.ready = false;
+                }
+                _ => {
+                    log::warn!("backdrop blur resize failed, keeping translucent fills");
+                    self.blur_failed.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        }
+
+        let serial = self.frame_serial.load(Ordering::Acquire);
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.bind_vertex_array(Some(blur.vao));
+            gl.active_texture(glow::TEXTURE0);
+
+            if !blur.ready || blur.serial != serial {
+                // Downsample + two separable rounds. Pass order keeps
+                // the result in targets[0]: src->A, A->B, B->A, A->B, B->A
+                // would be five; instead src->B first, then H/V twice
+                // landing in A.
+                let (w, h) = (blur.size.0 as f32, blur.size.1 as f32);
+                let passes: [(glow::Texture, usize, [f32; 2]); 4] = [
+                    (source_texture, 1, [1.0 / w, 0.0]),
+                    (blur.targets[1].1, 0, [0.0, 1.0 / h]),
+                    (blur.targets[0].1, 1, [1.8 / w, 0.0]),
+                    (blur.targets[1].1, 0, [0.0, 1.8 / h]),
+                ];
+                gl.use_program(Some(blur.blur_program));
+                let step = gl.get_uniform_location(blur.blur_program, "step");
+                let tex = gl.get_uniform_location(blur.blur_program, "tex");
+                gl.uniform_1_i32(tex.as_ref(), 0);
+                for (source, dest, step_xy) in &passes {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(blur.targets[*dest].0));
+                    gl.viewport(0, 0, blur.size.0, blur.size.1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(*source));
+                    gl.uniform_2_f32(step.as_ref(), step_xy[0], step_xy[1]);
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                }
+                blur.serial = serial;
+                blur.ready = true;
+            }
+
+            // Composite into egui's target. egui set the viewport to
+            // this callback's rect and re-prepares state afterwards;
+            // scissor (the clip rect) goes back on for the quad.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
+            let viewport = info.viewport_in_pixels();
+            gl.viewport(
+                viewport.left_px,
+                viewport.from_bottom_px,
+                viewport.width_px,
+                viewport.height_px,
+            );
+            gl.enable(glow::SCISSOR_TEST);
+            gl.enable(glow::BLEND);
+            gl.blend_func_separate(
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE_MINUS_DST_ALPHA,
+                glow::ONE,
+            );
+            gl.use_program(Some(blur.composite_program));
+            let program = blur.composite_program;
+            let uniform = |name: &str| gl.get_uniform_location(program, name);
+            gl.uniform_1_i32(uniform("tex").as_ref(), 0);
+            // Rect position inside the video area -> UV window. The
+            // mpv texture is bottom-up (render flip), so V inverts.
+            let area = frost.area;
+            let rect = frost.rect;
+            let u0 = (rect.left() - area.left()) / area.width().max(1.0);
+            let u1 = (rect.right() - area.left()) / area.width().max(1.0);
+            let v_top = 1.0 - (rect.top() - area.top()) / area.height().max(1.0);
+            let v_bottom = 1.0 - (rect.bottom() - area.top()) / area.height().max(1.0);
+            // Quad uv.y=0 is the bottom of the rect on screen.
+            gl.uniform_2_f32(uniform("uv_min").as_ref(), u0, v_bottom);
+            gl.uniform_2_f32(uniform("uv_max").as_ref(), u1, v_top);
+            gl.uniform_2_f32(uniform("rect_size").as_ref(), rect.width(), rect.height());
+            // A radius past half the short side inverts the SDF corners
+            // (pill chips pass radius_lg on a 36pt-tall rect).
+            let radius = frost
+                .radius
+                .clamp(0.0, (rect.width().min(rect.height()) * 0.5).max(0.0));
+            gl.uniform_1_f32(uniform("radius").as_ref(), radius);
+            gl.uniform_3_f32(
+                uniform("tint").as_ref(),
+                f32::from(frost.tint[0]) / 255.0,
+                f32::from(frost.tint[1]) / 255.0,
+                f32::from(frost.tint[2]) / 255.0,
+            );
+            gl.uniform_1_f32(uniform("tint_mix").as_ref(), frost.tint_mix);
+            gl.uniform_1_f32(uniform("opacity").as_ref(), frost.opacity.clamp(0.0, 1.0));
+            gl.uniform_1_f32(uniform("feather_top").as_ref(), frost.feather_top);
+            gl.bind_texture(glow::TEXTURE_2D, Some(blur.targets[0].1));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+
+    fn create_blur(&self, gl: &glow::Context, source_size: (i32, i32)) -> Result<Blur, String> {
+        let prefix = shader_prefix(gl);
+        let blur_program = compile_program(gl, prefix, BLUR_FRAGMENT)?;
+        let composite_program = match compile_program(gl, prefix, COMPOSITE_FRAGMENT) {
+            Ok(program) => program,
+            Err(error) => {
+                unsafe { gl.delete_program(blur_program) };
+                return Err(error);
+            }
+        };
+        let size = (
+            (source_size.0 / BLUR_DIVISOR).max(1),
+            (source_size.1 / BLUR_DIVISOR).max(1),
+        );
+        let (vao, targets) = unsafe {
+            let vao = gl.create_vertex_array().map_err(|e| e.to_string())?;
+            gl.bind_vertex_array(Some(vao));
+            let vbo = gl.create_buffer().map_err(|e| e.to_string())?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            let triangle: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                std::slice::from_raw_parts(triangle.as_ptr().cast::<u8>(), 24),
+                glow::STATIC_DRAW,
+            );
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            // The VBO is referenced by the VAO; deleting the name keeps
+            // the buffer alive until the VAO goes.
+            gl.delete_buffer(vbo);
+            let a = match blur_target(gl, size.0, size.1) {
+                Ok(a) => a,
+                Err(error) => {
+                    gl.delete_vertex_array(vao);
+                    return Err(error);
+                }
+            };
+            let b = match blur_target(gl, size.0, size.1) {
+                Ok(b) => b,
+                Err(error) => {
+                    gl.delete_framebuffer(a.0);
+                    gl.delete_texture(a.1);
+                    gl.delete_vertex_array(vao);
+                    return Err(error);
+                }
+            };
+            (vao, [a, b])
+        };
+        Ok(Blur {
+            blur_program,
+            composite_program,
+            vao,
+            targets,
+            size,
+            serial: u64::MAX,
+            ready: false,
+        })
+    }
+}
+
 fn get_proc(ctx: &ProcAddress, name: &str) -> *mut c_void {
     let Ok(symbol) = CString::new(name) else {
         return std::ptr::null_mut();
@@ -553,6 +1042,9 @@ impl RenderSession {
             render_failure_streak: Mutex::new(0),
             render_retry_after: Mutex::new(None),
             target_failed_size: Mutex::new(None),
+            blur: Mutex::new(None),
+            blur_failed: AtomicBool::new(false),
+            frame_serial: AtomicU64::new(0),
         })
     }
 }

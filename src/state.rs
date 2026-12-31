@@ -523,6 +523,9 @@ pub struct PlaybackState {
     pub muted: bool,
     pub error: Option<CeriumError>,
     pub notice: Option<String>,
+    /// Bumps on every notice so the chip's dismiss timer resets even
+    /// when the same text is shown twice in a row.
+    pub notice_id: u64,
     pub audio_tracks: Vec<TrackInfo>,
     pub subtitle_tracks: Vec<TrackInfo>,
     pub has_video: bool,
@@ -570,6 +573,7 @@ impl Default for PlaybackState {
             muted: false,
             error: None,
             notice: None,
+            notice_id: 0,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
             has_video: false,
@@ -615,9 +619,15 @@ impl PlaybackState {
 
     /// A failed open while something is still playing stays a notice; the
     /// picture and the engine state survive.
+    /// Show a transient notice chip; it auto-dismisses in the UI.
+    pub fn set_notice(&mut self, notice: impl Into<String>) {
+        self.notice = Some(notice.into());
+        self.notice_id = self.notice_id.wrapping_add(1);
+    }
+
     pub fn report_open_error(&mut self, error: CeriumError) {
         if matches!(self.phase, Phase::Ready | Phase::Ended) && self.path.is_some() {
-            self.notice = Some(error.message);
+            self.set_notice(error.message);
         } else {
             self.fail(error);
         }

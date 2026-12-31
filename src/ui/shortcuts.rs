@@ -132,9 +132,11 @@ impl ShortcutEditor {
         }
 
         let frame = egui::Frame::new()
-            .fill(theme::surface())
+            .fill(theme::panel_alpha(theme::skin().menu_alpha))
             .stroke(Stroke::new(1.0, theme::hairline()))
-            .corner_radius(egui::CornerRadius::same(12))
+            .corner_radius(egui::CornerRadius::same(
+                (theme::radius() + 2.0).round() as u8
+            ))
             .inner_margin(egui::Margin::same(20));
         let modal = egui::Modal::new(Id::unique("cerium-shortcuts"))
             .frame(frame)

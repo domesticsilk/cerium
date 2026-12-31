@@ -21,6 +21,34 @@ const VOLUME_WIDTH: f32 = 105.0;
 /// Width of the speed button.
 const SPEED_WIDTH: f32 = 44.0;
 
+/// Swallow clicks and drags on a surface's background. Rails and pills
+/// are painted, not widgets, and the root's video-click rect runs
+/// underneath them, so without this a click on empty rail or pill
+/// toggles play and a drag moves the window. Registered before the
+/// surface's controls: in egui the last widget registered wins
+/// hit-testing, so controls stay clickable on top. Not focusable, so
+/// background clicks never steal keyboard focus.
+fn absorb(ui: &mut Ui, rect: Rect, id: &str) {
+    ui.interact(rect, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
+}
+
+/// Reserved width for the "12:34 / 29:47" readout, glyphs plus air.
+/// An hour clock is wider on both sides of the slash.
+fn readout_width(ctx: &LayoutCtx<'_>) -> f32 {
+    let clock = |seconds: f64| -> f32 {
+        if seconds.is_finite() && seconds >= 3600.0 {
+            62.0
+        } else {
+            40.0
+        }
+    };
+    if ctx.state.duration.is_finite() && ctx.state.duration > 0.0 {
+        clock(ctx.state.position).max(clock(ctx.state.duration)) + 16.0 + clock(ctx.state.duration)
+    } else {
+        clock(ctx.state.position)
+    }
+}
+
 /// Accent-filled play/pause disc. Painted here rather than through
 /// `play_button` so hover and press can shift the disc colour; the
 /// glyph sits in the background colour, which is the one pairing the
@@ -78,7 +106,8 @@ fn accent_play(
 /// edge, one hairline where it meets the picture, and a soft shadow
 /// strip on the picture side so the translucent fill does not end in a
 /// hard vertical slab line.
-fn rail_panel(ui: &Ui, rect: Rect, opacity: f32) {
+fn rail_panel(ui: &mut Ui, rect: Rect, opacity: f32) {
+    absorb(ui, rect, "rail-panel");
     let painter = ui.painter();
     theme::fade_strip(
         painter,
@@ -132,6 +161,14 @@ pub fn rail(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
 
     // Bottom bar, spanning only the width the rail leaves behind.
     let bar_top = area.bottom() - 84.0;
+    absorb(
+        ui,
+        Rect::from_min_max(
+            egui::pos2(area.left(), bar_top),
+            egui::pos2(rail_left, area.bottom()),
+        ),
+        "rail-bar",
+    );
     let painter = ui.painter();
     theme::fade_strip(
         painter,
@@ -178,8 +215,11 @@ pub fn rail(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
     }
     let row_y = area.bottom() - 24.0;
     let bar_width = right - left;
-    let show_volume = bar_width >= 460.0;
-    let show_speed = bar_width >= 340.0;
+    // Degrade by fit beside the readout, volume first, then speed:
+    // fixed width thresholds dropped both long before they collided.
+    let readout = readout_width(ctx);
+    let show_volume = readout + 16.0 + VOLUME_WIDTH + 10.0 + SPEED_WIDTH <= bar_width;
+    let show_speed = readout + 16.0 + SPEED_WIDTH <= bar_width;
     time_readout(
         ui,
         egui::pos2(left, row_y),
@@ -232,11 +272,22 @@ pub fn rail(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
     let fullscreen_y = area.bottom() - 36.0;
     let first_y = play_center.y + play_diameter / 2.0 + 40.0;
     let last_y = fullscreen_y - 60.0;
+    // On a short window the stack cannot hold every action at a usable
+    // step: drop from the end (settings, playlist, …) rather than
+    // painting tiles over the fullscreen button and off the bottom.
+    // Dropped actions stay in the surface menu.
+    let capacity = (((last_y - first_y) / 40.0).floor() as i32 + 1).max(0) as usize;
+    actions.truncate(capacity);
     let step = if actions.len() > 1 {
         ((last_y - first_y) / (actions.len() - 1) as f32).clamp(40.0, 60.0)
     } else {
         60.0
     };
+    // Centre the stack in the space between play and fullscreen
+    // instead of anchoring it under play and leaving the lower half
+    // of a tall rail empty.
+    let stack_span = step * actions.len().saturating_sub(1) as f32;
+    let first_y = first_y + ((last_y - first_y - stack_span) / 2.0).max(0.0);
     let tile_size = (rail_width - 32.0).clamp(36.0, 44.0).min(step - 8.0);
     for (index, action) in actions.iter().enumerate() {
         let center = egui::pos2(center_x, first_y + step * index as f32);
@@ -279,32 +330,46 @@ pub fn vertical(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
     } else {
         0.0
     };
-    ui.painter().text(
-        egui::pos2(center_x, area.top() + 66.0),
-        Align2::CENTER_CENTER,
-        clock(position),
-        theme::mono(12.5),
-        fade(theme::foreground(), opacity),
-    );
+    // Short windows cannot hold readout + seek + transport stack:
+    // the elapsed readout goes first (the pill repeats it), then the
+    // play disc shrinks, so the seek never paints over the transport.
+    let compact = area.height() < 340.0;
+    if !compact {
+        ui.painter().text(
+            egui::pos2(center_x, area.top() + 66.0),
+            Align2::CENTER_CENTER,
+            clock(position),
+            theme::mono(12.5),
+            fade(theme::foreground(), opacity),
+        );
+    }
 
     // Transport block pinned to the bottom of the rail; the seek takes
     // whatever height is left between the elapsed readout and play.
     let fullscreen_y = area.bottom() - 36.0;
-    let track_y = area.bottom() - 92.0;
-    let play_diameter = if rail_width < 92.0 { 48.0 } else { 52.0 };
-    let play_y = area.bottom() - 156.0;
-    let seek_top = area.top() + 92.0;
-    let seek_bottom = (play_y - play_diameter / 2.0 - 22.0).max(seek_top + 40.0);
-    controls::seek_bar_vertical(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(center_x - 18.0, seek_top),
-            egui::pos2(center_x + 18.0, seek_bottom),
-        ),
-        ctx.state,
-        opacity,
-        callbacks,
-    );
+    let track_y = area.bottom() - if compact { 84.0 } else { 92.0 };
+    let play_diameter = if compact {
+        44.0
+    } else if rail_width < 92.0 {
+        48.0
+    } else {
+        52.0
+    };
+    let play_y = area.bottom() - if compact { 140.0 } else { 156.0 };
+    let seek_top = area.top() + if compact { 52.0 } else { 92.0 };
+    let seek_bottom = play_y - play_diameter / 2.0 - if compact { 10.0 } else { 22.0 };
+    if seek_bottom - seek_top >= 32.0 {
+        controls::seek_bar_vertical(
+            ui,
+            Rect::from_min_max(
+                egui::pos2(center_x - 18.0, seek_top),
+                egui::pos2(center_x + 18.0, seek_bottom),
+            ),
+            ctx.state,
+            opacity,
+            callbacks,
+        );
+    }
 
     accent_play(
         ui,
@@ -314,7 +379,8 @@ pub fn vertical(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
         ctx,
         callbacks,
     );
-    let track_offset = if rail_width < 92.0 { 20.0 } else { 24.0 };
+    // Keep the 40pt hit rects inside the rail on the narrow width.
+    let track_offset = (rail_width / 2.0 - 20.0).clamp(16.0, 24.0);
     track_button(
         ui,
         "previous",
@@ -366,6 +432,7 @@ pub fn vertical(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
             area.bottom() - 16.0,
         ),
     );
+    absorb(ui, pill, "vertical-pill");
     theme::soft_shadow(ui.painter(), pill, 22.0, opacity);
     panel(ui, pill, 22.0, 225, opacity);
     let row_y = pill.center().y;
@@ -409,6 +476,44 @@ pub fn center_cluster(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCa
         .max(area.top() + 40.0 + pill_height / 2.0);
     let center = egui::pos2(area.center().x, center_y);
     let pill = Rect::from_center_size(center, Vec2::new(pill_width, pill_height));
+    absorb(ui, pill, "cluster-pill");
+    // The bottom row is a bar, not picture: clicks between its
+    // controls must not toggle play (the classic bar's footer zone
+    // behaves the same way).
+    absorb(
+        ui,
+        Rect::from_min_max(
+            egui::pos2(area.left(), area.bottom() - 96.0),
+            area.right_bottom(),
+        ),
+        "cluster-bar",
+    );
+    if theme::is_light() {
+        // The root's light scrim is a weak white wash; over a dark
+        // picture the row's dark glyphs sit on mid-grey and vanish.
+        // Strengthen the wash behind the seek and row only, feathered
+        // out above them. Dark mode's black scrim already carries
+        // its light glyphs.
+        theme::fade_strip(
+            ui.painter(),
+            Rect::from_min_max(
+                egui::pos2(area.left(), area.bottom() - 120.0),
+                area.right_bottom(),
+            ),
+            true,
+            &[
+                (0.0, egui::Color32::from_white_alpha(0)),
+                (
+                    0.45,
+                    egui::Color32::from_white_alpha((120.0 * opacity) as u8),
+                ),
+                (
+                    1.0,
+                    egui::Color32::from_white_alpha((205.0 * opacity) as u8),
+                ),
+            ],
+        );
+    }
     theme::soft_shadow(ui.painter(), pill, pill_height / 2.0, opacity);
     panel(ui, pill, pill_height / 2.0, 218, opacity);
 
@@ -457,16 +562,44 @@ pub fn center_cluster(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCa
         ctx.state,
         opacity,
         theme::on_video(),
-        theme::tertiary(),
+        // Tertiary on the light wash is illegible; secondary is not.
+        if theme::is_light() {
+            theme::secondary()
+        } else {
+            theme::tertiary()
+        },
     );
 
-    // Right-hand row, reserved from the edge inward so the readout on
-    // the left is what gives way on narrow windows: volume, speed,
-    // subtitles, playlist, fullscreen.
-    let width = area.width();
-    let show_tracks = width >= 560.0;
-    let show_volume = width >= 480.0;
-    let show_speed = width >= 400.0;
+    // Right-hand row, reserved from the edge inward. Degrade by fit
+    // beside the readout — volume first, then speed, then the track
+    // buttons — instead of fixed width thresholds that dropped speed
+    // and volume while they still fit.
+    let readout = readout_width(ctx);
+    let row_width = right - left;
+    let track_slots =
+        usize::from(!ctx.playlist.is_empty()) + usize::from(!ctx.state.subtitle_tracks.is_empty());
+    let fits = |volume: bool, speed: bool, tracks: bool| {
+        let slots = 1 + if tracks { track_slots } else { 0 };
+        readout
+            + 16.0
+            + slots as f32 * 32.0
+            + if speed { SPEED_WIDTH + 10.0 } else { 0.0 }
+            + if volume { VOLUME_WIDTH + 10.0 } else { 0.0 }
+            + (slots - 1) as f32 * 10.0
+            <= row_width
+    };
+    let mut show_volume = true;
+    let mut show_speed = true;
+    let mut show_tracks = true;
+    if !fits(show_volume, show_speed, show_tracks) {
+        show_volume = false;
+    }
+    if !fits(show_volume, show_speed, show_tracks) {
+        show_speed = false;
+    }
+    if !fits(show_volume, show_speed, show_tracks) {
+        show_tracks = false;
+    }
     let mut edge = right;
     fullscreen_button(ui, egui::pos2(edge - 16.0, row_y), opacity, callbacks);
     edge -= 32.0 + 10.0;

@@ -9,6 +9,61 @@ use crate::state::{LoopMode, PlaybackState, SubtitleStyle, SPEED_STEPS};
 use crate::thumbs::{bucket_at, Thumbnailer};
 use crate::time::clock;
 
+/// Reserve a paint slot at the start of popup contents for backdrop
+/// blur; the popup frame is already painted, so the frost quad lands
+/// over its fill and under every row added afterwards.
+pub(crate) fn frost_popup(ui: &Ui) -> Option<egui::layers::ShapeIdx> {
+    theme::frosted().then(|| ui.painter().add(Shape::Noop))
+}
+
+/// Fill the reserved slot once the popup contents are laid out.
+pub(crate) fn frost_popup_finish(ui: &Ui, slot: Option<egui::layers::ShapeIdx>, opacity: f32) {
+    frost_finish(
+        ui,
+        slot,
+        opacity,
+        f32::from(theme::skin().menu_margin),
+        theme::radius(),
+    );
+}
+
+/// Same, for surfaces whose frame margin/radius differ from a popup's
+/// (modals: 20pt margin, radius + 2). The frost rect must match the
+/// frame exactly or a translucent seam rings the blurred area.
+pub(crate) fn frost_modal_finish(ui: &Ui, slot: Option<egui::layers::ShapeIdx>, opacity: f32) {
+    frost_finish(ui, slot, opacity, 20.0, theme::radius() + 2.0);
+}
+
+fn frost_finish(
+    ui: &Ui,
+    slot: Option<egui::layers::ShapeIdx>,
+    opacity: f32,
+    margin: f32,
+    radius: f32,
+) {
+    let Some(slot) = slot else { return };
+    let rect = ui.min_rect().expand(margin);
+    if let Some(callback) = theme::frost_shape(rect, radius, opacity, 0.0) {
+        ui.painter().set(slot, Shape::Callback(callback));
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, fade(theme::edge(), opacity)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Popup width that never exceeds the window (minimum window is
+/// 360pt wide; a fixed 310pt playlist plus margins ran off it).
+pub(crate) fn popup_width(ui: &Ui, desired: f32) -> f32 {
+    popup_width_for(ui.ctx().content_rect().width(), desired)
+}
+
+fn popup_width_for(window_width: f32, desired: f32) -> f32 {
+    desired.min((window_width - 24.0).max(160.0))
+}
+
 pub fn fade(color: Color32, opacity: f32) -> Color32 {
     color.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
@@ -16,6 +71,16 @@ pub fn fade(color: Color32, opacity: f32) -> Color32 {
 /// Custom-painted controls get no focus outline from egui; keyboard users
 /// would otherwise have no idea where Tab landed.
 pub(crate) fn focus_ring(ui: &Ui, response: &Response, corner: f32, opacity: f32) {
+    focus_ring_colored(ui, response, corner, opacity, theme::accent());
+}
+
+pub(crate) fn focus_ring_colored(
+    ui: &Ui,
+    response: &Response,
+    corner: f32,
+    opacity: f32,
+    color: Color32,
+) {
     let shown = super::motion(
         ui.ctx(),
         response.id.with("focus"),
@@ -26,9 +91,40 @@ pub(crate) fn focus_ring(ui: &Ui, response: &Response, corner: f32, opacity: f32
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
             corner,
-            Stroke::new(1.5, fade(theme::accent(), opacity * shown)),
+            Stroke::new(1.5, fade(color, opacity * shown)),
             egui::StrokeKind::Outside,
         );
+    }
+}
+
+/// Colours for the seek and volume bars. Most layouts follow the active
+/// theme; palette-locked layouts (Omarchy) pass their own so the bars do
+/// not leak the selected theme's accent. `square` drops every corner
+/// radius and makes the thumbs square.
+#[derive(Clone, Copy)]
+pub(crate) struct BarColors {
+    pub track: Color32,
+    pub accent: Color32,
+    pub fg: Color32,
+    pub dim: Color32,
+    pub surface: Color32,
+    pub edge: Color32,
+    pub hover: Color32,
+    pub square: bool,
+}
+
+impl BarColors {
+    pub(crate) fn theme() -> Self {
+        Self {
+            track: theme::hairline_strong(),
+            accent: theme::accent(),
+            fg: theme::foreground(),
+            dim: theme::tertiary(),
+            surface: theme::surface(),
+            edge: theme::hairline(),
+            hover: theme::hover_wash(),
+            square: false,
+        }
     }
 }
 
@@ -47,7 +143,7 @@ pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
     // A white wash at dark-mode strength reads as a fog slab over the
     // picture; light chrome needs far less help staying legible.
     let (edge_a, middle_a) = if theme::is_light() {
-        (92.0, 30.0)
+        (68.0, 18.0)
     } else {
         (175.0, 85.0)
     };
@@ -143,7 +239,13 @@ pub fn center_transport(
     focus_ring(ui, &response, 16.0, opacity);
     let clicked = response.clicked();
     response.on_hover_text(if playing { "Pause" } else { "Play" });
-    if clicked {
+    // A click that dismisses an open menu must not also toggle play.
+    if clicked
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui
+            .ctx()
+            .memory(|memory| memory.allows_interaction(ui.layer_id()))
+    {
         (callbacks.on_toggle_play)();
     }
     clicked
@@ -188,6 +290,7 @@ pub fn bottom_bar(
         callbacks,
         thumbnails,
         SeekStyle::Plain,
+        BarColors::theme(),
     );
 
     // Reserve the right-hand controls first so the time readout and chapter
@@ -465,7 +568,16 @@ pub fn bottom_bar(
         edge -= gap;
     }
 
-    volume(ui, edge, row_y, state, opacity, callbacks, compact);
+    volume(
+        ui,
+        edge,
+        row_y,
+        state,
+        opacity,
+        callbacks,
+        compact,
+        BarColors::theme(),
+    );
 }
 
 pub fn format_speed(speed: f64) -> String {
@@ -493,7 +605,8 @@ pub(crate) fn speed_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_opacity(fade_in);
-            ui.set_width(170.0);
+            ui.set_width(popup_width(ui, 170.0));
+            let frost = frost_popup(ui);
             for speed in SPEED_STEPS {
                 if menu_row(
                     ui,
@@ -531,6 +644,7 @@ pub(crate) fn speed_popup(
                 (callbacks.on_speed)(1.0);
                 ui.close();
             }
+            frost_popup_finish(ui, frost, fade_in);
         });
 }
 
@@ -543,7 +657,8 @@ pub(crate) fn loop_popup(
     let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response).show(|ui| {
         ui.set_opacity(fade_in);
-        ui.set_width(180.0);
+        ui.set_width(popup_width(ui, 180.0));
+        let frost = frost_popup(ui);
         for (mode, label) in [
             (LoopMode::Off, "Off"),
             (LoopMode::File, "Loop file"),
@@ -554,6 +669,7 @@ pub(crate) fn loop_popup(
                 ui.close();
             }
         }
+        frost_popup_finish(ui, frost, fade_in);
     });
 }
 
@@ -636,6 +752,8 @@ pub(crate) enum SeekStyle {
     Thin,
     /// Chapter blocks with gaps (falls back to plain without chapters).
     Segments,
+    /// Square track, markers and thumb (Omarchy).
+    Flat,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -647,7 +765,9 @@ pub(crate) fn seek_bar(
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
     style: SeekStyle,
+    colors: BarColors,
 ) {
+    let flat = matches!(style, SeekStyle::Flat);
     let id = ui.scope_id().with("seek");
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let pointer = ui.input(|input| input.pointer.interact_pos());
@@ -685,7 +805,7 @@ pub(crate) fn seek_bar(
         0.0
     };
 
-    let track_color = fade(theme::hairline_strong(), opacity);
+    let track_color = fade(colors.track, opacity);
     match style {
         SeekStyle::Segments if duration > 0.0 && state.chapters.len() > 1 => {
             let mut starts: Vec<f64> = state
@@ -731,12 +851,13 @@ pub(crate) fn seek_bar(
             }
         }
         _ => {
-            painter.rect_filled(line, height / 2.0, track_color);
+            let radius = if flat { 0.0 } else { height / 2.0 };
+            painter.rect_filled(line, radius, track_color);
             if fraction > 0.0 {
                 painter.rect_filled(
                     Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, height)),
-                    height / 2.0,
-                    fade(theme::accent(), opacity),
+                    radius,
+                    fade(colors.accent, opacity),
                 );
             }
         }
@@ -749,16 +870,16 @@ pub(crate) fn seek_bar(
             }
             let fraction = (chapter.time / duration).clamp(0.0, 1.0) as f32;
             let color = if Some(chapter.index) == state.chapter {
-                theme::accent()
+                colors.accent
             } else {
-                theme::tertiary()
+                colors.dim
             };
             painter.rect_filled(
                 Rect::from_center_size(
                     egui::pos2(line.left() + line.width() * fraction, line.center().y),
                     Vec2::new(2.0, 5.0 + grow * 3.0),
                 ),
-                1.0,
+                if flat { 0.0 } else { 1.0 },
                 fade(color, opacity),
             );
         }
@@ -773,8 +894,8 @@ pub(crate) fn seek_bar(
                     egui::pos2(line.left() + line.width() * fraction, line.center().y),
                     Vec2::new(2.0, 11.0),
                 ),
-                1.0,
-                fade(theme::accent(), opacity),
+                if flat { 0.0 } else { 1.0 },
+                fade(colors.accent, opacity),
             );
         }
     }
@@ -787,11 +908,16 @@ pub(crate) fn seek_bar(
             .filter(|point| point.is_finite() && *point >= 0.0)
         {
             let fraction = (point / duration).clamp(0.0, 1.0) as f32;
-            painter.circle_filled(
-                egui::pos2(line.left() + line.width() * fraction, line.center().y - 7.0),
-                2.5,
-                fade(theme::accent(), opacity),
-            );
+            let marker = egui::pos2(line.left() + line.width() * fraction, line.center().y - 7.0);
+            if flat {
+                painter.rect_filled(
+                    Rect::from_center_size(marker, Vec2::splat(4.0)),
+                    0.0,
+                    fade(colors.accent, opacity),
+                );
+            } else {
+                painter.circle_filled(marker, 2.5, fade(colors.accent, opacity));
+            }
         }
     }
 
@@ -802,11 +928,15 @@ pub(crate) fn seek_bar(
     // popping with the pointer.
     if grow > 0.01 {
         let thumb = egui::pos2(line.left() + line.width() * fraction, line.center().y);
-        painter.circle_filled(
-            thumb,
-            3.5 + grow * 2.0,
-            fade(theme::foreground(), opacity * grow),
-        );
+        if flat {
+            painter.rect_filled(
+                Rect::from_center_size(thumb, Vec2::splat(6.0 + grow * 3.0)),
+                0.0,
+                fade(colors.fg, opacity * grow),
+            );
+        } else {
+            painter.circle_filled(thumb, 3.5 + grow * 2.0, fade(colors.fg, opacity * grow));
+        }
     }
     if active && duration > 0.0 {
         if let Some(x) = pointer.map(|p| p.x) {
@@ -815,7 +945,7 @@ pub(crate) fn seek_bar(
                 .chapter_at(preview)
                 .and_then(|index| state.chapters.iter().find(|chapter| chapter.index == index))
                 .map(|chapter| chapter.label());
-            let color = fade(theme::foreground(), opacity);
+            let color = fade(colors.fg, opacity);
             let text = match title {
                 Some(title) => format!("{} · {title}", clock(preview)),
                 None => clock(preview),
@@ -853,11 +983,12 @@ pub(crate) fn seek_bar(
                     Vec2::new(width, height),
                 );
                 let shown = opacity * bubble_in;
-                painter.rect_filled(bubble, 8.0, fade(theme::surface(), shown));
+                let bubble_radius = if flat { 0.0 } else { 8.0 };
+                painter.rect_filled(bubble, bubble_radius, fade(colors.surface, shown));
                 painter.rect_stroke(
                     bubble,
-                    8.0,
-                    Stroke::new(1.0, fade(theme::hairline(), shown)),
+                    bubble_radius,
+                    Stroke::new(1.0, fade(colors.edge, shown)),
                     egui::StrokeKind::Inside,
                 );
                 let image = Rect::from_min_size(
@@ -896,17 +1027,18 @@ pub(crate) fn seek_bar(
                     Vec2::new(width, 22.0),
                 );
                 let shown = opacity * bubble_in;
-                painter.rect_filled(bubble, 7.0, fade(theme::surface(), shown));
+                let bubble_radius = if flat { 0.0 } else { 7.0 };
+                painter.rect_filled(bubble, bubble_radius, fade(colors.surface, shown));
                 painter.rect_stroke(
                     bubble,
-                    7.0,
-                    Stroke::new(1.0, fade(theme::hairline(), shown)),
+                    bubble_radius,
+                    Stroke::new(1.0, fade(colors.edge, shown)),
                     egui::StrokeKind::Inside,
                 );
                 painter.galley(
                     bubble.center() - galley.size() / 2.0,
                     galley,
-                    fade(theme::foreground(), shown),
+                    fade(colors.fg, shown),
                 );
             }
         }
@@ -946,7 +1078,13 @@ pub(crate) fn seek_bar(
             (callbacks.on_seek)(value);
         }
     }
-    focus_ring(ui, &response, 4.0, opacity);
+    focus_ring_colored(
+        ui,
+        &response,
+        if flat { 0.0 } else { 4.0 },
+        opacity,
+        colors.accent,
+    );
 }
 
 /// Vertical seek bar for the Vertical layout: same seek semantics, rotated.
@@ -1055,6 +1193,7 @@ pub(crate) fn volume(
     opacity: f32,
     callbacks: &mut UiCallbacks,
     compact: bool,
+    colors: BarColors,
 ) {
     let volume_max = if state.volume_max.is_finite() {
         state.volume_max.max(1.0)
@@ -1083,12 +1222,19 @@ pub(crate) fn volume(
     if mute.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    draw_slot(ui, &mute, opacity);
+    if colors.square {
+        if mute.hovered() || mute.is_pointer_button_down_on() {
+            painter.rect_filled(mute.rect, 0.0, fade(colors.hover, opacity));
+        }
+        focus_ring_colored(ui, &mute, 0.0, opacity, colors.accent);
+    } else {
+        draw_slot(ui, &mute, opacity);
+    }
     draw_speaker(
         &painter,
         mute.rect.center(),
         state.muted || volume <= 0.0,
-        fade(theme::foreground(), opacity),
+        fade(colors.fg, opacity),
     );
     if mute.clicked() {
         (callbacks.on_mute)();
@@ -1098,7 +1244,7 @@ pub(crate) fn volume(
     let id = ui.scope_id().with("volume");
     let response = ui.interact(bar, id, Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::slider(true, volume, "Volume"));
-    if response.hovered() {
+    if response.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
             (callbacks.on_volume)((volume + scroll as f64 / 10.0).clamp(0.0, volume_max));
@@ -1120,27 +1266,45 @@ pub(crate) fn volume(
     );
     let height = 3.0 + grow * 1.5;
     let line = Rect::from_center_size(bar.center(), Vec2::new(bar.width(), height));
-    painter.rect_filled(line, height / 2.0, fade(theme::hairline_strong(), opacity));
+    let radius = if colors.square { 0.0 } else { height / 2.0 };
+    painter.rect_filled(line, radius, fade(colors.track, opacity));
     let fraction = (volume / volume_max).clamp(0.0, 1.0) as f32;
     if fraction > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, line.height())),
-            height / 2.0,
-            fade(theme::foreground(), opacity),
+            radius,
+            fade(colors.fg, opacity),
         );
     }
     if grow > 0.01 {
         let x = line.left() + line.width() * fraction;
-        painter.circle_filled(
-            egui::pos2(x, line.center().y),
-            3.5 + grow * 1.5,
-            fade(theme::foreground(), opacity * grow),
-        );
+        if colors.square {
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(x, line.center().y),
+                    Vec2::splat(6.0 + grow * 2.0),
+                ),
+                0.0,
+                fade(colors.fg, opacity * grow),
+            );
+        } else {
+            painter.circle_filled(
+                egui::pos2(x, line.center().y),
+                3.5 + grow * 1.5,
+                fade(colors.fg, opacity * grow),
+            );
+        }
     }
     if let Some(value) = slider_keyboard(ui, &response, volume, 0.0, volume_max, 5.0, 25.0) {
         (callbacks.on_volume)(value);
     }
-    focus_ring(ui, &response, 4.0, opacity);
+    focus_ring_colored(
+        ui,
+        &response,
+        if colors.square { 0.0 } else { 4.0 },
+        opacity,
+        colors.accent,
+    );
 }
 
 /// The device list comes from mpv; querying it every frame while a popup
@@ -1181,18 +1345,27 @@ pub(crate) fn audio_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_opacity(fade_in);
-            ui.set_width(280.0);
+            ui.set_width(popup_width(ui, 280.0));
+            let frost = frost_popup(ui);
             section(ui, "Audio");
-            if menu_row(ui, "No audio", state.audio_id.is_none()) {
-                (callbacks.on_track)("audio", 0);
-                ui.close();
-            }
-            for track in &state.audio_tracks {
-                if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
-                    (callbacks.on_track)("audio", track.id);
-                    ui.close();
-                }
-            }
+            // Many-track files must not push the popup off a short window.
+            let tracks_height = (ui.ctx().content_rect().height() * 0.32).clamp(78.0, 234.0);
+            egui::ScrollArea::vertical()
+                .id_salt("audio-tracks")
+                .max_height(tracks_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if menu_row(ui, "No audio", state.audio_id.is_none()) {
+                        (callbacks.on_track)("audio", 0);
+                        ui.close();
+                    }
+                    for track in &state.audio_tracks {
+                        if menu_row(ui, &track.label(), state.audio_id == Some(track.id)) {
+                            (callbacks.on_track)("audio", track.id);
+                            ui.close();
+                        }
+                    }
+                });
             ui.separator();
             if menu_row(ui, "Load external audio…", false) {
                 (callbacks.on_external_audio)();
@@ -1202,7 +1375,7 @@ pub(crate) fn audio_popup(
             section(ui, "Output device");
             let devices = cached_audio_devices(ui, cache_id, callbacks);
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height((ui.ctx().content_rect().height() * 0.4).clamp(90.0, 280.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for device in devices {
@@ -1212,6 +1385,7 @@ pub(crate) fn audio_popup(
                         }
                     }
                 });
+            frost_popup_finish(ui, frost, fade_in);
         });
 }
 
@@ -1226,18 +1400,26 @@ pub(crate) fn subtitle_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_opacity(fade_in);
-            ui.set_width(260.0);
+            ui.set_width(popup_width(ui, 260.0));
+            let frost = frost_popup(ui);
             section(ui, "Subtitles");
-            if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
-                (callbacks.on_track)("sub", 0);
-                ui.close();
-            }
-            for track in &state.subtitle_tracks {
-                if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
-                    (callbacks.on_track)("sub", track.id);
-                    ui.close();
-                }
-            }
+            let tracks_height = (ui.ctx().content_rect().height() * 0.32).clamp(78.0, 234.0);
+            egui::ScrollArea::vertical()
+                .id_salt("subtitle-tracks")
+                .max_height(tracks_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
+                        (callbacks.on_track)("sub", 0);
+                        ui.close();
+                    }
+                    for track in &state.subtitle_tracks {
+                        if menu_row(ui, &track.label(), state.subtitle_id == Some(track.id)) {
+                            (callbacks.on_track)("sub", track.id);
+                            ui.close();
+                        }
+                    }
+                });
             ui.separator();
             let mut style = state.subtitle_style.clone();
             let mut changed = false;
@@ -1258,6 +1440,7 @@ pub(crate) fn subtitle_popup(
             if menu_row(ui, "Reset subtitles", style == SubtitleStyle::default()) {
                 (callbacks.on_subtitle_style)(SubtitleStyle::default());
             }
+            frost_popup_finish(ui, frost, fade_in);
         });
 }
 
@@ -1266,7 +1449,7 @@ pub(crate) fn subtitle_popup(
 pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
     let devices = cached_audio_devices(ui, ui.scope_id().with("surface-audio-devices"), callbacks);
     submenu_row(ui, "Audio track", false, |ui| {
-        ui.set_width(240.0);
+        ui.set_width(popup_width(ui, 240.0));
         if menu_row(ui, "No audio", state.audio_id.is_none()) {
             (callbacks.on_track)("audio", 0);
             ui.close();
@@ -1285,9 +1468,9 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
         ui.separator();
         let devices = devices.clone();
         submenu_row(ui, "Output device", false, |ui| {
-            ui.set_width(260.0);
+            ui.set_width(popup_width(ui, 260.0));
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height((ui.ctx().content_rect().height() * 0.4).clamp(90.0, 280.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for device in devices {
@@ -1300,7 +1483,7 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
         });
     });
     submenu_row(ui, "Subtitles", false, |ui| {
-        ui.set_width(240.0);
+        ui.set_width(popup_width(ui, 240.0));
         if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
             (callbacks.on_track)("sub", 0);
             ui.close();
@@ -1322,7 +1505,11 @@ fn style_slider<Num: egui::emath::Numeric>(
     max_decimals: usize,
 ) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.5).color(theme::secondary()));
+        ui.label(
+            RichText::new(label)
+                .font(theme::sans(11.5))
+                .color(theme::secondary()),
+        );
         ui.add(egui::Slider::new(value, range).max_decimals(max_decimals))
             .changed()
     })
@@ -1417,7 +1604,8 @@ pub(crate) fn playlist_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_opacity(fade_in);
-            ui.set_width(310.0);
+            ui.set_width(popup_width(ui, 310.0));
+            let frost = frost_popup(ui);
             let stored = ui.data(|data| data.get_temp::<String>(filter_id));
             let first_frame = stored.is_none();
             let mut filter = stored.unwrap_or_default();
@@ -1427,7 +1615,7 @@ pub(crate) fn playlist_popup(
                 egui::Frame::new()
                     .fill(theme::sunken())
                     .stroke(egui::Stroke::new(1.0, theme::hairline()))
-                    .corner_radius(egui::CornerRadius::same(8))
+                    .corner_radius(egui::CornerRadius::same(theme::radius().round() as u8))
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1462,7 +1650,7 @@ pub(crate) fn playlist_popup(
             egui::ScrollArea::vertical()
                 // Leave room for the filter field and the menu rows below
                 // the list so the popup stays inside short windows.
-                .max_height((ui.ctx().content_rect().height() - 300.0).clamp(90.0, 300.0))
+                .max_height((ui.ctx().content_rect().height() - 300.0).clamp(52.0, 300.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (index, path) in playlist.entries().iter().enumerate() {
@@ -1513,9 +1701,10 @@ pub(crate) fn playlist_popup(
                             } else {
                                 theme::accent()
                             };
-                            ui.painter().rect_filled(rect, 6.0, fill);
+                            ui.painter().rect_filled(rect, theme::radius_sm(), fill);
                         } else if hovered {
-                            ui.painter().rect_filled(rect, 6.0, theme::raised());
+                            ui.painter()
+                                .rect_filled(rect, theme::radius_sm(), theme::raised());
                         }
                         if hovered {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1650,16 +1839,21 @@ pub(crate) fn playlist_popup(
                 (callbacks.on_about)();
                 ui.close();
             }
+            frost_popup_finish(ui, frost, fade_in);
         });
 }
 
 fn section(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).size(10.5).color(theme::tertiary()));
+    ui.label(
+        RichText::new(title)
+            .font(theme::sans(10.5))
+            .color(theme::tertiary()),
+    );
     ui.add_space(2.0);
 }
 
 pub fn shader_menu(ui: &mut Ui, current: ShaderPreset, callback: &mut dyn FnMut(ShaderPreset)) {
-    ui.set_width(200.0);
+    ui.set_width(popup_width(ui, 200.0));
     ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
     for preset in ShaderPreset::ALL {
         if menu_row(ui, preset.label(), current == preset) {
@@ -1684,10 +1878,10 @@ fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Respo
     let rect = rect.shrink(press);
     if selected {
         let fill = theme::mix(theme::accent(), theme::accent_hover(), hover);
-        ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_filled(rect, theme::radius_sm(), fill);
     } else if hover > 0.01 {
         ui.painter()
-            .rect_filled(rect, 6.0, fade(theme::raised(), hover));
+            .rect_filled(rect, theme::radius_sm(), fade(theme::raised(), hover));
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1704,7 +1898,7 @@ fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Respo
         theme::sans(12.0),
         color,
     );
-    focus_ring(ui, &response, 6.0, 1.0);
+    focus_ring(ui, &response, theme::radius_sm(), 1.0);
     if label.chars().count() > 38 {
         response = response.on_hover_text(display_text(label).into_owned());
     }
@@ -1729,7 +1923,11 @@ pub fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
 
 pub fn submenu_row(ui: &mut Ui, label: &str, selected: bool, add_contents: impl FnOnce(&mut Ui)) {
     let response = menu_row_at(ui, label, selected, true);
-    egui::menu::SubMenu::new().show(ui, &response, add_contents);
+    egui::menu::SubMenu::new().show(ui, &response, |ui| {
+        let frost = frost_popup(ui);
+        add_contents(ui);
+        frost_popup_finish(ui, frost, 1.0);
+    });
 }
 
 pub fn short(text: &str, max: usize) -> String {
@@ -2132,6 +2330,14 @@ mod tests {
         assert!(shown.contains('…'), "got {shown}");
         assert!(shown.contains("فیلم"), "start of text lost: {shown}");
         assert_eq!(short_display("clip.mp4", 36), "clip.mp4");
+    }
+
+    #[test]
+    fn popup_width_fits_the_minimum_window() {
+        assert_eq!(popup_width_for(360.0, 310.0), 310.0);
+        assert_eq!(popup_width_for(320.0, 310.0), 296.0);
+        assert_eq!(popup_width_for(1280.0, 170.0), 170.0);
+        assert_eq!(popup_width_for(100.0, 310.0), 160.0);
     }
 
     #[test]
