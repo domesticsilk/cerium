@@ -8,9 +8,14 @@ use super::theme;
 pub fn gallery_ui(ui: &mut Ui) {
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, 0.0, theme::background());
+    // Never shrink past the centre: a tiny window would invert the rect.
+    let inset = 32.0_f32
+        .min(area.width() / 2.0)
+        .min(area.height() / 2.0)
+        .max(0.0);
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(area.shrink(32.0))
+            .max_rect(area.shrink(inset))
             .layout(Layout::top_down(Align::LEFT)),
         |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -60,7 +65,7 @@ pub fn gallery_ui(ui: &mut Ui) {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Hover and pressed are painted surfaces; focus is the 2 px ring.",
+                        "Hover and pressed are painted surfaces; focus is the accent ring.",
                     )
                     .font(theme::sans(10.5))
                     .color(theme::tertiary()),
@@ -75,16 +80,28 @@ pub fn gallery_ui(ui: &mut Ui) {
                 });
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    let mut text = "Open a file, or drop one here.".to_string();
+                    // Persisted in temp data: locals recreated each frame
+                    // would reset the field, value and slider on every edit.
+                    let text_id = egui::Id::unique("cerium-gallery-text");
+                    let mut text = ui
+                        .data(|data| data.get_temp::<String>(text_id))
+                        .unwrap_or_else(|| "Open a file, or drop one here.".to_string());
                     ui.add(
                         egui::TextEdit::singleline(&mut text)
                             .desired_width(260.0)
                             .hint_text("Text field"),
                     );
-                    let mut number = 5;
+                    ui.data_mut(|data| data.insert_temp(text_id, text));
+                    let number_id = egui::Id::unique("cerium-gallery-number");
+                    let mut number = ui.data(|data| data.get_temp::<i32>(number_id)).unwrap_or(5);
                     ui.add(egui::DragValue::new(&mut number).suffix(" s"));
-                    let mut level = 70.0;
+                    ui.data_mut(|data| data.insert_temp(number_id, number));
+                    let level_id = egui::Id::unique("cerium-gallery-level");
+                    let mut level = ui
+                        .data(|data| data.get_temp::<f32>(level_id))
+                        .unwrap_or(70.0);
                     ui.add(egui::Slider::new(&mut level, 0.0..=100.0).suffix(" %"));
+                    ui.data_mut(|data| data.insert_temp(level_id, level));
                 });
                 ui.add_space(20.0);
 
@@ -142,8 +159,9 @@ pub fn gallery_ui(ui: &mut Ui) {
                             ),
                             ("Text / surface", theme::foreground(), theme::surface(), 4.5),
                             (
+                                // controls::focus_ring strokes with the accent.
                                 "Focus ring / background",
-                                theme::foreground(),
+                                theme::accent(),
                                 theme::background(),
                                 3.0,
                             ),
@@ -190,7 +208,9 @@ pub fn gallery_ui(ui: &mut Ui) {
 
                 heading(ui, "Type");
                 ui.label(
-                    RichText::new("Display 28 · Instrument Sans Medium").font(theme::display(28.0)),
+                    // theme::display binds the SemiBold face.
+                    RichText::new("Display 28 · Instrument Sans SemiBold")
+                        .font(theme::display(28.0)),
                 );
                 ui.label(
                     RichText::new("Heading 20 · Instrument Sans SemiBold")
@@ -225,10 +245,11 @@ fn state_swatch(ui: &mut Ui, label: &str, fill: Color32, color: Color32, focus: 
     ui.painter()
         .rect_filled(rect, theme::RADIUS_SM as f32, fill);
     if focus {
+        // Matches controls::focus_ring: accent, expanded by 2 px.
         ui.painter().rect_stroke(
             rect.expand(2.0),
             theme::RADIUS_SM as f32 + 2.0,
-            Stroke::new(2.0, theme::foreground()),
+            Stroke::new(2.0, theme::accent()),
             StrokeKind::Outside,
         );
     }

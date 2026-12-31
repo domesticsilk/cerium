@@ -35,23 +35,32 @@ pub enum Outcome {
 
 impl Args {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Outcome, String> {
+        Self::parse_os(args.into_iter().map(std::ffi::OsString::from))
+    }
+
+    /// Parse OS arguments without requiring UTF-8: file names on Unix may
+    /// contain arbitrary bytes, and `std::env::args` would panic on them.
+    pub fn parse_os(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Outcome, String> {
         let mut parsed = Args::default();
         let mut files_only = false;
         for arg in args.into_iter().skip(1) {
-            if !files_only && arg == "--" {
-                files_only = true;
-            } else if !files_only && arg.starts_with('-') && arg != "-" {
-                match arg.as_str() {
-                    "-h" | "--help" => return Ok(Outcome::Help),
-                    "-V" | "--version" => return Ok(Outcome::Version),
-                    "--fullscreen" => parsed.fullscreen = true,
-                    "--no-resume" => parsed.no_resume = true,
-                    "--gallery" => parsed.gallery = true,
-                    "--x11" => parsed.x11 = true,
-                    _ => return Err(format!("unknown option: {arg}")),
-                }
+            let flag = if files_only {
+                None
             } else {
-                parsed.files.push(PathBuf::from(arg));
+                arg.to_str()
+                    .filter(|text| text.starts_with('-') && *text != "-")
+                    .map(str::to_string)
+            };
+            match flag.as_deref() {
+                Some("--") => files_only = true,
+                Some("-h" | "--help") => return Ok(Outcome::Help),
+                Some("-V" | "--version") => return Ok(Outcome::Version),
+                Some("--fullscreen") => parsed.fullscreen = true,
+                Some("--no-resume") => parsed.no_resume = true,
+                Some("--gallery") => parsed.gallery = true,
+                Some("--x11") => parsed.x11 = true,
+                Some(other) => return Err(format!("unknown option: {other}")),
+                None => parsed.files.push(PathBuf::from(arg)),
             }
         }
         Ok(Outcome::Run(parsed))
@@ -64,20 +73,27 @@ pub fn handle_dropped_files(
     playlist: &mut Playlist,
     state: &mut PlaybackState,
 ) -> Result<(), crate::state::CeriumError> {
-    let paths = expand(paths)?;
+    let paths: Vec<PathBuf> = expand(paths)?
+        .into_iter()
+        .filter(|path| !path.is_dir())
+        .collect();
     let first = paths.first().cloned().ok_or_else(|| {
         crate::state::CeriumError::new(
             crate::state::ErrorKind::Unsupported,
-            "No files were dropped.",
+            "No playable files were dropped.",
         )
     })?;
-    for path in paths {
-        playlist.push(path);
+    // Load before mutating the queue, so a failed drop changes nothing.
+    player.load(&first, state)?;
+    for path in &paths {
+        if !playlist.entries().contains(path) {
+            playlist.push(path.clone());
+        }
     }
     if let Some(index) = playlist.entries().iter().position(|p| p == &first) {
         playlist.select(index);
     }
-    player.load(&first, state)
+    Ok(())
 }
 
 /// Open picked, recent or command-line paths: replace the queue with the
@@ -98,8 +114,10 @@ pub fn handle_open_files(
     let Some(first) = paths.get(index).cloned() else {
         return Ok(());
     };
+    // Load before replacing the queue, so a failed open keeps the old one.
+    player.load(&first, state)?;
     playlist.restore(paths, index);
-    player.load(&first, state)
+    Ok(())
 }
 
 fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, crate::state::CeriumError> {
@@ -457,8 +475,11 @@ impl Keymap {
     /// Overrides from `[shortcuts]`; unknown actions, bad chords, duplicates and
     /// reserved keys are reported and left at their defaults.
     pub fn from_settings(raw: &BTreeMap<String, Vec<String>>) -> (Self, Vec<String>) {
-        let mut keymap = Self::defaults();
         let mut warnings = Vec::new();
+        // First pass: collect every syntactically valid override. Conflicts
+        // are judged against the final map, so swapping two shortcuts
+        // (play_pause = ["S"], stop = ["Space"]) works.
+        let mut overrides: Vec<(Action, Vec<Chord>)> = Vec::new();
         for (name, texts) in raw {
             let Some(action) = Action::from_config_name(name) else {
                 warnings.push(format!("shortcuts: unknown action {name:?}"));
@@ -499,32 +520,43 @@ impl Keymap {
             if failed {
                 continue;
             }
-            let conflict = keymap.bindings.iter().find_map(|(other, bound)| {
-                if *other == action {
-                    return None;
-                }
-                chords
-                    .iter()
-                    .find(|chord| bound.contains(chord))
-                    .map(|chord| (*other, *chord))
-            });
-            if let Some((conflict, chord)) = conflict {
-                warnings.push(format!(
-                    "shortcuts: {} would use {chord}, already used by {}",
-                    action.label(),
-                    conflict.label()
-                ));
-                continue;
-            }
-            if let Some(slot) = keymap
-                .bindings
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == action)
-            {
-                slot.1 = chords;
-            }
+            overrides.push((action, chords));
         }
-        (keymap, warnings)
+        // Second pass: apply overrides to a candidate map, then resolve
+        // conflicts by reverting the later override (in config order) to
+        // its defaults, repeating until the map is conflict-free.
+        loop {
+            let mut keymap = Self::defaults();
+            for (action, chords) in &overrides {
+                if let Some(slot) = keymap
+                    .bindings
+                    .iter_mut()
+                    .find(|(candidate, _)| candidate == action)
+                {
+                    slot.1 = chords.clone();
+                }
+            }
+            let loser = overrides.iter().rev().find_map(|(action, chords)| {
+                keymap.bindings.iter().find_map(|(other, bound)| {
+                    if other == action {
+                        return None;
+                    }
+                    chords
+                        .iter()
+                        .find(|chord| bound.contains(chord))
+                        .map(|chord| (*action, *other, *chord))
+                })
+            });
+            let Some((action, conflict, chord)) = loser else {
+                return (keymap, warnings);
+            };
+            warnings.push(format!(
+                "shortcuts: {} would use {chord}, already used by {}",
+                action.label(),
+                conflict.label()
+            ));
+            overrides.retain(|(candidate, _)| *candidate != action);
+        }
     }
 
     pub fn action_for(&self, key: egui::Key, modifiers: &egui::Modifiers) -> Option<Action> {
@@ -733,6 +765,23 @@ mod tests {
     }
 
     #[test]
+    fn two_shortcuts_can_swap_keys() {
+        let mut raw = BTreeMap::new();
+        raw.insert("play_pause".to_string(), vec!["S".to_string()]);
+        raw.insert("stop".to_string(), vec!["Space".to_string()]);
+        let (keymap, warnings) = Keymap::from_settings(&raw);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            keymap.action_for(egui::Key::S, &egui::Modifiers::NONE),
+            Some(Action::TogglePlay)
+        );
+        assert_eq!(
+            keymap.action_for(egui::Key::Space, &egui::Modifiers::NONE),
+            Some(Action::Stop)
+        );
+    }
+
+    #[test]
     fn escape_is_reserved_and_empty_bindings_are_allowed() {
         let mut raw = BTreeMap::new();
         raw.insert("play_pause".to_string(), vec!["Escape".to_string()]);
@@ -816,6 +865,18 @@ mod tests {
         assert!(USAGE.contains("--fullscreen"));
         assert!(USAGE.contains("--no-resume"));
         assert!(USAGE.contains("--x11"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn args_accept_non_utf8_file_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec(b"bad-\xff.mkv".to_vec());
+        let outcome = Args::parse_os(["cerium".into(), name.clone()]).unwrap();
+        match outcome {
+            Outcome::Run(args) => assert_eq!(args.files, vec![PathBuf::from(name)]),
+            other => panic!("expected Run, got {other:?}"),
+        }
     }
 
     #[test]

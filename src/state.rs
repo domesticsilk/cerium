@@ -211,13 +211,20 @@ impl AssOverride {
 impl<'de> Deserialize<'de> for AssOverride {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Ok(match raw.trim() {
-            "no" => Self::No,
-            "yes" => Self::Yes,
-            "force" => Self::Force,
-            "strip" => Self::Strip,
-            _ => Self::Scale,
-        })
+        // Case-insensitive like the hand-edited file it comes from, but an
+        // unknown value is an error, not a silent Scale: a typo must not
+        // quietly change subtitle behaviour.
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "no" => Ok(Self::No),
+            "yes" => Ok(Self::Yes),
+            "scale" => Ok(Self::Scale),
+            "force" => Ok(Self::Force),
+            "strip" => Ok(Self::Strip),
+            _ => Err(serde::de::Error::unknown_variant(
+                &raw,
+                &["no", "yes", "scale", "force", "strip"],
+            )),
+        }
     }
 }
 
@@ -402,6 +409,36 @@ impl Default for SubtitleStyle {
             margin_y: 34,
             align_x: SubtitleAlignX::Center,
             ass_override: AssOverride::Scale,
+        }
+    }
+}
+
+impl SubtitleStyle {
+    /// The same ranges the settings schema enforces on load, applied at the
+    /// point of use so no path (profile, migration, hand edit) can push
+    /// NaN or out-of-range values into mpv.
+    pub fn clamped(self) -> Self {
+        fn float(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                fallback
+            }
+        }
+        Self {
+            scale: float(self.scale, 0.5, 2.0, 1.0),
+            position: self.position.clamp(0, 100),
+            background_opacity: self.background_opacity.clamp(0, 100),
+            font: self.font.chars().take(80).collect(),
+            font_size: float(self.font_size, 1.0, 9000.0, 38.0),
+            line_spacing: float(self.line_spacing, -1000.0, 1000.0, 0.0),
+            letter_spacing: float(self.letter_spacing, -10.0, 10.0, 0.0),
+            text_opacity: self.text_opacity.clamp(0, 100),
+            border_size: float(self.border_size, 0.0, 10.0, 1.65),
+            shadow_offset: float(self.shadow_offset, 0.0, 10.0, 0.0),
+            margin_x: self.margin_x.clamp(0, 500),
+            margin_y: self.margin_y.clamp(0, 500),
+            ..self
         }
     }
 }
@@ -702,20 +739,37 @@ pub const SPEED_STEPS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.
 /// Normal speed and the configured custom speed, whichever is not current.
 pub fn toggle_speed(current: f64, custom: f64) -> f64 {
     if (current - 1.0).abs() < 0.001 {
-        custom
+        if custom.is_finite() {
+            custom.clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
     } else {
         1.0
     }
 }
 
 /// The neighbouring preset in the direction of `delta`, clamped at the ends.
+/// From an off-grid custom speed this moves to the next preset in that
+/// direction instead of jumping back toward 1.0.
 pub fn speed_step(current: f64, delta: i32) -> f64 {
-    let index = SPEED_STEPS
-        .iter()
-        .position(|speed| (*speed - current).abs() < 0.001)
-        .unwrap_or(3);
-    let next = (index as i32 + delta.signum()).clamp(0, SPEED_STEPS.len() as i32 - 1);
-    SPEED_STEPS[next as usize]
+    if !current.is_finite() {
+        return 1.0;
+    }
+    match delta.signum() {
+        1 => SPEED_STEPS
+            .iter()
+            .copied()
+            .find(|speed| *speed > current + 0.001)
+            .unwrap_or(4.0),
+        -1 => SPEED_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|speed| *speed < current - 0.001)
+            .unwrap_or(0.25),
+        _ => current.clamp(0.25, 4.0),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -886,6 +940,43 @@ mod tests {
         assert_eq!(speed_step(0.25, -1), 0.25);
         assert_eq!(speed_step(4.0, 1), 4.0);
         assert_eq!(speed_step(1.13, 1), 1.25);
+        // Off-grid custom speeds step in the asked direction.
+        assert_eq!(speed_step(1.75, 1), 2.0);
+        assert_eq!(speed_step(1.75, -1), 1.5);
+        assert_eq!(speed_step(3.5, 1), 4.0);
+        assert_eq!(speed_step(0.3, -1), 0.25);
+        assert_eq!(speed_step(f64::NAN, 1), 1.0);
+        assert_eq!(toggle_speed(1.0, f64::NAN), 1.0);
+        assert_eq!(toggle_speed(1.0, 9.0), 4.0);
+    }
+
+    #[test]
+    fn ass_override_parses_case_insensitively_and_rejects_typos() {
+        let parse = |raw: &str| serde_json::from_str::<AssOverride>(&format!("\"{raw}\""));
+        assert_eq!(parse("force").unwrap(), AssOverride::Force);
+        assert_eq!(parse("Force").unwrap(), AssOverride::Force);
+        assert_eq!(parse(" scale ").unwrap(), AssOverride::Scale);
+        assert!(parse("forse").is_err());
+    }
+
+    #[test]
+    fn subtitle_style_clamps_to_schema_ranges() {
+        let style = SubtitleStyle {
+            scale: f64::NAN,
+            position: 140,
+            font_size: -10.0,
+            border_size: 99.0,
+            margin_x: -50,
+            text_opacity: 300,
+            ..Default::default()
+        }
+        .clamped();
+        assert_eq!(style.scale, 1.0);
+        assert_eq!(style.position, 100);
+        assert_eq!(style.font_size, 1.0);
+        assert_eq!(style.border_size, 10.0);
+        assert_eq!(style.margin_x, 0);
+        assert_eq!(style.text_opacity, 100);
     }
 
     #[test]

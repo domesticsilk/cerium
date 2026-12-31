@@ -7,14 +7,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use guth_wayland_dnd::{DndEvent, DropCompletion, FileDnd};
 use raw_window_handle::HasDisplayHandle;
 
 use cerium::brand;
 use cerium::inhibit::Inhibitor;
-use cerium::input::{
-    handle_dropped_files, handle_open_files, Action, Args, Keymap, Outcome, USAGE,
-};
+use cerium::input::{handle_dropped_files, Action, Args, Keymap, Outcome, USAGE};
 use cerium::instance;
 use cerium::mpris;
 use cerium::player::Player;
@@ -24,7 +23,7 @@ use cerium::render::{display_kind_from_raw, DisplayKind, RenderSession};
 use cerium::session::{
     format_delay, geometry_from, SaveDebounce, Session, WindowGeometry, MAX_SYNC_DELAY,
 };
-use cerium::settings::schema::PROFILE_LIMIT;
+use cerium::settings::schema::{PROFILE_LIMIT, PROFILE_NAME_MAX};
 use cerium::settings::{store, FrameRate, Hwdec, PlaybackProfile, Settings, ShaderPreset};
 use cerium::state::{
     speed_step, toggle_speed, view_for_state, AspectMode, CeriumError, LoopMode, Phase, Picture,
@@ -45,12 +44,20 @@ enum Command {
     Previous,
     Stop,
     Seek(f64),
+    /// Relative seek, resolved against the latest seek target so rapid
+    /// same-frame key presses accumulate instead of collapsing.
+    SeekBy(f64),
     Volume(f64),
+    VolumeBy(f64),
     Speed(f64),
+    SpeedStep(i32),
+    SpeedToggle,
     /// A speed chosen from the speed popup; also becomes the toggle target.
     CustomSpeed(f64),
     Loop(LoopMode),
+    LoopNext,
     Shuffle(bool),
+    ShuffleToggle,
     MovePlaylist(isize),
     MovePlaylistTo(usize, usize),
     Rotate,
@@ -62,6 +69,8 @@ enum Command {
     ApplyPicture(Picture),
     NudgeAudioDelay(f64),
     NudgeSubtitleDelay(f64),
+    ResetAudioDelay,
+    ResetSubtitleDelay,
     LoopABStart,
     LoopABEnd,
     LoopABClear,
@@ -112,6 +121,26 @@ enum UpdateEvent {
     InstallFinished(Result<InstallAction, String>),
 }
 
+/// Results from native file dialogs, which run on a worker thread so the
+/// UI (and D-Bus polling) never freezes behind a portal dialog.
+enum DialogEvent {
+    OpenFiles(Option<Vec<PathBuf>>),
+    ExternalAudio(Option<PathBuf>),
+    ExportPlaylist(Option<PathBuf>, Vec<PathBuf>),
+}
+
+/// Memoized MPRIS strings so publishing every frame does not re-normalize
+/// paths or re-derive the title.
+#[derive(Default)]
+struct MprisCache {
+    path: Option<PathBuf>,
+    url: Option<String>,
+    art_path: Option<PathBuf>,
+    art_url: Option<String>,
+    title_key: Option<(Option<PathBuf>, String)>,
+    title: String,
+}
+
 #[derive(Clone, Default)]
 struct CommandQueue(Rc<RefCell<Vec<Command>>>);
 
@@ -125,6 +154,10 @@ impl CommandQueue {
     }
 }
 
+/// (path, audio track, subtitle track, phase) the media-info panel
+/// was last built for; rebuilt when any of them changes.
+type MediaInfoKey = (Option<PathBuf>, Option<i64>, Option<i64>, Phase);
+
 struct CeriumApp {
     session: Option<Arc<RenderSession>>,
     state: PlaybackState,
@@ -135,7 +168,30 @@ struct CeriumApp {
     sent_fullscreen: bool,
     pinned: bool,
     settings_was_open: bool,
+    /// The current file's end has been handled; reset on every load.
     advanced: bool,
+    /// Edge trigger for `Phase::Ended` so auto-advance fires once per EOF,
+    /// never from a position threshold (PLY-02).
+    was_ended: bool,
+    /// Paths already played in this shuffle cycle; shuffle with loop off
+    /// terminates when every entry has played.
+    shuffle_played: Vec<PathBuf>,
+    /// App-owned loop truth. mpv only loops the file (see `mpv_loop_mode`),
+    /// so its `loop-playlist=no` report must not downgrade Playlist mode.
+    loop_mode: LoopMode,
+    /// Latest seek target, so relative seeks accumulate while mpv catches up.
+    pending_seek: Option<(f64, Instant)>,
+    /// Monotonic per-load id for MPRIS track ids.
+    track_generation: u64,
+    mpris_cache: MprisCache,
+    /// The settings file existed but could not be loaded; never overwrite it.
+    settings_load_failed: bool,
+    settings_save_warned: bool,
+    dialog_open: bool,
+    dialog_tx: Sender<DialogEvent>,
+    dialog_rx: Receiver<DialogEvent>,
+    media_info_key: Option<MediaInfoKey>,
+    restart_args: Vec<std::ffi::OsString>,
     window_title: String,
     gl_info: String,
     display: DisplayKind,
@@ -181,6 +237,7 @@ struct CeriumApp {
     instance: Option<instance::Server>,
     mpris: Option<mpris::Service>,
     /// Wayland delivers file drops outside winit 0.30, which eframe still uses.
+    #[cfg(unix)]
     dnd: Option<FileDnd>,
 }
 
@@ -193,18 +250,36 @@ impl CeriumApp {
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
 
+        let opened_from_args = !args.files.is_empty();
+        let mut restart_args = Vec::new();
+        if args.fullscreen {
+            restart_args.push("--fullscreen".into());
+        }
+        if args.no_resume {
+            restart_args.push("--no-resume".into());
+        }
+        if args.gallery {
+            restart_args.push("--gallery".into());
+        }
+        if args.x11 {
+            restart_args.push("--x11".into());
+        }
         let mut playlist = Playlist::new();
-        let mut playlist_notice = None;
+        let mut startup_notices: Vec<String> = Vec::new();
         match cerium::playlist::resolve_open_paths(args.files) {
             Ok((files, index)) => playlist.restore(files, index),
-            Err(error) => playlist_notice = Some(format!("Could not read the playlist: {error}")),
+            Err(error) => startup_notices.push(format!("Could not read the playlist: {error}")),
         }
         let allow_resume = !args.no_resume;
 
         let mut state = PlaybackState::default();
         let loaded = store::load_settings(&store::settings_path());
+        let settings_load_failed = loaded.failed;
         if loaded.failed {
-            state.notice = Some("Settings could not be loaded. Defaults are in use.".to_string());
+            startup_notices.push(
+                "Settings could not be loaded. Defaults are in use and the file will not be overwritten."
+                    .to_string(),
+            );
         }
         let mut settings_warnings = loaded.warnings;
         let mut settings = loaded.settings;
@@ -275,15 +350,16 @@ impl CeriumApp {
             .display_handle()
             .map(|handle| display_kind_from_raw(&handle.as_raw()))
             .unwrap_or(DisplayKind::None);
+        #[cfg(unix)]
         let dnd = FileDnd::attach(cc, {
             let ctx = cc.egui_ctx.clone();
             move || ctx.request_repaint()
         });
+        #[cfg(unix)]
         if dnd.is_some() {
             log::info!("native Wayland file drops attached");
         }
 
-        let mut startup_notice: Option<String> = playlist_notice;
         let session = match proc {
             Some(proc) if has_gl => match Player::new() {
                 Ok(mut player) => {
@@ -306,14 +382,17 @@ impl CeriumApp {
                     player.apply_subtitle_settings(&settings.subtitles);
                     if let Err(error) = player.apply_video_shaders(&settings.video) {
                         log::warn!("shaders: {error}");
-                        startup_notice = Some(format!("Shaders: {error}"));
+                        startup_notices.push(format!("Shaders: {error}"));
                     }
                     match player.set_audio_device(&settings.audio.device) {
                         Ok(device) => state.audio_device = device,
                         Err(message) => {
                             log::warn!("{message}");
                             state.audio_device = "auto".to_string();
-                            startup_notice = Some(message);
+                            // Do not keep retrying (and re-warning about) a
+                            // device that does not work.
+                            settings.audio.device = "auto".to_string();
+                            startup_notices.push(message);
                         }
                     }
                     let ctx = cc.egui_ctx.clone();
@@ -361,8 +440,8 @@ impl CeriumApp {
             log::error!("startup failed: {}", error.message);
             state.fail(error);
         }
-        if let Some(notice) = startup_notice {
-            state.notice = Some(notice);
+        if !startup_notices.is_empty() {
+            state.notice = Some(startup_notices.join("; "));
         }
 
         let queue = CommandQueue::default();
@@ -389,6 +468,10 @@ impl CeriumApp {
                 move |volume| q.push(Command::Volume(volume))
             }),
             on_speed: Box::new({
+                let q = queue.clone();
+                move |speed| q.push(Command::Speed(speed))
+            }),
+            on_custom_speed: Box::new({
                 let q = queue.clone();
                 move |speed| q.push(Command::CustomSpeed(speed))
             }),
@@ -427,6 +510,14 @@ impl CeriumApp {
             on_subtitle_delay: Box::new({
                 let q = queue.clone();
                 move |delta| q.push(Command::NudgeSubtitleDelay(delta))
+            }),
+            on_audio_delay_reset: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::ResetAudioDelay)
+            }),
+            on_subtitle_delay_reset: Box::new({
+                let q = queue.clone();
+                move || q.push(Command::ResetSubtitleDelay)
             }),
             on_loop_ab_start: Box::new({
                 let q = queue.clone();
@@ -577,6 +668,7 @@ impl CeriumApp {
         };
         let geometry = session_store.window.clone();
         let (update_tx, update_rx) = mpsc::channel();
+        let (dialog_tx, dialog_rx) = mpsc::channel();
 
         let mut app = Self {
             session,
@@ -589,6 +681,19 @@ impl CeriumApp {
             pinned: false,
             settings_was_open: false,
             advanced: false,
+            was_ended: false,
+            shuffle_played: Vec::new(),
+            loop_mode: LoopMode::Off,
+            pending_seek: None,
+            track_generation: 0,
+            mpris_cache: MprisCache::default(),
+            settings_load_failed,
+            settings_save_warned: false,
+            dialog_open: false,
+            dialog_tx,
+            dialog_rx,
+            media_info_key: None,
+            restart_args,
             window_title: "cerium".to_string(),
             gl_info,
             display,
@@ -632,10 +737,29 @@ impl CeriumApp {
             media: Media::new(),
             inhibitor: Inhibitor::start(),
             instance,
-            mpris: mpris::Service::start(),
+            // MPRIS is a Linux desktop protocol; do not probe a session bus
+            // (and warn) on Windows.
+            mpris: if cfg!(unix) {
+                mpris::Service::start()
+            } else {
+                None
+            },
+            #[cfg(unix)]
             dnd,
         };
-        if !app.playlist.is_empty() {
+        // D-Bus requests must wake an idle UI, or media keys and second
+        // launches sit in the queue until unrelated input arrives.
+        let wake_ctx = cc.egui_ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        if let Some(service) = &app.mpris {
+            service.set_wake(wake.clone());
+        }
+        if let Some(server) = &app.instance {
+            server.set_wake(wake);
+        }
+        // A restored queue is already what session.toml holds; only a queue
+        // replaced from the command line needs writing back.
+        if opened_from_args && !app.playlist.is_empty() {
             app.sync_playlist();
         }
         app.apply_file_sync();
@@ -666,13 +790,94 @@ impl CeriumApp {
         }
     }
 
+    /// Load `path` and run the bookkeeping every load needs, exactly once:
+    /// resume target, per-file sync delays, end-of-file state, MPRIS track id.
+    /// Returns false when there is no player or the load failed.
+    fn load_path(&mut self, path: &Path, resume: Option<f64>, sync: bool) -> bool {
+        let Some(session) = self.session.clone() else {
+            return false;
+        };
+        self.resume_at = resume;
+        self.advanced = false;
+        self.was_ended = false;
+        self.pending_seek = None;
+        self.track_generation = self.track_generation.wrapping_add(1);
+        let result = session.with_player(|player| player.load(path, &mut self.state));
+        match result {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                self.resume_at = None;
+                self.state.report_open_error(error);
+                return false;
+            }
+            None => {
+                self.resume_at = None;
+                return false;
+            }
+        }
+        self.apply_file_sync();
+        if sync {
+            self.sync_playlist();
+        }
+        true
+    }
+
+    /// Select a playlist entry and play it (with its resume point).
+    fn select_index(&mut self, index: usize) -> bool {
+        if index >= self.playlist.len() {
+            return false;
+        }
+        self.playlist.select(index);
+        let Some(path) = self.playlist.current().map(PathBuf::from) else {
+            return false;
+        };
+        let resume = self.resume_target(&path);
+        self.load_path(&path, resume, true)
+    }
+
+    /// Start a fresh shuffle cycle from the current entry.
+    fn reset_shuffle_cycle(&mut self) {
+        self.shuffle_played.clear();
+        if self.state.shuffle {
+            if let Some(path) = self.playlist.current().map(PathBuf::from) {
+                self.shuffle_played.push(path);
+            }
+        }
+    }
+
+    fn seek_to(&mut self, seconds: f64) {
+        let Some(target) = seek_target(seconds, self.state.duration) else {
+            return;
+        };
+        self.pending_seek = Some((target, Instant::now()));
+        if let Some(session) = &self.session {
+            session.with_player(|player| player.seek_to(target));
+        }
+    }
+
+    fn seek_by(&mut self, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
+        // mpv reports the new position asynchronously; accumulate rapid
+        // relative seeks on the last target instead of the stale position.
+        let base = match self.pending_seek {
+            Some((target, at)) if at.elapsed() < Duration::from_secs(2) => target,
+            _ => self.state.position,
+        };
+        self.seek_to(base + delta);
+    }
+
     fn nudge_delay(&mut self, audio: bool, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
         let value = if audio {
             &mut self.state.audio_delay
         } else {
             &mut self.state.sub_delay
         };
-        *value = (*value + delta).clamp(-MAX_SYNC_DELAY, MAX_SYNC_DELAY);
+        *value = sanitize_delay(*value + delta);
         let value = *value;
         if let Some(session) = &self.session {
             session.with_player(|player| {
@@ -696,23 +901,35 @@ impl CeriumApp {
     }
 
     fn open_files(&mut self, paths: Vec<PathBuf>) {
-        let Some(first) = paths.first().cloned() else {
+        if paths.is_empty() || self.session.is_none() {
             return;
-        };
-        self.session_store.set_last_dir(&first);
-        self.resume_at = self.resume_target(&first);
-        let Some(session) = &self.session else {
-            return;
-        };
-        let result = session.with_player(|player| {
-            handle_open_files(paths, player, &mut self.playlist, &mut self.state)
-        });
-        if let Some(Err(error)) = result {
-            self.state.report_open_error(error);
         }
-        self.apply_file_sync();
-        self.advanced = false;
-        self.sync_playlist();
+        // Resolve first: the resume point and last folder belong to the
+        // selected playable entry, not to a `.m3u` wrapper, and a failed
+        // resolution must not mutate any state.
+        let (resolved, index) = match cerium::playlist::resolve_open_paths(paths) {
+            Ok(resolved) => resolved,
+            Err(detail) => {
+                self.state.report_open_error(
+                    CeriumError::new(
+                        cerium::state::ErrorKind::Unsupported,
+                        "The playlist could not be read.",
+                    )
+                    .with_detail(detail),
+                );
+                return;
+            }
+        };
+        let Some(selected) = resolved.get(index).cloned() else {
+            return;
+        };
+        self.session_store.set_last_dir(&selected);
+        let resume = self.resume_target(&selected);
+        self.playlist.restore(resolved, index);
+        self.shuffle_played.clear();
+        if self.load_path(&selected, resume, true) && self.state.shuffle {
+            self.shuffle_played.push(selected);
+        }
     }
 
     fn sync_playlist(&mut self) {
@@ -742,15 +959,25 @@ impl CeriumApp {
         let Some(path) = self.state.path.clone() else {
             return;
         };
+        if let Some((target, _)) = self.pending_seek {
+            if (self.state.position - target).abs() < 0.5 {
+                self.pending_seek = None;
+            }
+        }
+        // Recording is gated exactly like reading: with resume off (or
+        // --no-resume) nothing is written to session.toml either.
+        let record_resume = self.allow_resume && self.settings.playback.resume;
         if self.last_playing != self.state.playing {
             self.last_playing = self.state.playing;
-            self.session_store.update_resume(
-                &path,
-                self.state.position,
-                self.state.duration,
-                self.settings.playback.resume_min_seconds,
-            );
-            self.session_debounce.mark(now);
+            if record_resume {
+                self.session_store.update_resume(
+                    &path,
+                    self.state.position,
+                    self.state.duration,
+                    self.settings.playback.resume_min_seconds,
+                );
+                self.session_debounce.mark(now);
+            }
         }
         let duration = (self.state.duration > 0.0).then_some(self.state.duration);
         let recent_changed = match &self.last_recent {
@@ -771,12 +998,14 @@ impl CeriumApp {
         }
         if now.duration_since(self.last_resume_update) >= Duration::from_secs(2) {
             self.last_resume_update = now;
-            self.session_store.update_resume(
-                &path,
-                self.state.position,
-                self.state.duration,
-                self.settings.playback.resume_min_seconds,
-            );
+            if record_resume {
+                self.session_store.update_resume(
+                    &path,
+                    self.state.position,
+                    self.state.duration,
+                    self.settings.playback.resume_min_seconds,
+                );
+            }
             if now.duration_since(self.last_resume_save) >= Duration::from_secs(10) {
                 self.last_resume_save = now;
                 self.session_debounce.mark(now);
@@ -784,11 +1013,28 @@ impl CeriumApp {
         }
     }
 
-    /// Profile actions are one-shot; write them now instead of waiting for a frame.
-    fn save_settings_now(&mut self) {
+    /// Write settings unless the on-disk file failed to load: overwriting a
+    /// corrupt or newer-version file with defaults (then its `.bak` too)
+    /// would destroy the user's only copy.
+    fn save_settings_guarded(&mut self) {
+        if self.settings_load_failed {
+            if !self.settings_save_warned {
+                self.settings_save_warned = true;
+                log::warn!("settings file could not be loaded; not overwriting it");
+                self.state.notice = Some(
+                    "Settings could not be loaded, so changes are not being saved.".to_string(),
+                );
+            }
+            return;
+        }
         if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
             log::warn!("could not save settings: {error}");
         }
+    }
+
+    /// Profile actions are one-shot; write them now instead of waiting for a frame.
+    fn save_settings_now(&mut self) {
+        self.save_settings_guarded();
         self.settings_debounce.clear();
     }
 
@@ -910,9 +1156,7 @@ impl CeriumApp {
             self.session_debounce.clear();
         }
         if self.settings_debounce.ready(now) {
-            if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
-                log::warn!("could not save settings: {error}");
-            }
+            self.save_settings_guarded();
             self.settings_debounce.clear();
         }
     }
@@ -1042,6 +1286,11 @@ impl CeriumApp {
             theme::apply(ctx);
         }
         self.state.volume_max = after.audio.volume_limit.max();
+        if self.settings.audio.volume > self.state.volume_max {
+            // The limit was lowered under the current level.
+            self.settings.audio.volume = self.state.volume_max;
+            self.settings_debounce.mark(Instant::now());
+        }
         self.state.subtitle_style = after.subtitles.style();
         if let Some(session) = &self.session {
             session.with_player(|player| {
@@ -1089,6 +1338,8 @@ impl CeriumApp {
                     Some(Ok(effective)) => self.state.audio_device = effective,
                     Some(Err(message)) => {
                         self.state.audio_device = "auto".to_string();
+                        self.settings.audio.device = "auto".to_string();
+                        self.settings_debounce.mark(Instant::now());
                         self.state.notice = Some(message);
                     }
                     None => {}
@@ -1198,24 +1449,29 @@ impl CeriumApp {
                     self.queue.push(Command::Previous);
                 }
                 mpris::Request::SeekBy(offset) => {
-                    if self.state.duration > 0.0 {
-                        let target = (self.state.position + offset).clamp(0.0, self.state.duration);
-                        self.queue.push(Command::Seek(target));
+                    if offset.is_finite() {
+                        self.queue.push(Command::SeekBy(offset));
                     }
                 }
                 mpris::Request::SetPosition(seconds) => {
-                    let target = if self.state.duration > 0.0 {
-                        seconds.min(self.state.duration)
-                    } else {
-                        seconds
-                    };
-                    self.queue.push(Command::Seek(target.max(0.0)));
+                    if seconds.is_finite() {
+                        self.queue.push(Command::Seek(seconds.max(0.0)));
+                    }
                 }
                 mpris::Request::SetVolume(fraction) => {
-                    let limit = self.settings.audio.volume_limit.max();
-                    self.queue.push(Command::Volume(fraction * limit));
+                    // A NaN from a D-Bus client must not become max volume.
+                    if fraction.is_finite() {
+                        let limit = self.settings.audio.volume_limit.max();
+                        self.queue
+                            .push(Command::Volume(fraction.clamp(0.0, 1.0) * limit));
+                    }
                 }
                 mpris::Request::SetLoop(mode) => self.queue.push(Command::Loop(mode)),
+                mpris::Request::SetRate(rate) => {
+                    if rate.is_finite() {
+                        self.queue.push(Command::Speed(rate));
+                    }
+                }
                 mpris::Request::SetShuffle(on) => self.queue.push(Command::Shuffle(on)),
                 mpris::Request::Raise => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1228,41 +1484,61 @@ impl CeriumApp {
         }
     }
 
-    fn publish_mpris(&self) {
-        let Some(service) = &self.mpris else {
+    fn publish_mpris(&mut self) {
+        if self.mpris.is_none() {
             return;
-        };
-        let path = self.state.path.as_deref();
-        let title = if self.state.track_title.is_empty() {
-            path.and_then(Path::file_stem)
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_string()
-        } else {
-            self.state.track_title.clone()
-        };
+        }
+        let path = self.state.path.clone();
+        if self.mpris_cache.path != path {
+            self.mpris_cache.url = path.as_deref().map(mpris::file_url);
+            self.mpris_cache.path = path.clone();
+        }
+        let title_key = (path.clone(), self.state.track_title.clone());
+        if self.mpris_cache.title_key.as_ref() != Some(&title_key) {
+            self.mpris_cache.title = if self.state.track_title.is_empty() {
+                path.as_deref()
+                    .and_then(Path::file_stem)
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_string()
+            } else {
+                self.state.track_title.clone()
+            };
+            self.mpris_cache.title_key = Some(title_key);
+        }
+        let art_path = (view_for_state(&self.state) == View::AudioOnly)
+            .then(|| self.media.art_file().map(Path::to_path_buf))
+            .flatten();
+        if self.mpris_cache.art_path != art_path {
+            self.mpris_cache.art_url = art_path.as_deref().map(mpris::file_url);
+            self.mpris_cache.art_path = art_path;
+        }
         let limit = self.settings.audio.volume_limit.max();
-        let volume = (self.settings.audio.volume / limit).clamp(0.0, 1.0);
+        let volume = finite_or_zero(self.settings.audio.volume / limit).clamp(0.0, 1.0);
         let index = self.playlist.index();
-        service.publish(mpris::Snapshot {
+        let snapshot = mpris::Snapshot {
             playing: self.state.playing,
-            has_media: path.is_some() && self.state.phase != Phase::Empty,
-            position: self.state.position,
-            duration: self.state.duration,
+            // An error screen is not paused media.
+            has_media: path.is_some() && matches!(self.state.phase, Phase::Ready | Phase::Ended),
+            position: finite_or_zero(self.state.position).max(0.0),
+            duration: finite_or_zero(self.state.duration).max(0.0),
             volume,
-            loop_status: self.state.loop_mode,
+            loop_status: self.loop_mode,
             shuffle: self.state.shuffle,
-            title,
+            title: self.mpris_cache.title.clone(),
             artist: self.state.track_artist.clone(),
             album: self.state.track_album.clone(),
-            art_url: (view_for_state(&self.state) == View::AudioOnly)
-                .then(|| self.media.art_file().map(mpris::file_url))
-                .flatten(),
-            url: path.map(mpris::file_url),
-            track_id: mpris::track_id(index),
+            art_url: self.mpris_cache.art_url.clone(),
+            url: self.mpris_cache.url.clone(),
+            // Unique per load, so a stale SetPosition cannot seek a
+            // different file that reused the playlist index.
+            track_id: mpris::track_id(self.track_generation as usize),
             index,
             count: self.playlist.len(),
-        });
+        };
+        if let Some(service) = &self.mpris {
+            service.publish(snapshot);
+        }
     }
 
     /// `{stem} {hh-mm-ss}.{ext}` in the configured folder, never overwriting a shot.
@@ -1283,6 +1559,88 @@ impl CeriumApp {
             &directory,
             self.settings.screenshots.format,
         )
+    }
+
+    /// Run a native file dialog off the UI thread; the result arrives in
+    /// `poll_dialog_events` and wakes the UI when it lands.
+    fn spawn_dialog<F>(&mut self, ctx: &egui::Context, dialog: F)
+    where
+        F: FnOnce() -> DialogEvent + Send + 'static,
+    {
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let tx = self.dialog_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cerium-file-dialog".to_string())
+            .spawn(move || {
+                let event = dialog();
+                let _ = tx.send(event);
+                ctx.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.dialog_open = false;
+            self.state.notice = Some(format!("Could not open the file dialog: {error}"));
+        }
+    }
+
+    fn poll_dialog_events(&mut self) {
+        while let Ok(event) = self.dialog_rx.try_recv() {
+            self.dialog_open = false;
+            match event {
+                DialogEvent::OpenFiles(Some(files)) if !files.is_empty() => {
+                    self.open_files(files);
+                }
+                DialogEvent::OpenFiles(_) => {}
+                DialogEvent::ExternalAudio(Some(path)) => self.add_external_audio(&path),
+                DialogEvent::ExternalAudio(None) => {}
+                DialogEvent::ExportPlaylist(Some(path), entries) => {
+                    self.export_playlist(&path, &entries);
+                }
+                DialogEvent::ExportPlaylist(None, _) => {}
+            }
+        }
+    }
+
+    fn add_external_audio(&mut self, path: &Path) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        match session.with_player(|player| player.add_external_audio(path)) {
+            Some(Ok(())) => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("audio");
+                self.state.notice = Some(format!("External audio: {name}"));
+                self.session_store.set_last_dir(path);
+                self.session_debounce.mark(Instant::now());
+            }
+            Some(Err(message)) => {
+                self.state.notice = Some(format!("External audio failed: {message}"));
+            }
+            None => {}
+        }
+    }
+
+    fn export_playlist(&mut self, path: &Path, entries: &[PathBuf]) {
+        let path = if path.extension().is_none() {
+            path.with_extension("m3u")
+        } else {
+            path.to_path_buf()
+        };
+        match cerium::playlist::write_m3u(&path, entries) {
+            Ok(()) => {
+                self.state.notice = Some(format!("Playlist saved to {}", path.display()));
+                self.session_store.set_last_dir(&path);
+                self.session_debounce.mark(Instant::now());
+            }
+            Err(error) => {
+                self.state.notice = Some(format!("Could not save the playlist: {error}"));
+            }
+        }
     }
 
     fn apply_commands(&mut self, ctx: &egui::Context) {
@@ -1333,6 +1691,12 @@ impl CeriumApp {
                 }
                 Command::ApplyDefaultPlayer => {
                     match cerium::defaults::set_default_player() {
+                        Ok(0) => {
+                            self.state.notice = Some(
+                                "Choose Cerium for your file types in Windows Settings."
+                                    .to_string(),
+                            );
+                        }
                         Ok(count) => {
                             self.state.notice = Some(format!(
                                 "Cerium is now the default player for {count} file types."
@@ -1348,10 +1712,16 @@ impl CeriumApp {
                 }
                 Command::SaveProfile(name) => {
                     let name = name.trim().to_string();
-                    if !name.is_empty() {
+                    if name.chars().count() > PROFILE_NAME_MAX {
+                        // Keep the typed name so it can be shortened instead
+                        // of silently truncating on the next launch.
+                        self.state.notice = Some(format!(
+                            "Profile names are at most {PROFILE_NAME_MAX} characters."
+                        ));
+                    } else if !name.is_empty() {
                         let profile = PlaybackProfile {
                             name: name.clone(),
-                            speed: self.state.speed,
+                            speed: sanitize_speed(self.state.speed),
                             loop_mode: self.state.loop_mode,
                             shuffle: self.state.shuffle,
                             subtitle_scale: self.settings.subtitles.scale,
@@ -1365,6 +1735,7 @@ impl CeriumApp {
                             subtitle_ass_override: self.settings.subtitles.ass_override,
                             picture: self.state.picture,
                         };
+                        let mut saved = true;
                         if let Some(existing) = self
                             .settings
                             .profiles
@@ -1374,6 +1745,7 @@ impl CeriumApp {
                             *existing = profile;
                             self.state.notice = Some(format!("Updated profile “{name}”."));
                         } else if self.settings.profiles.len() >= PROFILE_LIMIT {
+                            saved = false;
                             self.state.notice = Some(format!(
                                 "Profile limit reached ({PROFILE_LIMIT}); delete one first."
                             ));
@@ -1381,8 +1753,10 @@ impl CeriumApp {
                             self.settings.profiles.push(profile);
                             self.state.notice = Some(format!("Saved profile “{name}”."));
                         }
-                        self.profile_name.clear();
-                        self.save_settings_now();
+                        if saved {
+                            self.profile_name.clear();
+                            self.save_settings_now();
+                        }
                     }
                     continue;
                 }
@@ -1390,9 +1764,11 @@ impl CeriumApp {
                     let Some(profile) = self.settings.profiles.get(*index).cloned() else {
                         continue;
                     };
-                    self.state.speed = profile.speed.clamp(0.25, 4.0);
+                    self.state.speed = sanitize_speed(profile.speed);
+                    self.loop_mode = profile.loop_mode;
                     self.state.loop_mode = profile.loop_mode;
                     self.state.shuffle = profile.shuffle;
+                    self.reset_shuffle_cycle();
                     self.state.picture = profile.picture.clamped();
                     self.settings.subtitles.scale = profile.subtitle_scale.clamp(0.5, 2.0);
                     self.settings.subtitles.position = profile.subtitle_position.clamp(0, 100);
@@ -1411,7 +1787,7 @@ impl CeriumApp {
                         let state = &self.state;
                         session.with_player(|player| {
                             player.set_speed(state.speed);
-                            player.set_loop(state.loop_mode);
+                            player.set_loop(mpv_loop_mode(state.loop_mode));
                             player.apply_subtitle_settings(&subtitles);
                             player.apply_picture(state.picture);
                         });
@@ -1459,9 +1835,9 @@ impl CeriumApp {
                 }
                 Command::OpenFile => {
                     let dir = self.session_store.last_dir.clone();
-                    if let Some(files) = pick_media_files(dir.as_deref()) {
-                        self.open_files(files);
-                    }
+                    self.spawn_dialog(ctx, move || {
+                        DialogEvent::OpenFiles(pick_media_files(dir.as_deref()))
+                    });
                     continue;
                 }
                 Command::Retry => {
@@ -1504,38 +1880,44 @@ impl CeriumApp {
                 Command::TogglePlay => {
                     if self.state.phase == Phase::Empty {
                         if let Some(path) = self.playlist.current().map(PathBuf::from) {
-                            self.resume_at = self.resume_target(&path);
-                            let result =
-                                session.with_player(|player| player.load(&path, &mut self.state));
-                            if let Some(Err(error)) = result {
-                                self.state.report_open_error(error);
-                            }
+                            let resume = self.resume_target(&path);
+                            self.load_path(&path, resume, false);
                         }
                     } else if self.state.phase == Phase::Ended {
                         // keep-open=no unloads the file at EOF; reload it from the start.
                         if let Some(path) = self.state.path.clone() {
-                            self.resume_at = None;
-                            let result =
-                                session.with_player(|player| player.load(&path, &mut self.state));
-                            if let Some(Err(error)) = result {
-                                self.state.report_open_error(error);
-                            }
+                            self.load_path(&path, None, false);
                         }
                     } else {
                         session.with_player(|player| player.toggle_pause());
                     }
                 }
                 Command::Stop => {
+                    self.pending_seek = None;
                     session.with_player(|player| player.stop_playback(&mut self.state));
                 }
-                Command::Seek(seconds) => {
-                    session.with_player(|player| player.seek_to(seconds));
-                }
+                Command::Seek(seconds) => self.seek_to(seconds),
+                Command::SeekBy(delta) => self.seek_by(delta),
                 Command::Speed(speed) => {
+                    let speed = sanitize_speed(speed);
+                    self.state.speed = speed;
+                    session.with_player(|player| player.set_speed(speed));
+                }
+                Command::SpeedStep(delta) => {
+                    let speed = sanitize_speed(speed_step(self.state.speed, delta));
+                    self.state.speed = speed;
+                    session.with_player(|player| player.set_speed(speed));
+                }
+                Command::SpeedToggle => {
+                    let speed = sanitize_speed(toggle_speed(
+                        self.state.speed,
+                        self.settings.playback.custom_speed,
+                    ));
                     self.state.speed = speed;
                     session.with_player(|player| player.set_speed(speed));
                 }
                 Command::CustomSpeed(speed) => {
+                    let speed = sanitize_speed(speed);
                     self.state.speed = speed;
                     // Normal speed is a toggle destination, not a new target.
                     if (speed - 1.0).abs() >= 0.001 {
@@ -1545,10 +1927,24 @@ impl CeriumApp {
                     session.with_player(|player| player.set_speed(speed));
                 }
                 Command::Loop(mode) => {
+                    self.loop_mode = mode;
                     self.state.loop_mode = mode;
-                    session.with_player(|player| player.set_loop(mode));
+                    session.with_player(|player| player.set_loop(mpv_loop_mode(mode)));
                 }
-                Command::Shuffle(on) => self.state.shuffle = on,
+                Command::LoopNext => {
+                    let mode = self.loop_mode.next();
+                    self.loop_mode = mode;
+                    self.state.loop_mode = mode;
+                    session.with_player(|player| player.set_loop(mpv_loop_mode(mode)));
+                }
+                Command::Shuffle(on) => {
+                    self.state.shuffle = on;
+                    self.reset_shuffle_cycle();
+                }
+                Command::ShuffleToggle => {
+                    self.state.shuffle = !self.state.shuffle;
+                    self.reset_shuffle_cycle();
+                }
                 Command::MovePlaylist(delta) => {
                     if self.playlist.move_selected(delta) {
                         self.sync_playlist();
@@ -1603,6 +1999,14 @@ impl CeriumApp {
                 }
                 Command::NudgeAudioDelay(delta) => self.nudge_delay(true, delta),
                 Command::NudgeSubtitleDelay(delta) => self.nudge_delay(false, delta),
+                Command::ResetAudioDelay => {
+                    let current = self.state.audio_delay;
+                    self.nudge_delay(true, -current);
+                }
+                Command::ResetSubtitleDelay => {
+                    let current = self.state.sub_delay;
+                    self.nudge_delay(false, -current);
+                }
                 Command::LoopABStart => {
                     let position = self.state.position.max(0.0);
                     self.state.loop_a = Some(position);
@@ -1650,7 +2054,29 @@ impl CeriumApp {
                 Command::Chapter(delta) => {
                     session.with_player(|player| player.seek_chapter(delta));
                 }
+                Command::VolumeBy(delta) => {
+                    if delta.is_finite() {
+                        // Resolve against the persisted level, which updates
+                        // synchronously, so rapid presses accumulate.
+                        let target = self.settings.audio.volume + delta;
+                        let limit = self.settings.audio.volume_limit;
+                        let volume = limit.clamp(target);
+                        let was_muted = self.settings.audio.mute;
+                        let was_volume = self.settings.audio.volume;
+                        self.settings.audio.volume = volume;
+                        if volume > 0.0 {
+                            self.settings.audio.mute = false;
+                        }
+                        if volume != was_volume || self.settings.audio.mute != was_muted {
+                            self.settings_debounce.mark(Instant::now());
+                        }
+                        session.with_player(|player| player.set_volume(volume, limit));
+                    }
+                }
                 Command::Volume(volume) => {
+                    if !volume.is_finite() {
+                        continue;
+                    }
                     let limit = self.settings.audio.volume_limit;
                     let volume = limit.clamp(volume);
                     let was_muted = self.settings.audio.mute;
@@ -1666,34 +2092,31 @@ impl CeriumApp {
                     session.with_player(|player| player.set_volume(volume, limit));
                 }
                 Command::Remove(index) => {
+                    if index >= self.playlist.len() {
+                        continue;
+                    }
                     if index == self.playlist.index() {
                         match self.playlist.remove_selected(index) {
                             Some(path) => {
-                                self.resume_at = self.resume_target(&path);
-                                if let Some(session) = &self.session {
-                                    let result = session
-                                        .with_player(|player| player.load(&path, &mut self.state));
-                                    if let Some(Err(error)) = result {
-                                        self.state.report_open_error(error);
-                                    }
-                                }
-                                self.apply_file_sync();
-                                self.advanced = false;
                                 self.last_recent = None;
+                                let resume = self.resume_target(&path);
+                                self.load_path(&path, resume, true);
                             }
                             None => {
                                 self.resume_at = None;
+                                self.advanced = false;
+                                self.was_ended = false;
+                                self.pending_seek = None;
                                 self.last_recent = None;
                                 self.last_playing = false;
-                                if let Some(session) = &self.session {
-                                    session.with_player(|player| player.stop(&mut self.state));
-                                }
+                                session.with_player(|player| player.stop(&mut self.state));
+                                self.sync_playlist();
                             }
                         }
                     } else {
                         self.playlist.remove(index);
+                        self.sync_playlist();
                     }
-                    self.sync_playlist();
                 }
                 Command::Mute => {
                     self.settings.audio.mute = !self.settings.audio.mute;
@@ -1708,26 +2131,9 @@ impl CeriumApp {
                 }
                 Command::ExternalAudio => {
                     let dir = self.session_store.last_dir.clone();
-                    if let Some(path) = pick_audio_file(dir.as_deref()) {
-                        match session.with_player(|player| player.add_external_audio(&path)) {
-                            Some(Ok(())) => {
-                                let name = path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("audio");
-                                self.state.notice = Some(format!("External audio: {name}"));
-                                if let Some(parent) = path.parent() {
-                                    self.session_store.last_dir =
-                                        Some(parent.to_string_lossy().into_owned());
-                                }
-                            }
-                            Some(Err(message)) => {
-                                self.state.notice =
-                                    Some(format!("External audio failed: {message}"));
-                            }
-                            None => {}
-                        }
-                    }
+                    self.spawn_dialog(ctx, move || {
+                        DialogEvent::ExternalAudio(pick_audio_file(dir.as_deref()))
+                    });
                 }
                 Command::AudioDevice(device) => {
                     match session.with_player(|player| player.set_audio_device(&device)) {
@@ -1740,6 +2146,8 @@ impl CeriumApp {
                         }
                         Some(Err(message)) => {
                             self.state.audio_device = "auto".to_string();
+                            self.settings.audio.device = "auto".to_string();
+                            self.settings_debounce.mark(Instant::now());
                             self.state.notice = Some(message);
                         }
                         None => {}
@@ -1774,9 +2182,14 @@ impl CeriumApp {
                                     Some(format!("Screenshot saved to {}", target.display()));
                             }
                             Some(Err(error)) => {
+                                // target() reserved the name with a
+                                // placeholder file; don't leave it behind.
+                                let _ = std::fs::remove_file(&target);
                                 self.state.notice = Some(format!("Screenshot failed: {error}"));
                             }
-                            None => {}
+                            None => {
+                                let _ = std::fs::remove_file(&target);
+                            }
                         }
                     }
                     Err(message) => self.state.notice = Some(message),
@@ -1785,103 +2198,144 @@ impl CeriumApp {
                     if self.playlist.is_empty() {
                         self.state.notice = Some("Open files before exporting a playlist.".into());
                     } else {
-                        let mut dialog = rfd::FileDialog::new()
-                            .add_filter("M3U playlist", &["m3u", "m3u8"])
-                            .set_file_name("cerium.m3u");
-                        if let Some(dir) = self.session_store.last_dir.as_deref() {
-                            dialog = dialog.set_directory(dir);
-                        }
-                        if let Some(path) = dialog.save_file() {
-                            let path = if path.extension().is_none() {
-                                path.with_extension("m3u")
-                            } else {
-                                path
-                            };
-                            match cerium::playlist::write_m3u(&path, self.playlist.entries()) {
-                                Ok(()) => {
-                                    self.state.notice =
-                                        Some(format!("Playlist saved to {}", path.display()));
-                                    if let Some(parent) =
-                                        path.parent().and_then(|parent| parent.to_str())
-                                    {
-                                        self.session_store.last_dir = Some(parent.to_string());
-                                        self.session_debounce.mark(Instant::now());
-                                    }
-                                }
-                                Err(error) => {
-                                    self.state.notice =
-                                        Some(format!("Could not save the playlist: {error}"));
-                                }
+                        let dir = self.session_store.last_dir.clone();
+                        let entries = self.playlist.entries().to_vec();
+                        self.spawn_dialog(ctx, move || {
+                            let mut dialog = rfd::FileDialog::new()
+                                .add_filter("M3U playlist", &["m3u", "m3u8"])
+                                .set_file_name("cerium.m3u");
+                            if let Some(dir) = dir.as_deref() {
+                                dialog = dialog.set_directory(dir);
                             }
-                        }
+                            DialogEvent::ExportPlaylist(dialog.save_file(), entries)
+                        });
                     }
                 }
                 Command::Next => {
+                    // Handled inline: re-queueing Select would wait for an
+                    // unrelated repaint when paused.
                     let next = if self.state.shuffle {
                         self.playlist.shuffled_index(random_u64())
                     } else {
-                        self.playlist.next_index()
+                        wrapped_next(self.playlist.index(), self.playlist.len(), self.loop_mode)
                     };
                     if let Some(next) = next {
-                        self.queue.push(Command::Select(next));
+                        self.select_index(next);
+                        self.reset_shuffle_cycle();
                     }
                 }
                 Command::Previous => {
-                    if let Some(previous) = self.playlist.previous_index() {
-                        self.queue.push(Command::Select(previous));
-                    } else {
-                        session.with_player(|player| player.seek_to(0.0));
+                    let previous = wrapped_previous(
+                        self.playlist.index(),
+                        self.playlist.len(),
+                        self.loop_mode,
+                    );
+                    match previous {
+                        Some(previous) => {
+                            self.select_index(previous);
+                            self.reset_shuffle_cycle();
+                        }
+                        None => self.seek_to(0.0),
                     }
                 }
                 Command::Select(index) => {
-                    self.playlist.select(index);
-                    if let Some(path) = self.playlist.current().map(PathBuf::from) {
-                        self.resume_at = self.resume_target(&path);
-                        let result =
-                            session.with_player(|player| player.load(&path, &mut self.state));
-                        if let Some(Err(error)) = result {
-                            self.state.report_open_error(error);
-                        }
-                        self.apply_file_sync();
-                        self.advanced = false;
-                        self.sync_playlist();
+                    if self.select_index(index) {
+                        self.reset_shuffle_cycle();
                     }
                 }
                 _ => {}
             }
         }
-        if self.settings_debounce.pending() {
+        if self.settings_debounce.pending() || self.session_debounce.pending() {
             // A paused player paints no more frames; wake once so the save runs.
             ctx.request_repaint_after(Duration::from_millis(350));
         }
+        if !self.queue.0.borrow().is_empty() {
+            ctx.request_repaint();
+        }
     }
 
+    /// Advance at end of file. PLY-02: the trigger is mpv's EOF
+    /// (`Phase::Ended`), never a position threshold, so pausing or seeking
+    /// near the end cannot skip a track and Loop File is mpv's own loop.
     fn auto_advance(&mut self) {
-        if !self.settings.playback.autoplay_next || self.advanced || self.state.duration <= 0.0 {
-            return;
-        }
-        if self.state.position < self.state.duration - 0.2 {
-            return;
-        }
-        self.advanced = true;
-        let Some(session) = &self.session else {
-            return;
-        };
-        let next = if self.state.shuffle {
-            self.playlist.advance_shuffled(random_u64())
-        } else {
-            self.playlist.advance()
-        };
-        if let Some(next) = next {
-            self.resume_at = self.resume_target(&next);
-            let result = session.with_player(|player| player.load(&next, &mut self.state));
-            if let Some(Err(error)) = result {
-                self.state.report_open_error(error);
-            }
-            // The new file rewinds position; allow the next end to advance too.
-            self.apply_file_sync();
+        if self.state.phase != Phase::Ended {
+            self.was_ended = false;
             self.advanced = false;
-            self.sync_playlist();
+            return;
+        }
+        if self.was_ended || self.advanced {
+            return;
+        }
+        self.was_ended = true;
+        self.advanced = true;
+        if self.session.is_none() || self.playlist.is_empty() {
+            return;
+        }
+        let len = self.playlist.len();
+        let index = self.playlist.index();
+        if self.state.shuffle {
+            // Pick an entry that has not played in this cycle.
+            let candidates: Vec<usize> = self
+                .playlist
+                .entries()
+                .iter()
+                .enumerate()
+                .filter(|(candidate, path)| {
+                    *candidate != index && !self.shuffle_played.contains(path)
+                })
+                .map(|(candidate, _)| candidate)
+                .collect();
+            let action = end_action(
+                self.loop_mode,
+                self.settings.playback.autoplay_next,
+                true,
+                !candidates.is_empty(),
+                len,
+            );
+            match action {
+                EndAction::Advance => {
+                    let pick = candidates[(random_u64() % candidates.len() as u64) as usize];
+                    if let Some(path) = self.playlist.entries().get(pick).cloned() {
+                        self.shuffle_played.push(path);
+                    }
+                    self.select_index(pick);
+                }
+                EndAction::Wrap => {
+                    // New cycle: anything but the just-finished entry, or
+                    // the same entry when it is the only one.
+                    self.shuffle_played.clear();
+                    let next = if len > 1 {
+                        self.playlist.shuffled_index(random_u64())
+                    } else {
+                        Some(index)
+                    };
+                    if let Some(next) = next {
+                        if let Some(path) = self.playlist.entries().get(next).cloned() {
+                            self.shuffle_played.push(path);
+                        }
+                        self.select_index(next);
+                    }
+                }
+                EndAction::Stay => {}
+            }
+            return;
+        }
+        let has_next = index + 1 < len;
+        match end_action(
+            self.loop_mode,
+            self.settings.playback.autoplay_next,
+            false,
+            has_next,
+            len,
+        ) {
+            EndAction::Advance => {
+                self.select_index(index + 1);
+            }
+            EndAction::Wrap => {
+                self.select_index(0);
+            }
+            EndAction::Stay => {}
         }
     }
 }
@@ -1901,8 +2355,10 @@ impl eframe::App for CeriumApp {
             apply_settings_min_size(&ctx, settings_open);
         }
 
+        let mut geometry_just_applied = false;
         if !self.geometry_applied {
             self.geometry_applied = true;
+            geometry_just_applied = true;
             if !self.fullscreen && self.settings.window.remember_geometry {
                 if let Some(geometry) = self.geometry.clone() {
                     apply_window_geometry(
@@ -1913,7 +2369,9 @@ impl eframe::App for CeriumApp {
                 }
             }
         }
-        if !self.fullscreen {
+        // The WM applies the restored geometry asynchronously; capturing on
+        // this frame would overwrite it with the initial default rect.
+        if !self.fullscreen && !geometry_just_applied {
             let info = ctx.input(|input| {
                 let viewport = input.viewport();
                 (
@@ -2004,6 +2462,18 @@ impl eframe::App for CeriumApp {
             if self.shortcuts.open {
                 continue;
             }
+            if self.confirm_default {
+                if key == egui::Key::Escape {
+                    self.confirm_default = false;
+                }
+                continue;
+            }
+            if self.profiles_open && !ctx.text_edit_focused() {
+                if key == egui::Key::Escape {
+                    self.profiles_open = false;
+                }
+                continue;
+            }
             if ctx.text_edit_focused() {
                 continue;
             }
@@ -2016,34 +2486,22 @@ impl eframe::App for CeriumApp {
                 Some(Action::NextTrack) => self.queue.push(Command::Next),
                 Some(Action::PreviousTrack) => self.queue.push(Command::Previous),
                 Some(Action::Stop) => self.queue.push(Command::Stop),
-                Some(Action::SeekBack) => self
-                    .queue
-                    .push(Command::Seek(self.state.position - seek_step)),
-                Some(Action::SeekForward) => self
-                    .queue
-                    .push(Command::Seek(self.state.position + seek_step)),
-                Some(Action::SeekFineBack) => self
-                    .queue
-                    .push(Command::Seek(self.state.position - fine_step)),
-                Some(Action::SeekFineForward) => self
-                    .queue
-                    .push(Command::Seek(self.state.position + fine_step)),
+                Some(Action::SeekBack) => self.queue.push(Command::SeekBy(-seek_step)),
+                Some(Action::SeekForward) => self.queue.push(Command::SeekBy(seek_step)),
+                Some(Action::SeekFineBack) => self.queue.push(Command::SeekBy(-fine_step)),
+                Some(Action::SeekFineForward) => self.queue.push(Command::SeekBy(fine_step)),
                 Some(Action::SeekStart) => self.queue.push(Command::Seek(0.0)),
                 Some(Action::SeekEnd) => {
-                    if self.state.duration > 0.0 {
+                    if self.state.duration > 0.0 && self.state.duration.is_finite() {
                         self.queue.push(Command::Seek(self.state.duration));
                     }
                 }
-                Some(Action::VolumeUp) => self
-                    .queue
-                    .push(Command::Volume(self.state.volume + volume_step)),
-                Some(Action::VolumeDown) => self
-                    .queue
-                    .push(Command::Volume(self.state.volume - volume_step)),
+                Some(Action::VolumeUp) => self.queue.push(Command::VolumeBy(volume_step)),
+                Some(Action::VolumeDown) => self.queue.push(Command::VolumeBy(-volume_step)),
                 Some(Action::ToggleMute) => self.queue.push(Command::Mute),
                 Some(Action::ToggleFullscreen) => self.queue.push(Command::Fullscreen),
-                Some(Action::Loop) => self.queue.push(Command::Loop(self.state.loop_mode.next())),
-                Some(Action::Shuffle) => self.queue.push(Command::Shuffle(!self.state.shuffle)),
+                Some(Action::Loop) => self.queue.push(Command::LoopNext),
+                Some(Action::Shuffle) => self.queue.push(Command::ShuffleToggle),
                 Some(Action::MovePlaylistUp) => self.queue.push(Command::MovePlaylist(-1)),
                 Some(Action::MovePlaylistDown) => self.queue.push(Command::MovePlaylist(1)),
                 Some(Action::Rotate) => self.queue.push(Command::Rotate),
@@ -2059,17 +2517,10 @@ impl eframe::App for CeriumApp {
                 Some(Action::AudioDelayLater) => self.queue.push(Command::NudgeAudioDelay(0.1)),
                 Some(Action::LoopABStart) => self.queue.push(Command::LoopABStart),
                 Some(Action::LoopABEnd) => self.queue.push(Command::LoopABEnd),
-                Some(Action::SpeedUp) => self
-                    .queue
-                    .push(Command::Speed(speed_step(self.state.speed, 1))),
-                Some(Action::SpeedDown) => self
-                    .queue
-                    .push(Command::Speed(speed_step(self.state.speed, -1))),
+                Some(Action::SpeedUp) => self.queue.push(Command::SpeedStep(1)),
+                Some(Action::SpeedDown) => self.queue.push(Command::SpeedStep(-1)),
                 Some(Action::SpeedReset) => self.queue.push(Command::Speed(1.0)),
-                Some(Action::SpeedToggle) => self.queue.push(Command::Speed(toggle_speed(
-                    self.state.speed,
-                    self.settings.playback.custom_speed,
-                ))),
+                Some(Action::SpeedToggle) => self.queue.push(Command::SpeedToggle),
                 Some(Action::FrameStep) => self.queue.push(Command::FrameStep(true)),
                 Some(Action::FrameBack) => self.queue.push(Command::FrameStep(false)),
                 Some(Action::ChapterPrev) => {
@@ -2107,6 +2558,7 @@ impl eframe::App for CeriumApp {
             }
         }
 
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut dropped: Vec<PathBuf> = ui.input(|input| {
             input
                 .raw
@@ -2115,6 +2567,7 @@ impl eframe::App for CeriumApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
+        #[cfg(unix)]
         if let Some(dnd) = &self.dnd {
             for event in dnd.poll() {
                 match event {
@@ -2141,21 +2594,30 @@ impl eframe::App for CeriumApp {
                 }
             }
         }
-        if !dropped.is_empty() {
-            let mut opened = false;
-            if let Some(session) = &self.session {
-                let result = session.with_player(|player| {
-                    handle_dropped_files(dropped, player, &mut self.playlist, &mut self.state)
-                });
-                if let Some(Err(error)) = result {
-                    self.state.report_open_error(error);
+        if !dropped.is_empty() && self.session.is_some() {
+            // A stale resume target from a still-loading file must never
+            // seek the dropped one.
+            self.resume_at = None;
+            let session = self.session.clone().expect("checked above");
+            let result = session.with_player(|player| {
+                handle_dropped_files(dropped, player, &mut self.playlist, &mut self.state)
+            });
+            match result {
+                Some(Ok(())) => {
+                    if let Some(path) = self.playlist.current().map(PathBuf::from) {
+                        self.session_store.set_last_dir(&path);
+                        self.resume_at = self.resume_target(&path);
+                    }
+                    self.advanced = false;
+                    self.was_ended = false;
+                    self.pending_seek = None;
+                    self.track_generation = self.track_generation.wrapping_add(1);
+                    self.reset_shuffle_cycle();
+                    self.apply_file_sync();
+                    self.sync_playlist();
                 }
-                opened = true;
-            }
-            if opened {
-                self.apply_file_sync();
-                self.advanced = false;
-                self.sync_playlist();
+                Some(Err(error)) => self.state.report_open_error(error),
+                None => {}
             }
         }
 
@@ -2165,11 +2627,17 @@ impl eframe::App for CeriumApp {
                 player.sync_state(&mut self.state);
             });
         }
+        // mpv reports loop-playlist=no because the app owns playlist
+        // looping; do not let that downgrade the chosen mode.
+        self.state.loop_mode = self.loop_mode;
         self.track_session();
-        self.auto_advance();
         self.inhibitor.set(self.state.playing);
+        self.poll_dialog_events();
         self.apply_instance(&ctx);
+        // User commands first: Stop or a loop change in the same frame as
+        // EOF must win over auto-advance.
         self.apply_commands(&ctx);
+        self.auto_advance();
         self.publish_mpris();
         self.flush_saves();
         let window_title = self
@@ -2248,7 +2716,20 @@ impl eframe::App for CeriumApp {
             }
         }
         if self.media_open {
+            // Keep the panel live across file/track changes.
+            let key = (
+                self.state.path.clone(),
+                self.state.audio_id,
+                self.state.subtitle_id,
+                self.state.phase,
+            );
+            if self.media_info_key.as_ref() != Some(&key) {
+                self.media_info_key = Some(key);
+                self.refresh_media_info();
+            }
             media_info_panel(&ctx, &self.state.media_info, &mut self.media_open);
+        } else {
+            self.media_info_key = None;
         }
         if self.picture_open {
             picture_panel(
@@ -2266,6 +2747,8 @@ impl eframe::App for CeriumApp {
         );
         if default_player_panel(&ctx, &mut self.confirm_default) {
             self.queue.push(Command::ApplyDefaultPlayer);
+            // Queued after apply_commands ran; wake a frame to drain it.
+            ctx.request_repaint();
         }
         if let Some(action) = profiles_panel(
             &ctx,
@@ -2280,6 +2763,7 @@ impl eframe::App for CeriumApp {
                 ProfileAction::Apply(index) => self.queue.push(Command::ApplyProfile(index)),
                 ProfileAction::Delete(index) => self.queue.push(Command::DeleteProfile(index)),
             }
+            ctx.request_repaint();
         }
         if self.shortcuts.open {
             if let Some(edit) = self.shortcuts.show(&ctx, self.keymap.bindings()) {
@@ -2315,15 +2799,17 @@ impl eframe::App for CeriumApp {
         if let Err(error) = self.session_store.save(&store::session_path()) {
             log::warn!("could not save session: {error}");
         }
-        if let Err(error) = store::save_settings(&store::settings_path(), &self.settings) {
-            log::warn!("could not save settings: {error}");
-        }
+        self.save_settings_guarded();
         if let Some(session) = self.session.take() {
             session.shutdown(gl);
         }
         if self.restart_requested {
             if let Some(server) = self.instance.take() {
                 server.release_name();
+            }
+            // Release the MPRIS bus name before the successor claims it.
+            if let Some(service) = self.mpris.take() {
+                service.release_name();
             }
             if !self.update_handoff {
                 let exe = self
@@ -2332,7 +2818,9 @@ impl eframe::App for CeriumApp {
                     .or_else(|| std::env::current_exe().ok());
                 match exe {
                     Some(exe) => {
-                        if let Err(error) = std::process::Command::new(exe).spawn() {
+                        let mut command = std::process::Command::new(exe);
+                        command.args(&self.restart_args);
+                        if let Err(error) = command.spawn() {
                             log::warn!("could not restart cerium: {error}");
                         }
                     }
@@ -2373,7 +2861,7 @@ fn main() -> eframe::Result<()> {
     attach_console();
     let started = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let args = match Args::parse(std::env::args()) {
+    let args = match Args::parse_os(std::env::args_os()) {
         Ok(Outcome::Run(args)) => args,
         Ok(Outcome::Help) => {
             println!("{USAGE}");
@@ -2388,14 +2876,8 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
-    let instance = match instance::claim(&args.files) {
-        instance::Claim::Primary(server) => Some(server),
-        instance::Claim::Forwarded => {
-            log::info!("another Cerium window is running; handed the files over");
-            return Ok(());
-        }
-        instance::Claim::Unavailable => None,
-    };
+    // Mutate the environment before instance::claim spawns zbus threads:
+    // unsetenv racing getenv on other threads is UB on Unix.
     if args.x11 {
         if std::env::var_os("DISPLAY").is_some() {
             std::env::remove_var("WAYLAND_DISPLAY");
@@ -2404,6 +2886,14 @@ fn main() -> eframe::Result<()> {
             log::warn!("--x11 ignored: DISPLAY is not set");
         }
     }
+    let instance = match instance::claim(&args.files) {
+        instance::Claim::Primary(server) => Some(server),
+        instance::Claim::Forwarded => {
+            log::info!("another Cerium window is running; handed the files over");
+            return Ok(());
+        }
+        instance::Claim::Unavailable => None,
+    };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -2448,11 +2938,134 @@ fn apply_settings_min_size(ctx: &egui::Context, open: bool) {
 
 /// The WGL context cannot share D3D11 textures, so Windows uses mpv's copy-back
 /// mode: the GPU decodes and frames return to system memory for the GL upload.
+/// `Off` stays off everywhere.
 fn hwdec_value(hwdec: Hwdec) -> &'static str {
-    if cfg!(windows) {
+    hwdec_value_for(hwdec, cfg!(windows))
+}
+
+fn hwdec_value_for(hwdec: Hwdec, windows: bool) -> &'static str {
+    if hwdec == Hwdec::Off {
+        "no"
+    } else if windows {
         "auto-copy"
     } else {
         hwdec.as_str()
+    }
+}
+
+fn sanitize_speed(speed: f64) -> f64 {
+    if speed.is_finite() {
+        speed.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+fn sanitize_delay(delay: f64) -> f64 {
+    if delay.is_finite() {
+        delay.clamp(-MAX_SYNC_DELAY, MAX_SYNC_DELAY)
+    } else {
+        0.0
+    }
+}
+
+fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// A seek target clamped to the media; `None` for non-finite input.
+fn seek_target(seconds: f64, duration: f64) -> Option<f64> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let target = seconds.max(0.0);
+    Some(if duration.is_finite() && duration > 0.0 {
+        target.min(duration)
+    } else {
+        target
+    })
+}
+
+/// What mpv itself should loop. The app playlist is not mpv's playlist
+/// (`loadfile replace` keeps one entry), so Playlist looping is owned by
+/// `auto_advance` wrapping the queue; telling mpv `loop-playlist=inf` would
+/// just loop the single loaded file.
+fn mpv_loop_mode(mode: LoopMode) -> LoopMode {
+    match mode {
+        LoopMode::File => LoopMode::File,
+        LoopMode::Off | LoopMode::Playlist => LoopMode::Off,
+    }
+}
+
+/// Manual next: linear neighbour, wrapping only in Loop Playlist mode.
+fn wrapped_next(index: usize, len: usize, mode: LoopMode) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if index + 1 < len {
+        Some(index + 1)
+    } else if mode == LoopMode::Playlist {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Manual previous: linear neighbour, wrapping only in Loop Playlist mode.
+fn wrapped_previous(index: usize, len: usize, mode: LoopMode) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if index > 0 {
+        Some(index - 1)
+    } else if mode == LoopMode::Playlist {
+        Some(len - 1)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndAction {
+    /// Play the next (or an unplayed shuffled) entry.
+    Advance,
+    /// Wrap to the start / begin a new shuffle cycle.
+    Wrap,
+    /// Stay on the ended file.
+    Stay,
+}
+
+/// Decide what happens at EOF. Loop File never reaches here in practice
+/// (mpv loops internally); if it does, staying is the only sane answer.
+/// Loop Playlist wraps even when autoplay-next is off, because the loop
+/// mode is the explicit choice. Shuffle with loop off terminates once
+/// every entry has played (`has_next` = an unplayed entry remains).
+fn end_action(
+    mode: LoopMode,
+    autoplay_next: bool,
+    _shuffle: bool,
+    has_next: bool,
+    len: usize,
+) -> EndAction {
+    if len == 0 || mode == LoopMode::File {
+        return EndAction::Stay;
+    }
+    if has_next {
+        if autoplay_next || mode == LoopMode::Playlist {
+            EndAction::Advance
+        } else {
+            EndAction::Stay
+        }
+    } else if mode == LoopMode::Playlist {
+        // Linear: wrap to the first entry. Shuffle: every entry played,
+        // start a new cycle. A single entry reloads either way.
+        EndAction::Wrap
+    } else {
+        EndAction::Stay
     }
 }
 
@@ -2501,7 +3114,8 @@ fn random_u64() -> u64 {
 }
 
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "ac3", "dts", "mka",
+    "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "ac3", "dts", "mka", "wma", "ape", "wv",
+    "aiff", "aif",
 ];
 
 fn pick_audio_file(dir: Option<&str>) -> Option<PathBuf> {
@@ -2551,5 +3165,74 @@ mod tests {
             playback_repaint_interval(View::Video, false, FrameRate::Fps60),
             Some(Duration::from_millis(16))
         );
+    }
+
+    #[test]
+    fn hwdec_off_is_off_on_windows_too() {
+        assert_eq!(hwdec_value_for(Hwdec::Off, true), "no");
+        assert_eq!(hwdec_value_for(Hwdec::Off, false), "no");
+        assert_eq!(hwdec_value_for(Hwdec::AutoSafe, true), "auto-copy");
+        assert_eq!(hwdec_value_for(Hwdec::AutoSafe, false), "auto-safe");
+    }
+
+    #[test]
+    fn end_of_file_actions_follow_loop_and_autoplay() {
+        use EndAction::*;
+        // Loop File: mpv loops; never advance.
+        assert_eq!(end_action(LoopMode::File, true, false, true, 3), Stay);
+        // Off + autoplay: advance while entries remain, then stop.
+        assert_eq!(end_action(LoopMode::Off, true, false, true, 3), Advance);
+        assert_eq!(end_action(LoopMode::Off, true, false, false, 3), Stay);
+        // Off without autoplay: stay even mid-playlist.
+        assert_eq!(end_action(LoopMode::Off, false, false, true, 3), Stay);
+        // Loop Playlist wraps at the end, autoplay or not.
+        assert_eq!(end_action(LoopMode::Playlist, true, false, false, 3), Wrap);
+        assert_eq!(end_action(LoopMode::Playlist, false, false, false, 3), Wrap);
+        assert_eq!(
+            end_action(LoopMode::Playlist, false, false, true, 3),
+            Advance
+        );
+        // Shuffle with loop off terminates when all entries played.
+        assert_eq!(end_action(LoopMode::Off, true, true, true, 3), Advance);
+        assert_eq!(end_action(LoopMode::Off, true, true, false, 3), Stay);
+        // Shuffle with loop playlist starts a new cycle.
+        assert_eq!(end_action(LoopMode::Playlist, true, true, false, 3), Wrap);
+        // Empty playlist never advances.
+        assert_eq!(end_action(LoopMode::Playlist, true, false, false, 0), Stay);
+    }
+
+    #[test]
+    fn manual_next_previous_wrap_only_in_loop_playlist() {
+        assert_eq!(wrapped_next(0, 3, LoopMode::Off), Some(1));
+        assert_eq!(wrapped_next(2, 3, LoopMode::Off), None);
+        assert_eq!(wrapped_next(2, 3, LoopMode::Playlist), Some(0));
+        assert_eq!(wrapped_next(0, 1, LoopMode::Playlist), Some(0));
+        assert_eq!(wrapped_next(0, 0, LoopMode::Playlist), None);
+        assert_eq!(wrapped_previous(2, 3, LoopMode::Off), Some(1));
+        assert_eq!(wrapped_previous(0, 3, LoopMode::Off), None);
+        assert_eq!(wrapped_previous(0, 3, LoopMode::Playlist), Some(2));
+        assert_eq!(wrapped_previous(0, 0, LoopMode::Playlist), None);
+    }
+
+    #[test]
+    fn numeric_inputs_are_sanitized() {
+        assert_eq!(sanitize_speed(f64::NAN), 1.0);
+        assert_eq!(sanitize_speed(f64::INFINITY), 1.0);
+        assert_eq!(sanitize_speed(10.0), 4.0);
+        assert_eq!(sanitize_speed(0.1), 0.25);
+        assert_eq!(sanitize_delay(f64::NAN), 0.0);
+        assert_eq!(sanitize_delay(99.0), MAX_SYNC_DELAY);
+        assert_eq!(seek_target(f64::NAN, 100.0), None);
+        assert_eq!(seek_target(-5.0, 100.0), Some(0.0));
+        assert_eq!(seek_target(150.0, 100.0), Some(100.0));
+        assert_eq!(seek_target(50.0, f64::INFINITY), Some(50.0));
+        assert_eq!(finite_or_zero(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn mpv_only_loops_the_file() {
+        assert_eq!(mpv_loop_mode(LoopMode::File), LoopMode::File);
+        assert_eq!(mpv_loop_mode(LoopMode::Playlist), LoopMode::Off);
+        assert_eq!(mpv_loop_mode(LoopMode::Off), LoopMode::Off);
     }
 }

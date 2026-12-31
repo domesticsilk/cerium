@@ -41,10 +41,36 @@ mod unix {
 
     fn worker(receiver: Receiver<bool>) {
         let mut held: Option<Held> = None;
-        while let Ok(active) = receiver.recv() {
-            if active {
+        let mut wanted = false;
+        loop {
+            // While playing but unheld (the ScreenSaver service was not up
+            // yet, or D-Bus hiccuped), retry on a slow timer instead of
+            // giving up until the next play/pause transition.
+            let received = if wanted && held.is_none() {
+                receiver.recv_timeout(std::time::Duration::from_secs(5))
+            } else {
+                receiver
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            match received {
+                Ok(active) => {
+                    // Coalesce a burst of toggles: only the latest state
+                    // is worth a D-Bus round trip.
+                    wanted = active;
+                    while let Ok(next) = receiver.try_recv() {
+                        wanted = next;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if wanted {
                 if held.is_none() {
                     held = acquire();
+                    if held.is_none() {
+                        log::debug!("screensaver inhibit failed; will retry");
+                    }
                 }
             } else {
                 held = None;

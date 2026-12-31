@@ -8,10 +8,14 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-const RELEASES_URL: &str = "https://api.github.com/repos/domesticsilk/cerium/releases?per_page=20";
+const RELEASES_URL: &str = "https://api.github.com/repos/domesticsilk/cerium/releases?per_page=100";
 const MAX_RELEASE_JSON_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: u64 = 4096;
 const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+/// Cap on the decompressed binary inside the Linux tarball, so a small
+/// gzip bomb cannot expand without bound in memory.
+#[cfg(target_os = "linux")]
+const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -211,9 +215,18 @@ fn expected_sha256(checksum_text: &str) -> Option<String> {
     Some(token.to_ascii_lowercase())
 }
 
-fn verify_checksum(data: &[u8], checksum_text: &str) -> Result<(), String> {
+fn verify_checksum(data: &[u8], checksum_text: &str, asset_name: &str) -> Result<(), String> {
     let expected = expected_sha256(checksum_text)
         .ok_or_else(|| "The update checksum file is invalid.".to_string())?;
+    // `sha256sum` output names the file; when present it must be this asset,
+    // not some other file whose hash happens to be in the release.
+    if let Some(named) = checksum_text.split_whitespace().nth(1) {
+        let named = named.trim_start_matches('*');
+        let named = named.rsplit(['/', '\\']).next().unwrap_or(named);
+        if named != asset_name {
+            return Err("The update checksum file names a different file.".to_string());
+        }
+    }
     if sha256_hex(data) == expected {
         Ok(())
     } else {
@@ -243,16 +256,35 @@ fn install_linux_archive(archive: &[u8], target: &std::path::Path) -> Result<(),
         }
         let path = entry
             .path()
-            .map_err(|error| format!("Could not read the update archive: {error}"))?;
-        if path.file_name().and_then(|name| name.to_str()) != Some("cerium") {
+            .map_err(|error| format!("Could not read the update archive: {error}"))?
+            .into_owned();
+        // Expected layout is `cerium` or `<release-dir>/cerium`; anything
+        // deeper, or escaping with `..`, is not the shipped archive.
+        let components: Vec<_> = path.components().collect();
+        let is_binary = path.file_name().and_then(|name| name.to_str()) == Some("cerium")
+            && (1..=2).contains(&components.len())
+            && components
+                .iter()
+                .all(|component| matches!(component, std::path::Component::Normal(_)));
+        if !is_binary {
             continue;
+        }
+        if binary.is_some() {
+            return Err("The update archive contains more than one Cerium binary.".to_string());
+        }
+        if entry.header().size().unwrap_or(u64::MAX) > MAX_BINARY_BYTES {
+            return Err("The update archive expands larger than expected.".to_string());
         }
         let mut bytes = Vec::new();
         entry
+            .by_ref()
+            .take(MAX_BINARY_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| format!("Could not read the update archive: {error}"))?;
+        if bytes.len() as u64 > MAX_BINARY_BYTES {
+            return Err("The update archive expands larger than expected.".to_string());
+        }
         binary = Some(bytes);
-        break;
     }
     let binary = binary.ok_or_else(|| "The update archive does not contain Cerium.".to_string())?;
     let stamp = std::time::SystemTime::now()
@@ -377,11 +409,39 @@ pub fn download_and_install(
     info: &UpdateInfo,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<InstallAction, String> {
+    check_install_writable()?;
     let agent = http_agent();
     let checksum_text = fetch_checksum(&agent, &info.checksum_url)?;
     let bytes = fetch_asset(&agent, info, progress)?;
-    verify_checksum(&bytes, &checksum_text)?;
+    verify_checksum(&bytes, &checksum_text, &info.asset_name)?;
     install_downloaded(&bytes, info)
+}
+
+/// A package-managed or read-only install cannot replace itself; say so
+/// before downloading instead of after.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn check_install_writable() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let target = std::env::current_exe()
+        .map_err(|error| format!("Could not find the Cerium executable: {error}"))?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Cerium's install folder is unknown.".to_string())?;
+    let mode = std::fs::metadata(parent)
+        .map(|metadata| metadata.permissions().mode())
+        .unwrap_or(0);
+    if mode & 0o200 == 0 {
+        return Err(format!(
+            "Cerium is installed in {}, which is not writable; update it through your package manager instead.",
+            parent.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn check_install_writable() -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -394,16 +454,51 @@ fn install_downloaded(bytes: &[u8], _info: &UpdateInfo) -> Result<InstallAction,
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn install_downloaded(bytes: &[u8], info: &UpdateInfo) -> Result<InstallAction, String> {
-    let installer = std::env::temp_dir().join(&info.asset_name);
-    std::fs::write(&installer, bytes)
-        .map_err(|error| format!("Could not save the installer: {error}"))?;
-    std::process::Command::new(&installer)
-        .arg("/S")
-        .arg("/LAUNCH")
-        .arg(format!("/WAITPID={}", std::process::id()))
-        .spawn()
-        .map_err(|error| format!("Could not start the installer: {error}"))?;
-    Ok(InstallAction::Handoff)
+    use std::io::Write;
+    // A fresh private folder per attempt: a predictable shared temp path
+    // could be pre-planted, and a leftover installer from an earlier update
+    // must not be the file that runs.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("cerium-update-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|error| format!("Could not save the installer: {error}"))?;
+    let installer = dir.join(&info.asset_name);
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&installer)
+            .map_err(|error| format!("Could not save the installer: {error}"))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not save the installer: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not save the installer: {error}"))?;
+        drop(file);
+        std::process::Command::new(&installer)
+            .arg("/S")
+            .arg("/LAUNCH")
+            .arg(format!("/WAITPID={}", std::process::id()))
+            .spawn()
+            .map_err(|error| format!("Could not start the installer: {error}"))?;
+        Ok(InstallAction::Handoff)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    } else {
+        // Best effort: clear folders from earlier updates. The running
+        // installer's own folder stays until Windows cleans temp.
+        if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("cerium-update-") && entry.path() != dir {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
+    result
 }
 
 #[cfg(not(any(
@@ -417,6 +512,7 @@ fn install_downloaded(_bytes: &[u8], _info: &UpdateInfo) -> Result<InstallAction
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::fs;
 
     fn release(tag: &str, draft: bool, names: &[&str]) -> Release {
@@ -579,10 +675,11 @@ mod tests {
             expected_sha256(&checksum.to_uppercase()).as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
-        verify_checksum(data, checksum).unwrap();
-        assert!(verify_checksum(b"abd", checksum).is_err());
-        assert!(verify_checksum(data, "not a checksum").is_err());
-        assert!(verify_checksum(data, "").is_err());
+        verify_checksum(data, checksum, "cerium-0.3.4-x86_64-linux-gnu.tar.gz").unwrap();
+        assert!(verify_checksum(b"abd", checksum, "cerium-0.3.4-x86_64-linux-gnu.tar.gz").is_err());
+        assert!(verify_checksum(data, checksum, "other.tar.gz").is_err());
+        assert!(verify_checksum(data, "not a checksum", "x").is_err());
+        assert!(verify_checksum(data, "", "x").is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -629,6 +726,19 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(entries, [std::ffi::OsString::from("cerium")]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_archive_rejects_nested_and_duplicate_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cerium");
+        fs::write(&target, b"old").unwrap();
+        let nested = tar_gz(&[("a/b/cerium", b"nested")]);
+        assert!(install_linux_archive(&nested, &target).is_err());
+        let duplicate = tar_gz(&[("cerium-0.4.0/cerium", b"one"), ("other/cerium", b"two")]);
+        assert!(install_linux_archive(&duplicate, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
     }
 
     #[cfg(target_os = "linux")]

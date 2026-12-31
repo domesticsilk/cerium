@@ -48,7 +48,9 @@ const ANIME4K_FAST: &[&str] = &[
     "Anime4K_Upscale_CNN_x2_L.glsl",
     "Anime4K_AutoDownscalePre_x2.glsl",
     "Anime4K_AutoDownscalePre_x4.glsl",
-    "Anime4K_Upscale_CNN_x2_L.glsl",
+    // The second upscale steps down a tier, as in the HQ chain; repeating
+    // the heavy L pass here made "Fast" run it twice.
+    "Anime4K_Upscale_CNN_x2_M.glsl",
 ];
 
 const ANIME4K_HQ: &[&str] = &[
@@ -112,7 +114,9 @@ pub fn chain(preset: ShaderPreset, height: u32) -> &'static [&'static str] {
         ShaderPreset::Fsrcnnx => match height {
             0..=576 => FSRCNNX_SD,
             577..=720 => FSRCNNX_HD,
-            721..=1080 => FSRCNNX_FHD,
+            // 1440p still upscales towards a 4K display, so it keeps the
+            // FHD upscaler chain instead of dropping to downscaler-only UHD.
+            721..=1440 => FSRCNNX_FHD,
             _ => FSRCNNX_UHD,
         },
     }
@@ -133,24 +137,77 @@ fn paths_in(dir: &Path, preset: ShaderPreset, height: u32) -> Result<Vec<String>
     if chain.is_empty() {
         return Ok(Vec::new());
     }
-    materialize_in(dir)?;
+    // mpv takes shader paths as strings; a non-UTF-8 state directory would
+    // be silently mangled by a lossy conversion, so fail loudly instead.
+    if dir.to_str().is_none() {
+        return Err(format!(
+            "shader directory is not valid UTF-8: {}",
+            dir.display()
+        ));
+    }
+    materialize_in(dir, chain)?;
     Ok(chain
         .iter()
         .map(|name| dir.join(name).to_string_lossy().into_owned())
         .collect())
 }
 
-fn materialize_in(dir: &Path) -> Result<(), String> {
+/// Files already verified in this process, keyed by directory, name and
+/// source length, so a file load does not re-read every shader from disk.
+type MaterializedSet = std::sync::Mutex<std::collections::HashSet<(PathBuf, &'static str, usize)>>;
+
+fn materialized() -> &'static MaterializedSet {
+    static DONE: std::sync::OnceLock<MaterializedSet> = std::sync::OnceLock::new();
+    DONE.get_or_init(Default::default)
+}
+
+fn materialize_in(dir: &Path, names: &[&str]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for file in FILES {
+    for name in names {
+        let Some(file) = FILES.iter().find(|file| file.name == *name) else {
+            continue;
+        };
         let path = dir.join(file.name);
-        if std::fs::read_to_string(&path).ok().as_deref() == Some(file.source) {
+        let key = (dir.to_path_buf(), file.name, file.source.len());
+        if materialized()
+            .lock()
+            .map(|done| done.contains(&key))
+            .unwrap_or(false)
+            && path.is_file()
+        {
             continue;
         }
-        std::fs::write(&path, file.source)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(file.source) {
+            write_atomically(&path, file.source)?;
+        }
+        if let Ok(mut done) = materialized().lock() {
+            done.insert(key);
+        }
     }
     Ok(())
+}
+
+/// Write via a unique sibling temp file and rename, so a concurrent Cerium
+/// (or mpv mid-load) never reads a half-written shader.
+fn write_atomically(path: &Path, source: &str) -> Result<(), String> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("shader");
+    let temporary = parent.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = std::fs::write(&temporary, source)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|error| format!("{}: {error}", path.display()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -177,6 +234,16 @@ mod tests {
             chain(ShaderPreset::Fsrcnnx, 2160).first(),
             Some(&"SSimDownscaler.glsl")
         );
+        // 1440p keeps the upscaler chain instead of downscaler-only UHD.
+        assert_eq!(
+            chain(ShaderPreset::Fsrcnnx, 1440).first(),
+            Some(&"FSRCNNX_x2_8-0-4-1_LineArt.glsl")
+        );
+        // Fast steps down for the second upscale instead of repeating L.
+        assert_eq!(
+            chain(ShaderPreset::Anime4kFast, 1080).last(),
+            Some(&"Anime4K_Upscale_CNN_x2_M.glsl")
+        );
     }
 
     #[test]
@@ -197,12 +264,18 @@ mod tests {
     fn materialize_writes_every_file() {
         let dir = tempfile::tempdir().unwrap();
         let shaders = dir.path().join("shaders");
-        materialize_in(&shaders).unwrap();
+        let names: Vec<&str> = FILES.iter().map(|file| file.name).collect();
+        materialize_in(&shaders, &names).unwrap();
         for file in FILES {
             let written = std::fs::read_to_string(shaders.join(file.name)).unwrap();
             assert_eq!(written, file.source, "{}", file.name);
         }
-        materialize_in(&shaders).unwrap();
+        materialize_in(&shaders, &names).unwrap();
+        // No temp files are left behind by the atomic writes.
+        assert!(std::fs::read_dir(&shaders)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp")));
     }
 
     #[test]
@@ -210,6 +283,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(&dir.path().join("shaders"), ShaderPreset::Anime4kFast, 1080).unwrap();
         assert_eq!(paths.len(), 6);
+        assert!(Path::new(&paths[0]).is_absolute());
         assert!(paths[0].ends_with("Anime4K_Clamp_Highlights.glsl"));
         assert!(paths[1].ends_with("Anime4K_Restore_CNN_L.glsl"));
     }

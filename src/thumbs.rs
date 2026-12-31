@@ -17,15 +17,19 @@ const THUMB_WIDTH: i64 = 256;
 const JPEG_QUALITY: i64 = 80;
 const BLUR_SIGMA: f32 = 8.0;
 const TIMEOUT: Duration = Duration::from_secs(3);
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 pub fn bucket_at(seconds: f64) -> u64 {
+    if !seconds.is_finite() {
+        return 0;
+    }
     (seconds.max(0.0) / BUCKET).floor() as u64
 }
 
 /// Middle of the bucket, kept clear of the end so a seek never hits EOF.
 pub fn bucket_time(bucket: u64, duration: f64) -> f64 {
     let time = (bucket as f64 + 0.5) * BUCKET;
-    if duration > 0.0 {
+    if duration.is_finite() && duration > 0.0 {
         time.min((duration - 0.25).max(0.0))
     } else {
         time
@@ -59,6 +63,7 @@ struct Request {
     path: PathBuf,
     bucket: u64,
     time: f64,
+    wake: egui::Context,
 }
 
 pub struct Thumbnailer {
@@ -68,6 +73,7 @@ pub struct Thumbnailer {
     generation: u64,
     requested: Option<(u64, u64)>,
     prefetched: Option<(u64, u64)>,
+    failed: Option<((u64, u64), Instant)>,
     cache: HashMap<(u64, u64), Thumb>,
     last: Option<((u64, u64), Thumb)>,
     order: Vec<(u64, u64)>,
@@ -96,6 +102,7 @@ impl Thumbnailer {
             generation: 0,
             requested: None,
             prefetched: None,
+            failed: None,
             cache: HashMap::new(),
             last: None,
             order: Vec::new(),
@@ -116,6 +123,7 @@ impl Thumbnailer {
             self.generation += 1;
             self.requested = None;
             self.prefetched = None;
+            self.failed = None;
             self.cache.clear();
             self.last = None;
             self.order.clear();
@@ -124,24 +132,28 @@ impl Thumbnailer {
         let key = (self.generation, bucket);
         if let Some(thumb) = self.cache.get(&key).cloned() {
             // The frame is already here: warm the next second while hovering.
-            let next = (self.generation, bucket + 1);
-            if self.prefetched != Some(next) && !self.cache.contains_key(&next) {
-                self.prefetched = Some(next);
-                let _ = self.tx.send(Request {
-                    generation: self.generation,
-                    path: path.to_path_buf(),
-                    bucket: bucket + 1,
-                    time: bucket_time(bucket + 1, duration),
-                });
+            if let Some(next_bucket) = bucket.checked_add(1) {
+                let next = (self.generation, next_bucket);
+                if self.prefetched != Some(next) && !self.cache.contains_key(&next) {
+                    self.prefetched = Some(next);
+                    let _ = self.tx.send(Request {
+                        generation: self.generation,
+                        path: path.to_path_buf(),
+                        bucket: next_bucket,
+                        time: bucket_time(next_bucket, duration),
+                        wake: ctx.clone(),
+                    });
+                }
             }
             self.last = Some((key, thumb));
-        } else if self.requested != Some(key) {
+        } else if self.requested != Some(key) && !self.recently_failed(key) {
             self.requested = Some(key);
             let sent = self.tx.send(Request {
                 generation: self.generation,
                 path: path.to_path_buf(),
                 bucket,
                 time: bucket_time(bucket, duration),
+                wake: ctx.clone(),
             });
             if sent.is_err() {
                 self.requested = None;
@@ -157,12 +169,33 @@ impl Thumbnailer {
         })
     }
 
+    /// A bucket that just failed is retried after a pause, not on every
+    /// hover frame and not never.
+    fn recently_failed(&self, key: (u64, u64)) -> bool {
+        matches!(self.failed, Some((failed, at)) if failed == key && at.elapsed() < RETRY_AFTER)
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(frame) = self.rx.try_recv() {
             if frame.generation != self.generation {
                 continue;
             }
             let key = (frame.generation, frame.bucket);
+            if frame.width == 0 || frame.height == 0 {
+                // Marker from the worker: unpin the bucket so a later
+                // hover can ask again. Width 0 is a failure (retry after
+                // a pause); width 1 means superseded by a newer request.
+                if self.requested == Some(key) {
+                    self.requested = None;
+                }
+                if self.prefetched == Some(key) {
+                    self.prefetched = None;
+                }
+                if frame.width == 0 {
+                    self.failed = Some((key, Instant::now()));
+                }
+                continue;
+            }
             if self.cache.contains_key(&key) {
                 continue;
             }
@@ -209,8 +242,46 @@ fn start_core() -> Result<Mpv, libmpv2::Error> {
     })
 }
 
+/// A private per-worker directory under the temp dir, created with
+/// `create_dir` (never following a pre-planted symlink) and owner-only
+/// permissions on Unix, so the screenshot file inside it is not a
+/// predictable shared-`/tmp` path.
+fn private_temp_dir() -> Option<PathBuf> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    for attempt in 0..16 {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "cerium-thumbs-{}-{}-{attempt}",
+            std::process::id(),
+            nonce
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                }
+                return Some(dir);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                log::warn!("thumbnail temp directory failed: {error}");
+                return None;
+            }
+        }
+    }
+    None
+}
+
 fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
-    let shot = std::env::temp_dir().join(format!("cerium-thumb-{}.jpg", std::process::id()));
+    let Some(temp_dir) = private_temp_dir() else {
+        return;
+    };
+    let shot = temp_dir.join("thumb.jpg");
     let mut mpv: Option<Mpv> = None;
     let mut loaded: Option<PathBuf> = None;
 
@@ -232,33 +303,56 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
             }
         };
         // Keep only the newest queued frame: fast cursor movement must not
-        // build a decode backlog.
+        // build a decode backlog. Superseded requests get a marker so the
+        // UI unpins their bucket instead of waiting for a frame that will
+        // never come.
         while let Ok(newer) = requests.try_recv() {
+            let _ = frames.send(Frame {
+                generation: request.generation,
+                bucket: request.bucket,
+                width: 1,
+                height: 0,
+                rgba: Vec::new(),
+                blurred: Vec::new(),
+            });
             request = newer;
         }
-        if mpv.is_none() {
-            match start_core() {
-                Ok(core) => mpv = Some(core),
-                Err(error) => {
-                    log::warn!("thumbnail mpv core did not start: {error}");
-                    return;
-                }
-            }
-        }
-        let mpv = mpv.as_ref().expect("thumbnail core started above");
         let generation = request.generation;
         let path = request.path;
         let bucket = request.bucket;
         let time = request.time;
+        let wake = request.wake;
+        // Zero-size frame: the bucket failed and may be retried later.
+        let fail = |frames: &Sender<Frame>| {
+            let _ = frames.send(Frame {
+                generation,
+                bucket,
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                blurred: Vec::new(),
+            });
+            wake.request_repaint();
+        };
+
+        if mpv.is_none() {
+            match start_core() {
+                Ok(core) => mpv = Some(core),
+                Err(error) => {
+                    // Stay alive: a later hover retries instead of losing
+                    // thumbnails for the whole session.
+                    log::warn!("thumbnail mpv core did not start: {error}");
+                    fail(&frames);
+                    continue;
+                }
+            }
+        }
+        let mpv = mpv.as_ref().expect("thumbnail core started above");
 
         if loaded.as_ref() != Some(&path) {
-            if mpv
-                .command("loadfile", &[path.to_string_lossy().as_ref(), "replace"])
-                .is_err()
-            {
-                continue;
-            }
-            if !wait_for(mpv, |event| matches!(event, Event::FileLoaded)) {
+            loaded = None;
+            if !load_file(mpv, &path) {
+                fail(&frames);
                 continue;
             }
             loaded = Some(path.clone());
@@ -267,25 +361,36 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
         while mpv.wait_event(0.0).is_some() {}
 
         let started = Instant::now();
-        let seek = format!("{time:.3}");
-        if mpv.command("seek", &[&seek, "absolute+keyframes"]).is_err() {
+        if !time.is_finite() {
+            fail(&frames);
             continue;
         }
-        if !wait_for(mpv, |event| matches!(event, Event::PlaybackRestart)) {
+        let seek = format!("{:.3}", time.max(0.0));
+        if mpv.command("seek", &[&seek, "absolute+keyframes"]).is_err()
+            || !wait_for(mpv, |event| matches!(event, Event::PlaybackRestart))
+        {
+            // The core may be unloaded or still seeking; do not trust
+            // `loaded` or let a stale restart satisfy the next seek.
+            let _ = mpv.command("stop", &[]);
+            loaded = None;
+            fail(&frames);
             continue;
         }
         let _ = std::fs::remove_file(&shot);
+        let Some(shot_name) = shot.to_str() else {
+            fail(&frames);
+            continue;
+        };
         if mpv
-            .command(
-                "screenshot-to-file",
-                &[shot.to_string_lossy().as_ref(), "video"],
-            )
+            .command("screenshot-to-file", &[shot_name, "video"])
             .is_err()
         {
+            fail(&frames);
             continue;
         }
         let Ok(image) = image::open(&shot) else {
             log::debug!("thumbnail decode failed");
+            fail(&frames);
             continue;
         };
         let image = image.to_rgba8();
@@ -301,8 +406,36 @@ fn worker(requests: Receiver<Request>, frames: Sender<Frame>) {
             rgba,
             blurred,
         });
+        wake.request_repaint();
     }
-    let _ = std::fs::remove_file(&shot);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+/// Load `path`, ignoring the previous file's late `EndFile` until the new
+/// file actually starts. On timeout the load is stopped so it cannot
+/// complete later and be mistaken for the next request's file.
+fn load_file(mpv: &Mpv, path: &Path) -> bool {
+    let Some(name) = path.to_str() else {
+        log::debug!("thumbnail path is not valid UTF-8: {}", path.display());
+        return false;
+    };
+    while mpv.wait_event(0.0).is_some() {}
+    if mpv.command("loadfile", &[name, "replace"]).is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    let mut started = false;
+    while Instant::now() < deadline {
+        match mpv.wait_event(0.05) {
+            Some(Ok(Event::StartFile)) => started = true,
+            Some(Ok(Event::FileLoaded)) if started => return true,
+            Some(Ok(Event::EndFile(_))) | Some(Err(_)) if started => return false,
+            _ => {}
+        }
+    }
+    log::debug!("thumbnail load timed out for {}", path.display());
+    let _ = mpv.command("stop", &[]);
+    false
 }
 
 /// Gaussian blur for the held frame, computed off the UI thread. A buffer that
@@ -342,9 +475,29 @@ mod tests {
         assert_eq!(bucket_at(0.0), 0);
         assert_eq!(bucket_at(0.999), 0);
         assert_eq!(bucket_at(1.0), 1);
+        assert_eq!(bucket_at(f64::INFINITY), 0);
+        assert_eq!(bucket_at(f64::NAN), 0);
+        assert_eq!(bucket_at(-3.0), 0);
         assert_eq!(bucket_time(0, 10.0), 0.5);
         assert_eq!(bucket_time(9, 10.0), 9.5);
         assert!((bucket_time(9, 9.2) - 8.95).abs() < 1e-9);
+        assert_eq!(bucket_time(9, f64::INFINITY), 9.5);
+    }
+
+    #[test]
+    fn private_temp_dir_is_unique_and_owner_only() {
+        let first = private_temp_dir().unwrap();
+        let second = private_temp_dir().unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        std::fs::remove_dir_all(first).unwrap();
+        std::fs::remove_dir_all(second).unwrap();
     }
 
     #[test]

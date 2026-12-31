@@ -5,18 +5,29 @@
 //! shares a snapshot and drains a small request queue, so D-Bus latency never
 //! blocks a frame.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
+#[cfg(unix)]
+use std::sync::MutexGuard;
 
+#[cfg(unix)]
 use zbus::blocking::Connection;
+#[cfg(unix)]
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 use crate::state::LoopMode;
 
 pub const BUS_NAME: &str = "org.mpris.MediaPlayer2.cerium";
 pub const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
+#[cfg(unix)]
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
 const TRACK_PREFIX: &str = "/org/mpris/MediaPlayer2/cerium/track/";
 
@@ -36,6 +47,8 @@ pub enum Request {
     SetVolume(f64),
     SetLoop(LoopMode),
     SetShuffle(bool),
+    /// Playback rate, clamped to the advertised 0.25–4.0 range.
+    SetRate(f64),
     Raise,
     Quit,
 }
@@ -64,12 +77,14 @@ pub struct Snapshot {
     pub count: usize,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl Snapshot {
     fn same_except_position(&self, other: &Self) -> bool {
         self.playing == other.playing
             && self.has_media == other.has_media
-            && self.duration == other.duration
-            && self.volume == other.volume
+            // Bit equality: NaN must not look like a change every frame.
+            && self.duration.to_bits() == other.duration.to_bits()
+            && self.volume.to_bits() == other.volume.to_bits()
             && self.loop_status == other.loop_status
             && self.shuffle == other.shuffle
             && self.title == other.title
@@ -83,33 +98,99 @@ impl Snapshot {
     }
 
     fn can_go_next(&self) -> bool {
-        (self.shuffle && self.count > 1) || self.index + 1 < self.count
+        self.count > 0
+            && (self.index + 1 < self.count
+                || (self.shuffle && self.count > 1)
+                || self.loop_status == LoopMode::Playlist)
     }
 
     fn can_go_previous(&self) -> bool {
-        self.count > 0 && self.index > 0
+        self.count > 0 && (self.index > 0 || self.loop_status == LoopMode::Playlist)
+    }
+
+    /// Non-finite or out-of-range numbers never reach D-Bus clients.
+    fn sanitized(mut self) -> Self {
+        self.position = finite_non_negative(self.position);
+        self.duration = finite_non_negative(self.duration);
+        self.volume = if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self
     }
 }
 
+/// Called after a request is queued, so an idle UI wakes to drain it.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(unix)]
+type WakeSlot = Arc<Mutex<Option<Wake>>>;
+
+#[cfg(unix)]
+fn wake(slot: &WakeSlot) {
+    let callback = lock(slot).clone();
+    if let Some(callback) = callback {
+        callback();
+    }
+}
+
+#[cfg(unix)]
 pub struct Service {
     connection: Connection,
     shared: Arc<Mutex<Snapshot>>,
     requests: Mutex<Receiver<Request>>,
+    wake: WakeSlot,
+    rate: Arc<Mutex<f64>>,
+    identity: Mutex<TrackIdentity>,
 }
 
+/// Keeps `mpris:trackid` unique per loaded file, not just per playlist
+/// index: after a removal or reorder the same index is a different file,
+/// and a stale `SetPosition` must not seek it.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct TrackIdentity {
+    url: Option<String>,
+    generation: u64,
+}
+
+#[cfg(any(unix, test))]
+impl TrackIdentity {
+    fn apply(&mut self, snapshot: &mut Snapshot) {
+        if snapshot.url != self.url {
+            self.generation += 1;
+            self.url = snapshot.url.clone();
+        }
+        if !snapshot.track_id.is_empty() {
+            snapshot.track_id = format!("{}/{}", snapshot.track_id, self.generation);
+        }
+    }
+}
+
+#[cfg(unix)]
 impl Service {
     /// Claim `org.mpris.MediaPlayer2.cerium`. Returns `None` when the session
     /// bus is missing or another instance already owns the name; playback is
     /// unaffected either way.
     pub fn start() -> Option<Self> {
+        Self::start_with_wake(None)
+    }
+
+    pub fn start_with_wake(wake: Option<Wake>) -> Option<Self> {
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let (sender, receiver) = mpsc::channel();
+        let wake: WakeSlot = Arc::new(Mutex::new(wake));
+        let rate = Arc::new(Mutex::new(1.0));
         let root = Root {
             requests: sender.clone(),
+            wake: Arc::clone(&wake),
         };
         let player = Player {
             shared: Arc::clone(&shared),
             requests: sender,
+            wake: Arc::clone(&wake),
+            rate: Arc::clone(&rate),
         };
 
         let connection = match Connection::session() {
@@ -139,6 +220,9 @@ impl Service {
             connection,
             shared,
             requests: Mutex::new(receiver),
+            wake,
+            rate,
+            identity: Mutex::new(TrackIdentity::default()),
         })
     }
 
@@ -146,9 +230,39 @@ impl Service {
         lock(&self.requests).try_recv().ok()
     }
 
+    /// Attach (or replace) the UI wakeup callback after startup, when the
+    /// egui context exists.
+    pub fn set_wake(&self, callback: Wake) {
+        *lock(&self.wake) = Some(callback);
+    }
+
+    /// Free the bus name before spawning a successor on restart, so the new
+    /// process can claim MPRIS instead of losing it to this dying one.
+    pub fn release_name(&self) {
+        if let Err(error) = self.connection.release_name(BUS_NAME) {
+            log::warn!("mpris: cannot release {BUS_NAME}: {error}");
+        }
+    }
+
+    /// Tell clients the position jumped, so their progress bars resync.
+    pub fn emit_seeked(&self, position_seconds: f64) {
+        let body = (seconds_to_micros(position_seconds),);
+        if let Err(error) = self.connection.emit_signal(
+            None::<&str>,
+            OBJECT_PATH,
+            PLAYER_INTERFACE,
+            "Seeked",
+            &body,
+        ) {
+            log::debug!("mpris: Seeked failed: {error}");
+        }
+    }
+
     /// Store the latest player state and tell MPRIS clients when anything but
     /// the position changed.
     pub fn publish(&self, snapshot: Snapshot) {
+        let mut snapshot = snapshot.sanitized();
+        lock(&self.identity).apply(&mut snapshot);
         {
             let mut shared = lock(&self.shared);
             if shared.same_except_position(&snapshot) {
@@ -157,7 +271,7 @@ impl Service {
             }
             *shared = snapshot.clone();
         }
-        let changed = properties(&snapshot);
+        let changed = properties(&snapshot, *lock(&self.rate));
         let body = (PLAYER_INTERFACE, changed, Vec::<&str>::new());
         if let Err(error) = self.connection.emit_signal(
             None::<&str>,
@@ -171,6 +285,34 @@ impl Service {
     }
 }
 
+/// MPRIS is a D-Bus protocol; off Unix the service is an inert stub with
+/// the same API, so callers need no platform branches.
+#[cfg(not(unix))]
+pub struct Service;
+
+#[cfg(not(unix))]
+impl Service {
+    pub fn start() -> Option<Self> {
+        None
+    }
+
+    pub fn start_with_wake(_wake: Option<Wake>) -> Option<Self> {
+        None
+    }
+
+    pub fn try_recv(&self) -> Option<Request> {
+        None
+    }
+
+    pub fn set_wake(&self, _callback: Wake) {}
+
+    pub fn release_name(&self) {}
+
+    pub fn emit_seeked(&self, _position_seconds: f64) {}
+
+    pub fn publish(&self, _snapshot: Snapshot) {}
+}
+
 pub fn track_id(index: usize) -> String {
     format!("{TRACK_PREFIX}{}", index + 1)
 }
@@ -179,7 +321,13 @@ pub fn track_id(index: usize) -> String {
 /// set so spaces and non-ASCII names survive the round trip.
 pub fn file_url(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    let absolute = PathBuf::from(absolute.to_string_lossy().replace('\\', "/"));
     let mut url = String::from("file://");
+    #[cfg(windows)]
+    if !absolute.as_os_str().as_encoded_bytes().starts_with(b"/") {
+        url.push('/');
+    }
     for &byte in absolute.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
             url.push(byte as char);
@@ -190,18 +338,21 @@ pub fn file_url(path: &Path) -> String {
     url
 }
 
+#[cfg(unix)]
 struct Root {
     requests: Sender<Request>,
+    wake: WakeSlot,
 }
 
+#[cfg(unix)]
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl Root {
     fn raise(&self) {
-        send(&self.requests, Request::Raise);
+        send(&self.requests, &self.wake, Request::Raise);
     }
 
     fn quit(&self) {
-        send(&self.requests, Request::Quit);
+        send(&self.requests, &self.wake, Request::Quit);
     }
 
     #[zbus(property)]
@@ -240,51 +391,61 @@ impl Root {
     }
 }
 
+#[cfg(unix)]
 struct Player {
     shared: Arc<Mutex<Snapshot>>,
     requests: Sender<Request>,
+    wake: WakeSlot,
+    rate: Arc<Mutex<f64>>,
 }
 
+#[cfg(unix)]
 impl Player {
     fn snapshot(&self) -> Snapshot {
         lock(&self.shared).clone()
     }
 }
 
+#[cfg(unix)]
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     fn next(&self) {
-        send(&self.requests, Request::Next);
+        send(&self.requests, &self.wake, Request::Next);
     }
 
     fn previous(&self) {
-        send(&self.requests, Request::Previous);
+        send(&self.requests, &self.wake, Request::Previous);
     }
 
     fn pause(&self) {
-        send(&self.requests, Request::Pause);
+        send(&self.requests, &self.wake, Request::Pause);
     }
 
     fn play_pause(&self) {
-        send(&self.requests, Request::PlayPause);
+        send(&self.requests, &self.wake, Request::PlayPause);
     }
 
     fn stop(&self) {
-        send(&self.requests, Request::Stop);
+        send(&self.requests, &self.wake, Request::Stop);
     }
 
     fn play(&self) {
-        send(&self.requests, Request::Play);
+        send(&self.requests, &self.wake, Request::Play);
     }
 
     fn seek(&self, offset: i64) {
-        send(&self.requests, Request::SeekBy(offset as f64 / 1_000_000.0));
+        send(
+            &self.requests,
+            &self.wake,
+            Request::SeekBy(offset as f64 / 1_000_000.0),
+        );
     }
 
     fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
         if track_id.as_str() == self.snapshot().track_id {
             send(
                 &self.requests,
+                &self.wake,
                 Request::SetPosition(position.max(0) as f64 / 1_000_000.0),
             );
         }
@@ -312,13 +473,23 @@ impl Player {
                 )))
             }
         };
-        send(&self.requests, Request::SetLoop(mode));
+        send(&self.requests, &self.wake, Request::SetLoop(mode));
         Ok(())
     }
 
     #[zbus(property)]
     fn rate(&self) -> f64 {
-        1.0
+        *lock(&self.rate)
+    }
+
+    #[zbus(property)]
+    fn set_rate(&self, rate: f64) {
+        if !rate.is_finite() {
+            return;
+        }
+        let rate = rate.clamp(0.25, 4.0);
+        *lock(&self.rate) = rate;
+        send(&self.requests, &self.wake, Request::SetRate(rate));
     }
 
     #[zbus(property)]
@@ -328,7 +499,7 @@ impl Player {
 
     #[zbus(property)]
     fn set_shuffle(&self, shuffle: bool) {
-        send(&self.requests, Request::SetShuffle(shuffle));
+        send(&self.requests, &self.wake, Request::SetShuffle(shuffle));
     }
 
     #[zbus(property)]
@@ -343,7 +514,14 @@ impl Player {
 
     #[zbus(property)]
     fn set_volume(&self, volume: f64) {
-        send(&self.requests, Request::SetVolume(volume.clamp(0.0, 1.0)));
+        // NaN.clamp is NaN, and downstream that used to become full volume.
+        if volume.is_finite() {
+            send(
+                &self.requests,
+                &self.wake,
+                Request::SetVolume(volume.clamp(0.0, 1.0)),
+            );
+        }
     }
 
     #[zbus(property)]
@@ -393,18 +571,23 @@ impl Player {
     }
 }
 
+#[cfg(unix)]
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn send(requests: &Sender<Request>, request: Request) {
+#[cfg(unix)]
+fn send(requests: &Sender<Request>, wake_slot: &WakeSlot, request: Request) {
     if requests.send(request).is_err() {
         log::debug!("mpris: request dropped");
+    } else {
+        wake(wake_slot);
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn status(snapshot: &Snapshot) -> &'static str {
     if snapshot.playing {
         "Playing"
@@ -415,6 +598,7 @@ fn status(snapshot: &Snapshot) -> &'static str {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn loop_status(mode: LoopMode) -> &'static str {
     match mode {
         LoopMode::Off => "None",
@@ -423,14 +607,26 @@ fn loop_status(mode: LoopMode) -> &'static str {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
 fn seconds_to_micros(seconds: f64) -> i64 {
     if seconds.is_finite() {
-        (seconds.clamp(0.0, 86_400.0) * 1_000_000.0).round() as i64
+        // Far past any real file (about 285,000 years) without overflowing.
+        (seconds.clamp(0.0, 9_000_000_000_000.0) * 1_000_000.0).round() as i64
     } else {
         0
     }
 }
 
+#[cfg(unix)]
 fn metadata(snapshot: &Snapshot) -> HashMap<String, OwnedValue> {
     let mut map = HashMap::new();
     if !snapshot.has_media {
@@ -468,16 +664,20 @@ fn metadata(snapshot: &Snapshot) -> HashMap<String, OwnedValue> {
     map
 }
 
+#[cfg(unix)]
 fn put(map: &mut HashMap<String, OwnedValue>, key: &str, value: Value<'static>) {
     if let Ok(value) = OwnedValue::try_from(value) {
         map.insert(key.to_string(), value);
     }
 }
 
-fn properties(snapshot: &Snapshot) -> HashMap<&'static str, Value<'static>> {
+#[cfg(unix)]
+fn properties(snapshot: &Snapshot, rate: f64) -> HashMap<&'static str, Value<'static>> {
     let mut map = HashMap::new();
     map.insert("PlaybackStatus", Value::from(status(snapshot)));
     map.insert("LoopStatus", Value::from(loop_status(snapshot.loop_status)));
+    map.insert("Shuffle", Value::from(snapshot.shuffle));
+    map.insert("Rate", Value::from(rate));
     map.insert("Metadata", Value::from(metadata(snapshot)));
     map.insert("Volume", Value::from(snapshot.volume));
     map.insert("CanGoNext", Value::from(snapshot.can_go_next()));
@@ -543,6 +743,7 @@ mod tests {
         assert_eq!(loop_status(LoopMode::Playlist), "Playlist");
     }
 
+    #[cfg(unix)]
     #[test]
     fn metadata_carries_the_track_identity_and_length() {
         let map = metadata(&snapshot());
@@ -565,10 +766,18 @@ mod tests {
         assert!(state.can_go_next());
         assert!(state.can_go_previous());
 
+        // Loop Playlist wraps at both ends.
+        state.index = 0;
+        assert!(state.can_go_next());
+        assert!(state.can_go_previous());
+        state.index = 2;
+        assert!(state.can_go_next());
+        assert!(state.can_go_previous());
+
+        state.loop_status = LoopMode::Off;
         state.index = 0;
         assert!(state.can_go_next());
         assert!(!state.can_go_previous());
-
         state.index = 2;
         assert!(!state.can_go_next());
         assert!(state.can_go_previous());
@@ -580,5 +789,52 @@ mod tests {
         assert_eq!(seconds_to_micros(-3.0), 0);
         assert_eq!(seconds_to_micros(f64::NAN), 0);
         assert_eq!(seconds_to_micros(f64::INFINITY), 0);
+        // Longer than a day keeps its real length.
+        assert_eq!(seconds_to_micros(90_000.0), 90_000_000_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn properties_include_shuffle_and_rate() {
+        let map = properties(&snapshot(), 1.5);
+        assert!(map.contains_key("Shuffle"));
+        assert!(map.contains_key("Rate"));
+    }
+
+    #[test]
+    fn nan_fields_do_not_look_like_changes() {
+        let mut a = snapshot();
+        a.duration = f64::NAN;
+        a.volume = f64::NAN;
+        let b = a.clone();
+        assert!(a.same_except_position(&b));
+        let clean = a.sanitized();
+        assert_eq!(clean.duration, 0.0);
+        assert_eq!(clean.volume, 0.0);
+    }
+
+    #[test]
+    fn track_identity_changes_with_the_file_not_the_index() {
+        let mut identity = TrackIdentity::default();
+        let mut first = snapshot();
+        identity.apply(&mut first);
+        let mut again = snapshot();
+        identity.apply(&mut again);
+        assert_eq!(first.track_id, again.track_id);
+
+        // Same index, different file (removal/reorder): a new id.
+        let mut other = snapshot();
+        other.url = Some("file:///media/other.mkv".to_string());
+        identity.apply(&mut other);
+        assert_ne!(first.track_id, other.track_id);
+    }
+
+    #[test]
+    fn loop_playlist_can_always_go_next_and_previous() {
+        let mut state = snapshot();
+        state.index = 2;
+        assert!(state.can_go_next());
+        state.index = 0;
+        assert!(state.can_go_previous());
     }
 }
