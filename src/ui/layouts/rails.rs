@@ -59,11 +59,14 @@ fn accent_play(
     let painter = ui.painter();
     painter.circle_filled(center, diameter / 2.0, fade(fill, ctx.opacity));
     let glyph = fade(theme::background(), ctx.opacity);
-    if playing {
-        controls::draw_pause(painter, center, icon_height, glyph);
-    } else {
-        controls::draw_play(painter, center + Vec2::new(1.0, 0.0), icon_height, glyph);
-    }
+    controls::draw_play_pause(
+        ui,
+        ui.scope_id().with("rail-play-morph"),
+        center,
+        icon_height,
+        playing,
+        glyph,
+    );
     controls::focus_ring(ui, &response, diameter / 2.0, ctx.opacity);
     if response.clicked() {
         (callbacks.on_toggle_play)();
@@ -72,9 +75,23 @@ fn accent_play(
 }
 
 /// Edge panel for a right-hand rail: square corners against the window
-/// edge, one hairline where it meets the picture.
+/// edge, one hairline where it meets the picture, and a soft shadow
+/// strip on the picture side so the translucent fill does not end in a
+/// hard vertical slab line.
 fn rail_panel(ui: &Ui, rect: Rect, opacity: f32) {
     let painter = ui.painter();
+    theme::fade_strip(
+        painter,
+        Rect::from_min_max(
+            egui::pos2(rect.left() - 20.0, rect.top()),
+            egui::pos2(rect.left(), rect.bottom()),
+        ),
+        false,
+        &[
+            (0.0, egui::Color32::TRANSPARENT),
+            (1.0, theme::shadow_color(opacity, 0.7)),
+        ],
+    );
     painter.rect_filled(rect, 0.0, fade(theme::panel_alpha(235), opacity));
     painter.line_segment(
         [rect.left_top(), rect.left_bottom()],
@@ -116,6 +133,18 @@ pub fn rail(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
     // Bottom bar, spanning only the width the rail leaves behind.
     let bar_top = area.bottom() - 84.0;
     let painter = ui.painter();
+    theme::fade_strip(
+        painter,
+        Rect::from_min_max(
+            egui::pos2(area.left(), bar_top - 20.0),
+            egui::pos2(rail_left, bar_top),
+        ),
+        true,
+        &[
+            (0.0, egui::Color32::TRANSPARENT),
+            (1.0, theme::shadow_color(opacity, 0.7)),
+        ],
+    );
     painter.rect_filled(
         Rect::from_min_max(
             egui::pos2(area.left(), bar_top),
@@ -337,6 +366,7 @@ pub fn vertical(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
             area.bottom() - 16.0,
         ),
     );
+    theme::soft_shadow(ui.painter(), pill, 22.0, opacity);
     panel(ui, pill, 22.0, 225, opacity);
     let row_y = pill.center().y;
     time_readout(
@@ -379,6 +409,7 @@ pub fn center_cluster(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCa
         .max(area.top() + 40.0 + pill_height / 2.0);
     let center = egui::pos2(area.center().x, center_y);
     let pill = Rect::from_center_size(center, Vec2::new(pill_width, pill_height));
+    theme::soft_shadow(ui.painter(), pill, pill_height / 2.0, opacity);
     panel(ui, pill, pill_height / 2.0, 218, opacity);
 
     let track_offset = (pill_width / 2.0 - 52.0).clamp(58.0, 118.0);

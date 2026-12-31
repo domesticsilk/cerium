@@ -1,4 +1,4 @@
-//! Bar layouts: cinema, top deck, chapters, TV, terminal, material.
+//! Bar layouts: cinema, top deck, chapters, TV, terminal.
 //!
 //! Every layout arranges the shared controls from `super` and paints with
 //! theme colours at `ctx.opacity`, so each one follows the active palette
@@ -9,7 +9,7 @@
 use egui::{pos2, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 use super::{
-    fullscreen_button, panel, play_button, playlist_button, seek, speed_button, subtitles_button,
+    fullscreen_button, play_button, playlist_button, seek, speed_button, subtitles_button,
     track_button, volume, LayoutCtx,
 };
 use crate::time::clock;
@@ -118,9 +118,33 @@ fn right_group(
     }
 }
 
-/// Full-width translucent band with a hairline on one edge.
+/// Full-width translucent band with a hairline on one edge and a soft
+/// shadow strip on the picture side, so the flush edge sits on the
+/// picture instead of ending in a hard slab line.
 fn band(ui: &Ui, rect: Rect, opacity: f32, hairline_at_top: bool) {
     let painter = ui.painter();
+    let shadow = theme::shadow_color(opacity, 0.7);
+    if hairline_at_top {
+        theme::fade_strip(
+            painter,
+            Rect::from_min_max(
+                pos2(rect.left(), rect.top() - 20.0),
+                pos2(rect.right(), rect.top()),
+            ),
+            true,
+            &[(0.0, Color32::TRANSPARENT), (1.0, shadow)],
+        );
+    } else {
+        theme::fade_strip(
+            painter,
+            Rect::from_min_max(
+                pos2(rect.left(), rect.bottom()),
+                pos2(rect.right(), rect.bottom() + 20.0),
+            ),
+            true,
+            &[(0.0, shadow), (1.0, Color32::TRANSPARENT)],
+        );
+    }
     painter.rect_filled(rect, 0.0, fade(theme::panel_alpha(242), opacity));
     let y = if hairline_at_top {
         rect.top() + 0.5
@@ -410,21 +434,6 @@ fn draw_track_scaled(
     ));
 }
 
-fn draw_pause_scaled(painter: &egui::Painter, center: Pos2, height: f32, color: Color32) {
-    let bar = Vec2::new(height * 0.24, height);
-    let offset = height * 0.27;
-    painter.rect_filled(
-        Rect::from_center_size(center + Vec2::new(-offset, 0.0), bar),
-        1.5,
-        color,
-    );
-    painter.rect_filled(
-        Rect::from_center_size(center + Vec2::new(offset, 0.0), bar),
-        1.5,
-        color,
-    );
-}
-
 fn draw_gear_scaled(painter: &egui::Painter, center: Pos2, scale: f32, color: Color32) {
     painter.circle_stroke(center, 3.2 * scale, Stroke::new(1.5 * scale, color));
     for i in 0..8 {
@@ -464,16 +473,31 @@ fn circle_button(
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let painter = ui.painter();
+    // The discs float over the scrim; without a shadow their translucent
+    // fill ends in a hard circle against the picture.
+    theme::soft_shadow(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(diameter)),
+        diameter / 2.0,
+        opacity,
+    );
     painter.circle_filled(center, diameter / 2.0, fade(fill, opacity));
+    if response.hovered() {
+        painter.circle_filled(center, diameter / 2.0, fade(theme::hover_wash(), opacity));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.is_pointer_button_down_on() {
+        painter.circle_filled(
+            center,
+            diameter / 2.0,
+            fade(Color32::from_black_alpha(40), opacity),
+        );
+    }
     painter.circle_stroke(
         center,
         diameter / 2.0 - 0.5,
         Stroke::new(1.0, fade(theme::edge(), opacity)),
     );
-    if response.hovered() {
-        painter.circle_filled(center, diameter / 2.0, fade(theme::hover_wash(), opacity));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     controls::focus_ring(ui, &response, diameter / 2.0, opacity);
     response.clone().on_hover_text(label);
     response
@@ -504,19 +528,25 @@ pub fn tv(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
         Align2::LEFT_CENTER,
         title,
         title_font,
-        fade(theme::on_video(), ctx.opacity),
+        fade(theme::on_scrim(), ctx.opacity),
     );
-    let meta = if ctx.state.duration.is_finite() && ctx.state.duration > 0.0 {
+    // The one time readout on this layout, tabular mono so the digits do
+    // not jitter; the chapter name joins it when there is one.
+    let mut meta = if ctx.state.duration.is_finite() && ctx.state.duration > 0.0 {
         format!("{} / {}", clock(elapsed(ctx)), clock(ctx.state.duration))
     } else {
         clock(elapsed(ctx))
     };
+    if let Some(chapter) = ctx.state.current_chapter() {
+        meta = format!("{meta}  ·  {}", chapter.label());
+    }
+    let meta = fit(ui, &meta, theme::mono(13.5), right - left);
     ui.painter().text(
         pos2(left, seek_y - 30.0),
         Align2::LEFT_CENTER,
         meta,
-        theme::sans(14.0),
-        fade(theme::secondary(), ctx.opacity),
+        theme::mono(13.5),
+        fade(theme::on_scrim(), ctx.opacity * 0.75),
     );
 
     // Thick underlay in the seek's own colours; the shared seek paints its
@@ -579,23 +609,28 @@ pub fn tv(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
         ctx.opacity,
     );
     if play.hovered() {
+        // Accent fill for the focused disc; redraw the hairline the fill
+        // covers so the edge stays crisp.
         ui.painter().circle_filled(
             play_center,
             diameter / 2.0,
             fade(theme::accent(), ctx.opacity),
         );
-    }
-    let play_glyph = fade(theme::background(), ctx.opacity);
-    if ctx.state.playing {
-        draw_pause_scaled(ui.painter(), play_center, 22.0, play_glyph);
-    } else {
-        controls::draw_play(
-            ui.painter(),
-            play_center + Vec2::new(2.0, 0.0),
-            24.0,
-            play_glyph,
+        ui.painter().circle_stroke(
+            play_center,
+            diameter / 2.0 - 0.5,
+            Stroke::new(1.0, fade(theme::edge(), ctx.opacity)),
         );
     }
+    let play_glyph = fade(theme::background(), ctx.opacity);
+    controls::draw_play_pause(
+        ui,
+        ui.scope_id().with("tv-play-morph"),
+        play_center,
+        23.0,
+        ctx.state.playing,
+        play_glyph,
+    );
     if play.clicked() {
         (callbacks.on_toggle_play)();
     }
@@ -672,23 +707,6 @@ pub fn tv(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
     if fullscreen.clicked() {
         (callbacks.on_fullscreen)();
     }
-
-    // Clock on the right of the button row, when it fits clear of them.
-    let clock_font = theme::mono(15.0);
-    let clock_text = if ctx.state.duration.is_finite() && ctx.state.duration > 0.0 {
-        format!("{} / {}", clock(elapsed(ctx)), clock(ctx.state.duration))
-    } else {
-        clock(elapsed(ctx))
-    };
-    if right - text_width(ui, &clock_text, clock_font.clone()) > x + diameter / 2.0 + 24.0 {
-        ui.painter().text(
-            pos2(right, row_y),
-            Align2::RIGHT_CENTER,
-            clock_text,
-            clock_font,
-            fade(theme::secondary(), ctx.opacity),
-        );
-    }
 }
 
 // Terminal chrome is green-on-black regardless of palette or appearance:
@@ -727,7 +745,7 @@ fn term_button(
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let painter = ui.painter();
-    let text_color = if response.hovered() {
+    let text_color = if response.hovered() || response.is_pointer_button_down_on() {
         painter.rect_filled(rect, 0.0, fade(TERM_FG, opacity));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         TERM_BG
@@ -775,6 +793,9 @@ pub fn terminal(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
     if !header.is_empty() {
         let width = text_width(ui, &header, header_font.clone()) + 28.0;
         let strip = Rect::from_min_size(area.min, Vec2::new(width, 40.0));
+        // A terminal window over the picture still casts a shadow; the
+        // square corners stay, only the hard edge softens.
+        theme::soft_shadow(ui.painter(), strip, 0.0, opacity);
         ui.painter().rect_filled(strip, 0.0, fade(TERM_BG, opacity));
         ui.painter().line_segment(
             [
@@ -793,6 +814,18 @@ pub fn terminal(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
     }
 
     let band_rect = Rect::from_min_max(pos2(area.left(), area.bottom() - 86.0), area.max);
+    theme::fade_strip(
+        ui.painter(),
+        Rect::from_min_max(
+            pos2(area.left(), band_rect.top() - 20.0),
+            pos2(area.right(), band_rect.top()),
+        ),
+        true,
+        &[
+            (0.0, Color32::TRANSPARENT),
+            (1.0, theme::shadow_color(opacity, 0.7)),
+        ],
+    );
     ui.painter()
         .rect_filled(band_rect, 0.0, fade(TERM_BG, opacity));
     ui.painter().line_segment(
@@ -973,280 +1006,5 @@ pub fn terminal(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallback
     );
     if fullscreen.clicked() {
         (callbacks.on_fullscreen)();
-    }
-}
-
-/// Pill-outline chip for the material layout; the caller wires the click or
-/// popup. Returns the response and the right edge.
-fn chip(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    text: &str,
-    x: f32,
-    center_y: f32,
-    opacity: f32,
-) -> (Response, f32) {
-    let font = theme::sans(12.5);
-    let width = text_width(ui, text, font.clone()) + 34.0;
-    let rect = Rect::from_center_size(pos2(x + width / 2.0, center_y), Vec2::new(width, 40.0));
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, 20.0, fade(theme::hover_wash(), opacity));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    painter.rect_stroke(
-        rect,
-        20.0,
-        Stroke::new(1.0, fade(theme::hairline_strong(), opacity)),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        fade(theme::foreground(), opacity),
-    );
-    controls::focus_ring(ui, &response, 20.0, opacity);
-    response.clone().on_hover_text(label);
-    (response, rect.right())
-}
-
-/// Material 3 Expressive: title and action chips up top, a large rounded
-/// bottom container with a wavy seek, outline chips on the left, a squircle
-/// play FAB in the centre cluster, volume and fullscreen on the right.
-pub fn material(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, callbacks: &mut UiCallbacks) {
-    let area = ctx.area;
-    let opacity = ctx.opacity;
-    // Chips sit below the root's title bar and clear of its window buttons;
-    // in fullscreen neither exists, so they take the corner.
-    let chip_top = area.top() + if ctx.fullscreen { 16.0 } else { 48.0 };
-    let chip_center_y = chip_top + 24.0;
-    let right_reserve = if ctx.fullscreen { 16.0 } else { 176.0 };
-
-    let actions = Rect::from_min_max(
-        pos2(area.right() - right_reserve - 104.0, chip_top),
-        pos2(area.right() - right_reserve, chip_top + 48.0),
-    );
-    panel(ui, actions, 28.0, 238, opacity);
-    super::subtitles_button(
-        ui,
-        pos2(actions.left() + 30.0, chip_center_y),
-        ctx,
-        callbacks,
-    );
-    super::settings_button(
-        ui,
-        pos2(actions.left() + 74.0, chip_center_y),
-        opacity,
-        callbacks,
-    );
-
-    if !ctx.title.trim().is_empty() {
-        let title_font = theme::semibold(13.5);
-        let max_width = (actions.left() - 16.0 - (area.left() + 16.0) - 40.0).max(0.0);
-        let title = fit(ui, ctx.title, title_font.clone(), max_width.min(400.0));
-        if !title.is_empty() {
-            let width = text_width(ui, &title, title_font.clone()) + 40.0;
-            let chip_rect =
-                Rect::from_min_size(pos2(area.left() + 16.0, chip_top), Vec2::new(width, 48.0));
-            panel(ui, chip_rect, 28.0, 238, opacity);
-            ui.painter().text(
-                pos2(chip_rect.left() + 20.0, chip_center_y),
-                Align2::LEFT_CENTER,
-                title,
-                title_font,
-                fade(theme::foreground(), opacity),
-            );
-        }
-    }
-
-    let container = Rect::from_min_max(
-        pos2(area.left() + 16.0, area.bottom() - 172.0),
-        pos2(area.right() - 16.0, area.bottom() - 16.0),
-    );
-    panel(ui, container, 40.0, 244, opacity);
-    let pad = if area.width() < 640.0 { 24.0 } else { 32.0 };
-    let inner_left = container.left() + pad;
-    let inner_right = container.right() - pad;
-
-    let seek_y = container.top() + 38.0;
-    let track = Rect::from_min_max(
-        pos2(inner_left, seek_y - 16.0),
-        pos2(inner_right, seek_y + 16.0),
-    );
-    seek(ui, track, ctx, callbacks, SeekStyle::Wavy);
-
-    let times_y = container.top() + 68.0;
-    ui.painter().text(
-        pos2(inner_left, times_y),
-        Align2::LEFT_CENTER,
-        clock(elapsed(ctx)),
-        theme::mono(12.0),
-        fade(theme::secondary(), opacity),
-    );
-    super::remaining_readout(ui, pos2(inner_right, times_y), ctx.state, opacity);
-
-    let row_y = container.bottom() - 44.0;
-    let narrow = area.width() < 600.0;
-    let fab_size = if narrow {
-        Vec2::new(76.0, 56.0)
-    } else {
-        Vec2::new(88.0, 64.0)
-    };
-    let side_size = if narrow {
-        Vec2::new(54.0, 44.0)
-    } else {
-        Vec2::new(64.0, 48.0)
-    };
-    let cluster_gap = 14.0;
-    let cluster_width = side_size.x * 2.0 + cluster_gap * 2.0 + fab_size.x;
-    let cluster_left = container.center().x - cluster_width / 2.0;
-    let cluster_right = cluster_left + cluster_width;
-
-    // Left chips, each only while it stays clear of the centre cluster.
-    let mut x = inner_left;
-    let chip_bound = cluster_left - 16.0;
-    let speed_text = controls::format_speed(ctx.state.speed);
-    let speed_width = text_width(ui, &speed_text, theme::sans(12.5)) + 34.0;
-    if x + speed_width <= chip_bound {
-        let (speed, right) = chip(
-            ui,
-            "speed-chip",
-            "Playback speed",
-            &speed_text,
-            x,
-            row_y,
-            opacity,
-        );
-        controls::speed_popup(ui, &speed, ctx.state, ctx.custom_speed, callbacks);
-        x = right + 10.0;
-    }
-    let subtitles_width = text_width(ui, "Subtitles", theme::sans(12.5)) + 34.0;
-    if x + subtitles_width <= chip_bound {
-        let (subtitles, right) = chip(
-            ui,
-            "subtitles-chip",
-            "Subtitles",
-            "Subtitles",
-            x,
-            row_y,
-            opacity,
-        );
-        controls::subtitle_popup(ui, &subtitles, ctx.state, callbacks);
-        x = right + 10.0;
-    }
-    let bookmarks_width = text_width(ui, "Bookmarks", theme::sans(12.5)) + 34.0;
-    if x + bookmarks_width <= chip_bound {
-        let (bookmarks, right) = chip(
-            ui,
-            "bookmarks-chip",
-            "Bookmarks",
-            "Bookmarks",
-            x,
-            row_y,
-            opacity,
-        );
-        if bookmarks.clicked() {
-            (callbacks.on_bookmarks)();
-        }
-        x = right + 10.0;
-    }
-    let _ = x;
-
-    // Centre cluster: prev/next in accent-soft containers, squircle FAB.
-    let prev_center = pos2(cluster_left + side_size.x / 2.0, row_y);
-    let prev_rect = Rect::from_center_size(prev_center, side_size);
-    let previous = ui.interact(prev_rect, ui.scope_id().with("previous"), Sense::click());
-    previous.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Previous"));
-    ui.painter()
-        .rect_filled(prev_rect, 24.0, fade(theme::accent_soft(), opacity));
-    if previous.hovered() {
-        ui.painter()
-            .rect_filled(prev_rect, 24.0, fade(theme::hover_wash(), opacity));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    draw_track_scaled(
-        ui.painter(),
-        prev_center,
-        false,
-        1.25,
-        fade(theme::accent(), opacity),
-    );
-    controls::focus_ring(ui, &previous, 24.0, opacity);
-    if previous.clicked() {
-        (callbacks.on_previous)();
-    }
-    previous.on_hover_text("Previous");
-
-    let fab_center = pos2(container.center().x, row_y);
-    let fab_rect = Rect::from_center_size(fab_center, fab_size);
-    let play = ui.interact(fab_rect, ui.scope_id().with("play"), Sense::click());
-    play.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            true,
-            if ctx.state.playing { "Pause" } else { "Play" },
-        )
-    });
-    let fab_fill = if play.hovered() {
-        theme::accent_hover()
-    } else {
-        theme::accent()
-    };
-    ui.painter()
-        .rect_filled(fab_rect, 24.0, fade(fab_fill, opacity));
-    if play.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let fab_glyph = fade(theme::background(), opacity);
-    if ctx.state.playing {
-        draw_pause_scaled(ui.painter(), fab_center, 24.0, fab_glyph);
-    } else {
-        controls::draw_play(
-            ui.painter(),
-            fab_center + Vec2::new(2.0, 0.0),
-            26.0,
-            fab_glyph,
-        );
-    }
-    controls::focus_ring(ui, &play, 24.0, opacity);
-    if play.clicked() {
-        (callbacks.on_toggle_play)();
-    }
-    play.on_hover_text(if ctx.state.playing { "Pause" } else { "Play" });
-
-    let next_center = pos2(cluster_right - side_size.x / 2.0, row_y);
-    let next_rect = Rect::from_center_size(next_center, side_size);
-    let next = ui.interact(next_rect, ui.scope_id().with("next"), Sense::click());
-    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Next"));
-    ui.painter()
-        .rect_filled(next_rect, 24.0, fade(theme::accent_soft(), opacity));
-    if next.hovered() {
-        ui.painter()
-            .rect_filled(next_rect, 24.0, fade(theme::hover_wash(), opacity));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    draw_track_scaled(
-        ui.painter(),
-        next_center,
-        true,
-        1.25,
-        fade(theme::accent(), opacity),
-    );
-    controls::focus_ring(ui, &next, 24.0, opacity);
-    if next.clicked() {
-        (callbacks.on_next)();
-    }
-    next.on_hover_text("Next");
-
-    // Right: volume and fullscreen, volume only while it clears the cluster.
-    fullscreen_button(ui, pos2(inner_right - 16.0, row_y), opacity, callbacks);
-    let volume_right = inner_right - 44.0;
-    if volume_right - 104.0 >= cluster_right + 16.0 {
-        volume(ui, volume_right, row_y, ctx, callbacks);
     }
 }

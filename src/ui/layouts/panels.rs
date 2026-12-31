@@ -9,7 +9,7 @@
 //! from the surface menu and the keyboard). Play, previous, next, seek and
 //! fullscreen never drop.
 
-use egui::{pos2, Align2, Rect, Stroke, Ui, Vec2};
+use egui::{pos2, Align2, Color32, Rect, Stroke, Ui, Vec2};
 
 use super::{
     audio_button, fullscreen_button, loop_button, panel, play_button, playlist_button,
@@ -90,10 +90,61 @@ fn title(
         .text(pos, align, fitted, font, fade(color, ctx.opacity));
 }
 
-/// Full-width translucent band with a single hairline, for surfaces that
-/// run edge to edge instead of floating.
-fn band(ui: &Ui, rect: Rect, alpha: u8, opacity: f32, hairline_at_top: bool) {
+/// Full-width translucent band for surfaces that run edge to edge
+/// instead of floating. A flush band still needs a transition where it
+/// meets the picture, or it reads as a hard-edged slab: opaque bands get
+/// a hairline plus a soft shadow strip on the picture side, while the
+/// glass band (`feather`) dissolves into the picture with a gradient
+/// and no hairline at all.
+fn band(ui: &Ui, rect: Rect, alpha: u8, opacity: f32, hairline_at_top: bool, feather: bool) {
     let painter = ui.painter();
+    if feather {
+        // Gradient reaching 36pt above the band, overlapping 8pt into it
+        // so there is no seam where the solid fill takes over.
+        let fade_rect = Rect::from_min_max(
+            pos2(rect.left(), rect.top() - 36.0),
+            pos2(rect.right(), rect.top() + 8.0),
+        );
+        theme::fade_strip(
+            painter,
+            fade_rect,
+            true,
+            &[
+                (0.0, fade(theme::panel_alpha(0), opacity)),
+                (0.55, fade(theme::panel_alpha(alpha / 3), opacity)),
+                (1.0, fade(theme::panel_alpha(alpha), opacity)),
+            ],
+        );
+        painter.rect_filled(
+            Rect::from_min_max(pos2(rect.left(), rect.top() + 8.0), rect.max),
+            0.0,
+            fade(theme::panel_alpha(alpha), opacity),
+        );
+        return;
+    }
+    // Shadow on the picture side of the hairline, strongest at the band.
+    let shadow = theme::shadow_color(opacity, 0.7);
+    if hairline_at_top {
+        theme::fade_strip(
+            painter,
+            Rect::from_min_max(
+                pos2(rect.left(), rect.top() - 20.0),
+                pos2(rect.right(), rect.top()),
+            ),
+            true,
+            &[(0.0, Color32::TRANSPARENT), (1.0, shadow)],
+        );
+    } else {
+        theme::fade_strip(
+            painter,
+            Rect::from_min_max(
+                pos2(rect.left(), rect.bottom()),
+                pos2(rect.right(), rect.bottom() + 20.0),
+            ),
+            true,
+            &[(0.0, shadow), (1.0, Color32::TRANSPARENT)],
+        );
+    }
     painter.rect_filled(rect, 0.0, fade(theme::panel_alpha(alpha), opacity));
     let y = if hairline_at_top {
         rect.top() + 0.5
@@ -244,6 +295,7 @@ fn island_pill(
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 88.0),
         Vec2::new(width, 88.0),
     );
+    theme::soft_shadow(ui.painter(), rect, radius, ctx.opacity);
     panel(ui, rect, radius, alpha, ctx.opacity);
     seek(
         ui,
@@ -380,7 +432,7 @@ pub fn glass(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         return;
     }
     let rect = Rect::from_min_max(pos2(area.left(), area.bottom() - 120.0), area.max);
-    band(ui, rect, 90, ctx.opacity, true);
+    band(ui, rect, 108, ctx.opacity, true, true);
     seek(
         ui,
         Rect::from_min_max(
@@ -575,7 +627,7 @@ pub fn macos(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         return;
     }
     let toolbar = Rect::from_min_size(area.min, Vec2::new(area.width(), TITLE_BAR));
-    band(ui, toolbar, 208, ctx.opacity, false);
+    band(ui, toolbar, 208, ctx.opacity, false, false);
     // Centred in the window, with the 96pt traffic-light reserve mirrored
     // on the right so a long title clears the 48pt pin reserve too.
     title(
@@ -593,6 +645,7 @@ pub fn macos(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 96.0),
         Vec2::new(width, 96.0),
     );
+    theme::soft_shadow(ui.painter(), rect, 18.0, ctx.opacity);
     panel(ui, rect, 18.0, 218, ctx.opacity);
 
     let seek_y = rect.top() + 28.0;
@@ -677,7 +730,7 @@ pub fn fluent(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         return;
     }
     let title_bar = Rect::from_min_size(area.min, Vec2::new(area.width(), TITLE_BAR));
-    band(ui, title_bar, 232, ctx.opacity, false);
+    band(ui, title_bar, 232, ctx.opacity, false, false);
     // Reserve the root's window buttons (pin, minimise, maximise, close).
     let buttons_reserve = if ctx.fullscreen { 16.0 } else { 160.0 };
     title(
@@ -695,6 +748,7 @@ pub fn fluent(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 88.0),
         Vec2::new(width, 88.0),
     );
+    theme::soft_shadow(ui.painter(), rect, 10.0, ctx.opacity);
     panel(ui, rect, 10.0, 225, ctx.opacity);
     seek(
         ui,
@@ -756,6 +810,7 @@ pub fn mini_card(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         ),
         Vec2::new(width, 144.0),
     );
+    theme::soft_shadow(ui.painter(), rect, 18.0, ctx.opacity);
     panel(ui, rect, 18.0, 232, ctx.opacity);
 
     let inner_left = rect.left() + 20.0;
@@ -804,59 +859,68 @@ pub fn mini_card(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
 /// Halo around the picture with an island pill over it.
 ///
 /// The playback state carries no sampled frame colour, so this is an
-/// approximation: layered accent and accent-soft washes along the left,
-/// right and bottom edges, strongest at the edge and fading inward. It
+/// approximation: an accent glow along the left, right and bottom
+/// edges, strongest at the window edge and dissolving inward. It
 /// follows the theme (and any custom accent) rather than the picture.
+/// Each edge is one vertex-colour gradient — layered translucent rects
+/// band and leave hard inner edges, which is exactly what a glow must
+/// not do. The corners overlap and glow a little stronger, like light
+/// spilling round a corner; with true gradients there is no seam.
 pub fn ambient(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
     let area = ctx.area;
     if area.width() >= 240.0 && area.height() >= 180.0 {
         let side_w = 180.0_f32.min(area.width() * 0.16);
         let bottom_h = 170.0_f32.min(area.height() * 0.24);
         let painter = ui.painter();
-        // A soft base wash, then accent layers narrowing toward the edge
-        // so the falloff reads as a gradient. Fixed layer count, no
-        // allocation; the corners overlap and glow a little stronger.
-        let soft = fade(theme::accent_soft(), ctx.opacity * 0.22);
-        for rect in [
+        let accent = theme::accent();
+        // Peak alpha at the window edge; the stops below shape a soft
+        // shoulder rather than a straight ramp.
+        let peak = if theme::is_light() { 40.0 } else { 54.0 } * ctx.opacity.clamp(0.0, 1.0);
+        let glow = |fraction: f32| {
+            Color32::from_rgba_unmultiplied(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                (peak * fraction).round() as u8,
+            )
+        };
+        // Edge-first stop profile, mirrored per side below.
+        let inward = [
+            (0.0, glow(1.0)),
+            (0.38, glow(0.42)),
+            (0.72, glow(0.13)),
+            (1.0, glow(0.0)),
+        ];
+        let outward = [
+            (0.0, glow(0.0)),
+            (0.28, glow(0.13)),
+            (0.62, glow(0.42)),
+            (1.0, glow(1.0)),
+        ];
+        theme::fade_strip(
+            painter,
             Rect::from_min_size(area.min, Vec2::new(side_w, area.height())),
+            false,
+            &inward,
+        );
+        theme::fade_strip(
+            painter,
             Rect::from_min_size(
                 pos2(area.right() - side_w, area.top()),
                 Vec2::new(side_w, area.height()),
             ),
+            false,
+            &outward,
+        );
+        theme::fade_strip(
+            painter,
             Rect::from_min_size(
                 pos2(area.left(), area.bottom() - bottom_h),
                 Vec2::new(area.width(), bottom_h),
             ),
-        ] {
-            painter.rect_filled(rect, 0.0, soft);
-        }
-        for layer in 0..24 {
-            let t = layer as f32 / 24.0;
-            let w = side_w * (1.0 - t * 0.82);
-            let h = bottom_h * (1.0 - t * 0.82);
-            let glow = fade(theme::accent(), ctx.opacity * (0.005 + 0.009 * t));
-            painter.rect_filled(
-                Rect::from_min_size(area.min, Vec2::new(w, area.height())),
-                0.0,
-                glow,
-            );
-            painter.rect_filled(
-                Rect::from_min_size(
-                    pos2(area.right() - w, area.top()),
-                    Vec2::new(w, area.height()),
-                ),
-                0.0,
-                glow,
-            );
-            painter.rect_filled(
-                Rect::from_min_size(
-                    pos2(area.left(), area.bottom() - h),
-                    Vec2::new(area.width(), h),
-                ),
-                0.0,
-                glow,
-            );
-        }
+            true,
+            &outward,
+        );
     }
     island_pill(ui, ctx, cb, 202, 32.0, 760.0);
 }
