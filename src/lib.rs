@@ -1,3 +1,4 @@
+pub mod bookmarks;
 pub mod brand;
 pub mod defaults;
 pub mod inhibit;

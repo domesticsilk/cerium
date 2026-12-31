@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "cerium"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "eframe",
  "egui",
@@ -673,6 +673,7 @@ dependencies = [
  "toml",
  "unicode-bidi",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "zbus",

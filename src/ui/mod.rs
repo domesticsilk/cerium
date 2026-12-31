@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod controls;
 pub mod gallery;
+pub mod layouts;
 pub mod settings;
 pub mod shortcuts;
 pub mod theme;
@@ -12,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 
+use crate::bookmarks::Bookmark;
 use crate::playlist::Playlist;
 use crate::probe::Media;
 use crate::render::RenderSession;
 use crate::session::RecentFile;
-use crate::settings::{AudioBackdrop, PlaybackProfile, Settings, ShaderPreset};
+use crate::settings::{AudioBackdrop, PlaybackProfile, PlayerLayout, Settings, ShaderPreset};
 use crate::state::{
     view_for_state, AspectMode, AudioDevice, ErrorKind, LoopMode, MediaInfo, Phase, Picture,
     PlaybackState, SubtitleStyle, View,
@@ -81,6 +83,8 @@ pub struct UiCallbacks {
     pub on_about: Box<dyn FnMut()>,
     pub on_set_default: Box<dyn FnMut()>,
     pub on_profiles: Box<dyn FnMut()>,
+    pub on_bookmark_add: Box<dyn FnMut()>,
+    pub on_bookmarks: Box<dyn FnMut()>,
     pub on_open_config: Box<dyn FnMut()>,
     pub on_retry: Box<dyn FnMut()>,
     pub on_install_update: Box<dyn FnMut()>,
@@ -395,6 +399,24 @@ fn window_buttons(
         return;
     }
     let painter = ui.painter().clone();
+    if theme::is_light() {
+        // Dark icons vanish over a dark letterbox; back the group with a chip.
+        let count = window_buttons_for(pin_supported).len();
+        let chip = Rect::from_min_max(
+            egui::pos2(
+                area.right() - WINDOW_BUTTON * count as f32 - 4.0,
+                area.top() + 4.0,
+            ),
+            egui::pos2(area.right() - 4.0, area.top() + WINDOW_BUTTON - 4.0),
+        );
+        painter.rect_filled(chip, 16.0, fade(theme::panel_alpha(225), opacity));
+        painter.rect_stroke(
+            chip,
+            16.0,
+            Stroke::new(1.0, fade(theme::edge(), opacity)),
+            StrokeKind::Inside,
+        );
+    }
     let buttons = window_buttons_for(pin_supported);
     let count = buttons.len();
     for (index, kind) in buttons.iter().copied().enumerate() {
@@ -455,6 +477,141 @@ fn window_buttons(
             });
         }
     }
+}
+
+/// macOS traffic lights: close / minimize / maximize at the top-left.
+/// Glyphs appear on hover, like the real thing.
+fn traffic_light_buttons(ui: &mut Ui, area: Rect, opacity: f32, callbacks: &mut UiCallbacks) {
+    if opacity < 0.05 {
+        return;
+    }
+    let painter = ui.painter().clone();
+    let kinds = [
+        (WindowButton::Close, Color32::from_rgb(255, 95, 87), "Close"),
+        (
+            WindowButton::Minimize,
+            Color32::from_rgb(254, 188, 46),
+            "Minimize",
+        ),
+        (
+            WindowButton::Maximize,
+            Color32::from_rgb(40, 200, 64),
+            "Maximize",
+        ),
+    ];
+    let group = Rect::from_min_size(
+        egui::pos2(area.left() + 12.0, area.top() + 12.0),
+        Vec2::new(72.0, 16.0),
+    );
+    let group_hovered = ui
+        .ctx()
+        .input(|input| input.pointer.hover_pos())
+        .is_some_and(|pos| group.expand(6.0).contains(pos));
+    for (index, (kind, color, label)) in kinds.into_iter().enumerate() {
+        let center = egui::pos2(area.left() + 20.0 + index as f32 * 26.0, area.top() + 20.0);
+        let rect = Rect::from_center_size(center, Vec2::splat(20.0));
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("traffic-light", index)),
+            Sense::click(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        painter.circle_filled(center, 7.5, fade(color, opacity));
+        painter.circle_stroke(
+            center,
+            7.5,
+            Stroke::new(0.5, fade(Color32::from_black_alpha(60), opacity)),
+        );
+        if group_hovered {
+            let glyph = fade(Color32::from_black_alpha(150), opacity);
+            let stroke = Stroke::new(1.4, glyph);
+            match kind {
+                WindowButton::Close => {
+                    let d = 2.8;
+                    painter.line_segment(
+                        [center + Vec2::new(-d, -d), center + Vec2::new(d, d)],
+                        stroke,
+                    );
+                    painter.line_segment(
+                        [center + Vec2::new(d, -d), center + Vec2::new(-d, d)],
+                        stroke,
+                    );
+                }
+                WindowButton::Minimize => {
+                    painter.line_segment(
+                        [center + Vec2::new(-3.5, 0.0), center + Vec2::new(3.5, 0.0)],
+                        stroke,
+                    );
+                }
+                _ => {
+                    painter.rect_stroke(
+                        Rect::from_center_size(center, Vec2::splat(6.0)),
+                        1.0,
+                        stroke,
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+        controls::focus_ring(ui, &response, 10.0, opacity);
+        if response.clicked() {
+            match kind {
+                WindowButton::Close => (callbacks.on_close)(),
+                WindowButton::Minimize => (callbacks.on_minimize)(),
+                _ => (callbacks.on_maximize)(),
+            }
+        }
+        response.on_hover_text(label);
+    }
+}
+
+/// Standalone always-on-top pin at the top-right (macOS layout, where the
+/// traffic lights replace the normal window buttons).
+fn pin_button(ui: &mut Ui, area: Rect, pinned: bool, opacity: f32, callbacks: &mut UiCallbacks) {
+    if opacity < 0.05 {
+        return;
+    }
+    let rect = Rect::from_min_size(
+        egui::pos2(area.right() - WINDOW_BUTTON, area.top()),
+        Vec2::splat(WINDOW_BUTTON),
+    );
+    let response = ui.interact(rect, ui.scope_id().with("pin-button"), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, pinned, "Always on top")
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(rect, 0.0, fade(theme::hover_wash(), opacity));
+    }
+    if pinned {
+        ui.painter()
+            .rect_filled(rect, 0.0, fade(theme::accent_soft(), opacity));
+    }
+    let color = if pinned {
+        theme::accent()
+    } else {
+        theme::foreground()
+    };
+    draw_window_icon(
+        ui.painter(),
+        rect,
+        WindowButton::Pin,
+        false,
+        fade(color, opacity),
+    );
+    controls::focus_ring(ui, &response, 0.0, opacity);
+    if response.clicked() {
+        (callbacks.on_pin)();
+    }
+    response.on_hover_text(if pinned {
+        "Unpin always on top"
+    } else {
+        "Always on top"
+    });
 }
 
 fn last_input_id() -> Id {
@@ -555,6 +712,8 @@ pub fn root_ui(
     reduced_motion: bool,
     audio_backdrop: &mut AudioBackdrop,
     update_version: Option<&str>,
+    layout: PlayerLayout,
+    macos_traffic_lights: bool,
 ) {
     let ctx = ui.ctx().clone();
     media.poll(&ctx);
@@ -603,14 +762,25 @@ pub fn root_ui(
             ui.painter().rect_stroke(
                 area,
                 CORNER,
-                Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+                Stroke::new(1.0, fade(theme::edge(), 0.9)),
                 StrokeKind::Inside,
             );
         }
         return;
     }
 
-    if opacity > 0.01 && view == View::Video {
+    if opacity > 0.01
+        && view == View::Video
+        && matches!(
+            layout,
+            PlayerLayout::Classic
+                | PlayerLayout::Cinema
+                | PlayerLayout::Glass
+                | PlayerLayout::Chapters
+                | PlayerLayout::CenterCluster
+                | PlayerLayout::Ambient
+        )
+    {
         controls::scrim(
             ui,
             Rect::from_min_size(area.min, Vec2::new(area.width(), 124.0)),
@@ -634,7 +804,7 @@ pub fn root_ui(
     let button_count = window_buttons_for(pin_supported).len();
     let title_room =
         (window_button_rect(area, 0, button_count).left() - area.left() - 36.0).max(48.0);
-    let title = controls::fit_display_text(
+    let fitted_title = controls::fit_display_text(
         ui.painter(),
         &short(&title(state), 64),
         title_font.clone(),
@@ -645,15 +815,39 @@ pub fn root_ui(
         ui.painter().text(
             egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
             Align2::LEFT_CENTER,
-            &title,
+            &fitted_title,
             title_font,
             fade(theme::tertiary(), 0.9),
         );
-    } else if opacity > 0.01 {
+    } else if opacity > 0.01 && layouts::wants_root_title(layout) {
+        if theme::is_light() {
+            // Dark letterbox would swallow dark title text; give it a chip.
+            let width = ui
+                .painter()
+                .layout_no_wrap(
+                    fitted_title.clone(),
+                    title_font.clone(),
+                    theme::foreground(),
+                )
+                .size()
+                .x;
+            let chip = Rect::from_min_size(
+                egui::pos2(area.left() + 12.0, area.top() + 6.0),
+                Vec2::new(width + 24.0, 28.0),
+            );
+            ui.painter()
+                .rect_filled(chip, 14.0, fade(theme::panel_alpha(225), opacity));
+            ui.painter().rect_stroke(
+                chip,
+                14.0,
+                Stroke::new(1.0, fade(theme::edge(), opacity)),
+                StrokeKind::Inside,
+            );
+        }
         shadowed_text(
             ui.painter(),
             egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR / 2.0),
-            &title,
+            &fitted_title,
             title_font,
             fade(theme::foreground(), 0.86 * opacity),
             opacity,
@@ -670,8 +864,8 @@ pub fn root_ui(
         if click.drag_started() && !fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        let center_clicked =
-            controls::center_transport(ui, stage.center(), state.playing, opacity, callbacks);
+        let center_clicked = layouts::wants_center_transport(layout)
+            && controls::center_transport(ui, stage.center(), state.playing, opacity, callbacks);
         if click.clicked() && !center_clicked {
             (callbacks.on_toggle_play)();
         }
@@ -732,18 +926,35 @@ pub fn root_ui(
     }
 
     if view == View::Video {
-        controls::bottom_bar(
-            ui,
-            area,
-            state,
-            playlist,
-            shader_preset,
-            custom_speed,
-            opacity,
-            callbacks,
-            thumbnails,
-            update_version,
-        );
+        if layout == PlayerLayout::Classic {
+            controls::bottom_bar(
+                ui,
+                area,
+                state,
+                playlist,
+                shader_preset,
+                custom_speed,
+                opacity,
+                callbacks,
+                thumbnails,
+                update_version,
+            );
+        } else {
+            let title_text = title(state);
+            let mut layout_ctx = layouts::LayoutCtx {
+                area,
+                state,
+                playlist,
+                shader_preset,
+                custom_speed,
+                opacity,
+                thumbnails,
+                update_version,
+                title: &title_text,
+                fullscreen,
+            };
+            layouts::chrome(ui, layout, &mut layout_ctx, callbacks);
+        }
     }
 
     if let Some(notice) = &state.notice {
@@ -771,15 +982,23 @@ pub fn root_ui(
             (callbacks.on_maximize)();
         }
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        window_buttons(
-            ui,
-            area,
-            maximized,
-            pinned,
-            pin_supported,
-            opacity,
-            callbacks,
-        );
+        if layout == PlayerLayout::Macos && macos_traffic_lights {
+            traffic_light_buttons(ui, area, opacity, callbacks);
+            // Pin keeps its normal slot at the top-right in macOS layout.
+            if pin_supported {
+                pin_button(ui, area, pinned, opacity, callbacks);
+            }
+        } else {
+            window_buttons(
+                ui,
+                area,
+                maximized,
+                pinned,
+                pin_supported,
+                opacity,
+                callbacks,
+            );
+        }
     }
 
     if !fullscreen {
@@ -787,7 +1006,7 @@ pub fn root_ui(
         ui.painter().rect_stroke(
             area,
             CORNER,
-            Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+            Stroke::new(1.0, fade(theme::edge(), 0.9)),
             StrokeKind::Inside,
         );
     }
@@ -988,6 +1207,14 @@ fn surface_menu(
                     (callbacks.on_profiles)();
                     ui.close();
                 }
+                if controls::menu_row(ui, "Add bookmark", false) {
+                    (callbacks.on_bookmark_add)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "Bookmarks…", false) {
+                    (callbacks.on_bookmarks)();
+                    ui.close();
+                }
                 if controls::menu_row(
                     ui,
                     if cfg!(windows) {
@@ -1082,7 +1309,7 @@ pub fn settings_page(
         ui.painter().rect_stroke(
             area,
             CORNER,
-            Stroke::new(1.0, fade(Color32::from_white_alpha(30), 0.9)),
+            Stroke::new(1.0, fade(theme::edge(), 0.9)),
             StrokeKind::Inside,
         );
     }
@@ -1324,7 +1551,14 @@ fn shadowed_text(
         Align2::LEFT_CENTER,
         text,
         font.clone(),
-        fade(Color32::from_black_alpha(110), opacity),
+        fade(
+            if theme::is_light() {
+                Color32::from_white_alpha(140)
+            } else {
+                Color32::from_black_alpha(110)
+            },
+            opacity,
+        ),
     );
     painter.text(pos, Align2::LEFT_CENTER, text, font, color);
 }
@@ -1509,7 +1743,13 @@ fn notice_chip(ui: &Ui, area: Rect, notice: &str) {
         egui::pos2(area.center().x, area.top() + TITLE_BAR + 14.0),
         size,
     );
-    painter.rect_filled(rect, 7.0, Color32::from_black_alpha(216));
+    painter.rect_filled(rect, 7.0, theme::panel_alpha(238));
+    painter.rect_stroke(
+        rect,
+        7.0,
+        Stroke::new(1.0, theme::edge()),
+        StrokeKind::Inside,
+    );
     painter.galley(
         rect.center() - galley.size() / 2.0,
         galley,
@@ -2014,6 +2254,125 @@ pub fn picture_panel(
     }
 }
 
+pub enum BookmarkAction {
+    Add(String),
+    Jump(usize),
+    Delete(usize),
+}
+
+/// Scene bookmarks for the current file: jump, delete, or add at the
+/// current position with an optional note.
+pub fn bookmarks_panel(
+    ctx: &egui::Context,
+    bookmarks: &[Bookmark],
+    has_file: bool,
+    note: &mut String,
+    open: &mut bool,
+) -> Option<BookmarkAction> {
+    if !*open {
+        return None;
+    }
+    let mut action = None;
+    let frame = egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::hairline()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(Id::unique("cerium-bookmarks"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Bookmarks")
+                        .font(theme::semibold(15.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Saved moments in this file. Markers show on the seek bar.")
+                    .font(theme::sans(12.0))
+                    .color(theme::secondary()),
+            );
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            if !has_file {
+                ui.label(
+                    RichText::new("Open a file first.")
+                        .font(theme::sans(12.0))
+                        .color(theme::tertiary()),
+                );
+            } else if bookmarks.is_empty() {
+                ui.label(
+                    RichText::new("No bookmarks yet. Add one at the current position below.")
+                        .font(theme::sans(12.0))
+                        .color(theme::tertiary()),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (index, bookmark) in bookmarks.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(clock(bookmark.position))
+                                        .font(theme::mono(12.0))
+                                        .color(theme::foreground()),
+                                );
+                                if !bookmark.note.is_empty() {
+                                    ui.label(
+                                        RichText::new(controls::short_display(&bookmark.note, 36))
+                                            .font(theme::sans(12.0))
+                                            .color(theme::secondary()),
+                                    );
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Delete").clicked() {
+                                            action = Some(BookmarkAction::Delete(index));
+                                        }
+                                        if ui.button("Jump").clicked() {
+                                            action = Some(BookmarkAction::Jump(index));
+                                            ui.close();
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(note)
+                        .hint_text("Note (optional)")
+                        .desired_width(220.0),
+                );
+                if ui
+                    .add_enabled(has_file, egui::Button::new("Add at current position"))
+                    .clicked()
+                {
+                    action = Some(BookmarkAction::Add(note.trim().to_string()));
+                }
+            });
+        });
+    if modal.should_close() {
+        *open = false;
+    }
+    action
+}
+
 pub enum ProfileAction {
     Save,
     Apply(usize),
@@ -2362,6 +2721,8 @@ mod tests {
                         false,
                         &mut backdrop,
                         update_version,
+                        super::PlayerLayout::Classic,
+                        true,
                     );
                 });
         });
@@ -2547,6 +2908,8 @@ mod tests {
             on_about: Box::new(|| {}),
             on_set_default: Box::new(|| {}),
             on_profiles: Box::new(|| {}),
+            on_bookmark_add: Box::new(|| {}),
+            on_bookmarks: Box::new(|| {}),
             on_open_config: Box::new(|| {}),
             on_retry: Box::new(|| {}),
             on_install_update: Box::new(|| {}),
@@ -2824,6 +3187,8 @@ mod tests {
                         false,
                         &mut backdrop,
                         None,
+                        super::PlayerLayout::Classic,
+                        true,
                     );
                 });
         });
@@ -3140,6 +3505,8 @@ mod tests {
                         false,
                         &mut backdrop,
                         None,
+                        super::PlayerLayout::Classic,
+                        true,
                     );
                 });
         });
@@ -3228,6 +3595,8 @@ mod tests {
                         false,
                         &mut backdrop,
                         None,
+                        super::PlayerLayout::Classic,
+                        true,
                     );
                 });
         });

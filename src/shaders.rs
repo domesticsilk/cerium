@@ -40,7 +40,11 @@ pub const FILES: &[ShaderFile] = &[
     shader!("Anime-Line-Thinner-HD.glsl"),
     shader!("Anime-Line-Thinner-FHD.glsl"),
     shader!("Anime-Line-Thinner-4K.glsl"),
+    shader!("cas.glsl"),
 ];
+
+/// CAS sharpening, appended after the preset chain when enabled.
+const CAS: &str = "cas.glsl";
 
 const ANIME4K_FAST: &[&str] = &[
     "Anime4K_Clamp_Highlights.glsl",
@@ -101,12 +105,15 @@ const FSRCNNX_UHD: &[&str] = &[
     "Anime-Line-Thinner-4K.glsl",
 ];
 
-/// Shader files for a preset, in mpv order. A zero height means audio-only.
-pub fn chain(preset: ShaderPreset, height: u32) -> &'static [&'static str] {
+/// Shader files for a preset, in mpv order. CAS sharpening appends after
+/// the preset chain (it sharpens the upscaled result, at the MAIN hook),
+/// and also stands alone when the preset is off. A zero height means
+/// audio-only, so no chain at all.
+pub fn chain(preset: ShaderPreset, height: u32, sharpen: bool) -> Vec<&'static str> {
     if height == 0 {
-        return &[];
+        return Vec::new();
     }
-    match preset {
+    let base: &[&str] = match preset {
         ShaderPreset::Off => &[],
         ShaderPreset::Anime4kFast => ANIME4K_FAST,
         ShaderPreset::Anime4kHq => ANIME4K_HQ,
@@ -119,11 +126,16 @@ pub fn chain(preset: ShaderPreset, height: u32) -> &'static [&'static str] {
             721..=1440 => FSRCNNX_FHD,
             _ => FSRCNNX_UHD,
         },
+    };
+    let mut chain = base.to_vec();
+    if sharpen {
+        chain.push(CAS);
     }
+    chain
 }
 
-pub fn paths(preset: ShaderPreset, height: u32) -> Result<Vec<String>, String> {
-    paths_in(&shader_dir(), preset, height)
+pub fn paths(preset: ShaderPreset, height: u32, sharpen: bool) -> Result<Vec<String>, String> {
+    paths_in(&shader_dir(), preset, height, sharpen)
 }
 
 fn shader_dir() -> PathBuf {
@@ -132,8 +144,13 @@ fn shader_dir() -> PathBuf {
         .join("shaders")
 }
 
-fn paths_in(dir: &Path, preset: ShaderPreset, height: u32) -> Result<Vec<String>, String> {
-    let chain = chain(preset, height);
+fn paths_in(
+    dir: &Path,
+    preset: ShaderPreset,
+    height: u32,
+    sharpen: bool,
+) -> Result<Vec<String>, String> {
+    let chain = chain(preset, height, sharpen);
     if chain.is_empty() {
         return Ok(Vec::new());
     }
@@ -145,7 +162,7 @@ fn paths_in(dir: &Path, preset: ShaderPreset, height: u32) -> Result<Vec<String>
             dir.display()
         ));
     }
-    materialize_in(dir, chain)?;
+    materialize_in(dir, &chain)?;
     Ok(chain
         .iter()
         .map(|name| dir.join(name).to_string_lossy().into_owned())
@@ -216,45 +233,61 @@ mod tests {
 
     #[test]
     fn chain_picks_the_height_tier() {
-        assert!(chain(ShaderPreset::Off, 1080).is_empty());
-        assert!(chain(ShaderPreset::Fsrcnnx, 0).is_empty());
+        assert!(chain(ShaderPreset::Off, 1080, false).is_empty());
+        assert!(chain(ShaderPreset::Fsrcnnx, 0, false).is_empty());
         assert_eq!(
-            chain(ShaderPreset::Fsrcnnx, 480).first(),
+            chain(ShaderPreset::Fsrcnnx, 480, false).first(),
             Some(&"FSRCNNX_x2_16-0-4-1_anime_mild.glsl")
         );
         assert_eq!(
-            chain(ShaderPreset::Fsrcnnx, 720).first(),
+            chain(ShaderPreset::Fsrcnnx, 720, false).first(),
             Some(&"FSRCNNX_x2_8-0-4-1_LineArt.glsl")
         );
         assert_eq!(
-            chain(ShaderPreset::Fsrcnnx, 1080).first(),
+            chain(ShaderPreset::Fsrcnnx, 1080, false).first(),
             Some(&"FSRCNNX_x2_8-0-4-1_LineArt.glsl")
         );
         assert_eq!(
-            chain(ShaderPreset::Fsrcnnx, 2160).first(),
+            chain(ShaderPreset::Fsrcnnx, 2160, false).first(),
             Some(&"SSimDownscaler.glsl")
         );
         // 1440p keeps the upscaler chain instead of downscaler-only UHD.
         assert_eq!(
-            chain(ShaderPreset::Fsrcnnx, 1440).first(),
+            chain(ShaderPreset::Fsrcnnx, 1440, false).first(),
             Some(&"FSRCNNX_x2_8-0-4-1_LineArt.glsl")
         );
         // Fast steps down for the second upscale instead of repeating L.
         assert_eq!(
-            chain(ShaderPreset::Anime4kFast, 1080).last(),
+            chain(ShaderPreset::Anime4kFast, 1080, false).last(),
             Some(&"Anime4K_Upscale_CNN_x2_M.glsl")
         );
+    }
+
+    #[test]
+    fn cas_appends_after_the_preset_and_stands_alone() {
+        // Sharpening composes with a preset instead of replacing it.
+        let plain = chain(ShaderPreset::Anime4kFast, 1080, false);
+        let sharpened = chain(ShaderPreset::Anime4kFast, 1080, true);
+        assert_eq!(sharpened.len(), plain.len() + 1);
+        assert_eq!(&sharpened[..plain.len()], plain.as_slice());
+        assert_eq!(sharpened.last(), Some(&"cas.glsl"));
+        // With no preset it is the whole chain; audio-only gets nothing.
+        assert_eq!(chain(ShaderPreset::Off, 1080, true), vec!["cas.glsl"]);
+        assert!(chain(ShaderPreset::Off, 0, true).is_empty());
+        assert!(chain(ShaderPreset::Anime4kHq, 0, true).is_empty());
     }
 
     #[test]
     fn every_chain_file_is_embedded() {
         for preset in ShaderPreset::ALL {
             for height in [480, 720, 1080, 2160] {
-                for name in chain(preset, height) {
-                    assert!(
-                        FILES.iter().any(|file| file.name == *name),
-                        "{name} is missing from FILES"
-                    );
+                for sharpen in [false, true] {
+                    for name in chain(preset, height, sharpen) {
+                        assert!(
+                            FILES.iter().any(|file| file.name == name),
+                            "{name} is missing from FILES"
+                        );
+                    }
                 }
             }
         }
@@ -281,7 +314,13 @@ mod tests {
     #[test]
     fn paths_are_absolute_and_ordered() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = paths_in(&dir.path().join("shaders"), ShaderPreset::Anime4kFast, 1080).unwrap();
+        let paths = paths_in(
+            &dir.path().join("shaders"),
+            ShaderPreset::Anime4kFast,
+            1080,
+            false,
+        )
+        .unwrap();
         assert_eq!(paths.len(), 6);
         assert!(Path::new(&paths[0]).is_absolute());
         assert!(paths[0].ends_with("Anime4K_Clamp_Highlights.glsl"));

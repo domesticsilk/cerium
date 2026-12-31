@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use libmpv2::events::PropertyData;
 
 use crate::settings::{
-    schema::{normalize_hex, VideoSettings},
+    schema::{build_eq_filter, normalize_hex, AudioSettings, VideoSettings},
     ScreenshotFormat, ShaderPreset, SubtitleSettings, VolumeLimit,
 };
 use crate::state::{
@@ -119,8 +119,16 @@ pub struct Player {
     chapters_dirty: bool,
     media_info_dirty: bool,
     shader_preset: ShaderPreset,
+    /// CAS sharpening appended after the preset chain.
+    sharpen: bool,
     /// Video height the current shader chain was built for.
     shader_height: Option<u32>,
+    /// The EQ `af` value currently installed under `@cerium-eq`, empty
+    /// when none is. Compared before touching mpv so re-applying the same
+    /// settings never rebuilds the audio chain (an audible pop).
+    eq_filter: String,
+    /// Whether `@cerium-norm` is currently installed.
+    normalizer: bool,
     desired_crop: AspectMode,
     applied_crop: AspectMode,
 }
@@ -149,7 +157,10 @@ impl Player {
             chapters_dirty: false,
             media_info_dirty: false,
             shader_preset: ShaderPreset::Off,
+            sharpen: false,
             shader_height: None,
+            eq_filter: String::new(),
+            normalizer: false,
             desired_crop: AspectMode::Auto,
             applied_crop: AspectMode::Auto,
         };
@@ -817,7 +828,7 @@ impl Player {
             ("video-params/h", Value::Int64(height)) => {
                 let height = height.clamp(0, u32::MAX as i64) as u32;
                 if height > 0
-                    && self.shader_preset != ShaderPreset::Off
+                    && (self.shader_preset != ShaderPreset::Off || self.sharpen)
                     && self.shader_height != Some(height)
                 {
                     // The height was unknown at FileLoaded, or the stream
@@ -1133,8 +1144,103 @@ impl Player {
         self.set_logged("slang", self.mpv.set_property("slang", subtitles));
     }
 
+    /// Install the EQ and dialogue normalizer as labeled `af` filters, so
+    /// each can be replaced or removed without disturbing the other (or
+    /// anything else in the chain). Idempotent: applying the settings
+    /// already in force touches nothing, so the audio chain is never
+    /// rebuilt — and never pops — for an unrelated settings change.
+    pub fn apply_audio_filters(&mut self, audio: &AudioSettings) {
+        let eq = if audio.eq_enabled {
+            build_eq_filter(&audio.eq_bands)
+        } else {
+            String::new()
+        };
+        if eq != self.eq_filter {
+            if self.replace_af("cerium-eq", &eq) {
+                self.eq_filter = eq;
+            } else {
+                // Leave the record empty so the next apply retries instead
+                // of believing a filter that mpv rejected is installed.
+                self.eq_filter = String::new();
+            }
+        }
+        if audio.normalizer != self.normalizer {
+            let chain = if audio.normalizer {
+                "lavfi=[dynaudnorm=f=150:g=15]"
+            } else {
+                ""
+            };
+            if self.replace_af("cerium-norm", chain) {
+                self.normalizer = audio.normalizer;
+            }
+        }
+        self.set_logged(
+            "audio-normalize-downmix",
+            self.mpv
+                .set_property("audio-normalize-downmix", audio.normalize_downmix),
+        );
+    }
+
+    /// Replace the filter installed under `@label` with `chain`, or remove
+    /// it when `chain` is empty. Returns whether mpv accepted the result.
+    fn replace_af(&self, label: &str, chain: &str) -> bool {
+        let labeled = format!("@{label}");
+        // Removing a label that was never installed is an error in mpv;
+        // that is the expected first-apply case, not a failure.
+        if let Err(error) = self.mpv.command("af", &["remove", labeled.as_str()]) {
+            log::debug!("af remove {labeled}: {error}");
+        }
+        if chain.is_empty() {
+            return true;
+        }
+        let filter = format!("{labeled}:{chain}");
+        match self.mpv.command("af", &["add", filter.as_str()]) {
+            Ok(()) => {
+                log::debug!("af add {filter}");
+                true
+            }
+            Err(error) => {
+                log::warn!("could not add audio filter {filter}: {error}");
+                false
+            }
+        }
+    }
+
+    /// Deband, deinterlace, and CAS sharpening. Sharpening rides the
+    /// shader chain (appended after the preset), so it only rebuilds
+    /// that chain when it actually toggles.
+    pub fn apply_video_filters(&mut self, video: &VideoSettings) -> Result<(), String> {
+        let (threshold, iterations) = video.deband_strength.mpv_params();
+        self.set_logged("deband", self.mpv.set_property("deband", video.deband));
+        self.set_logged(
+            "deband-threshold",
+            self.mpv.set_property("deband-threshold", threshold),
+        );
+        self.set_logged(
+            "deband-iterations",
+            self.mpv.set_property("deband-iterations", iterations),
+        );
+        // Older libmpv (0.37) only accepts yes/no; "auto" is rejected.
+        // Fall back to on rather than silently leaving it off.
+        if self
+            .mpv
+            .set_property("deinterlace", video.deinterlace.as_str())
+            .is_err()
+            && video.deinterlace.as_str() == "auto"
+        {
+            log::warn!("deinterlace=auto unsupported by this libmpv; using on");
+            self.set_logged("deinterlace", self.mpv.set_property("deinterlace", "yes"));
+        }
+        if video.sharpen != self.sharpen {
+            self.sharpen = video.sharpen;
+            self.refresh_shaders()?;
+        }
+        Ok(())
+    }
+
     pub fn apply_video_shaders(&mut self, video: &VideoSettings) -> Result<(), String> {
         self.shader_preset = video.shader_preset;
+        self.sharpen = video.sharpen;
         self.refresh_shaders()
     }
 
@@ -1144,7 +1250,7 @@ impl Player {
             .get_property::<i64>("video-params/h")
             .unwrap_or(0)
             .clamp(0, u32::MAX as i64) as u32;
-        if self.shader_preset != ShaderPreset::Off && height == 0 {
+        if (self.shader_preset != ShaderPreset::Off || self.sharpen) && height == 0 {
             // At FileLoaded the first frame may not be decoded yet; clearing
             // here would drop the preset for the whole file. The
             // video-params/h observer re-runs this once the height is known.
@@ -1154,10 +1260,11 @@ impl Player {
             );
             return Ok(());
         }
-        let paths = crate::shaders::paths(self.shader_preset, height)?;
+        let paths = crate::shaders::paths(self.shader_preset, height, self.sharpen)?;
         log::debug!(
-            "shaders: {} for {}p ({} files)",
+            "shaders: {}{} for {}p ({} files)",
             self.shader_preset.label(),
+            if self.sharpen { " + CAS" } else { "" },
             height,
             paths.len()
         );
@@ -2031,6 +2138,108 @@ mod tests {
         assert_eq!(
             player.get_option("glsl-shaders").as_deref(),
             Some("/tmp/a.glsl,/tmp/b.glsl")
+        );
+    }
+
+    #[test]
+    fn audio_filters_install_replace_and_remove_by_label() {
+        let mut player = Player::new().unwrap();
+        let mut audio = AudioSettings {
+            eq_enabled: true,
+            normalizer: true,
+            normalize_downmix: false,
+            ..Default::default()
+        };
+        audio.eq_bands[0] = 4.0;
+        audio.eq_bands[6] = -2.0;
+        player.apply_audio_filters(&audio);
+        let chain = player.get_option("af").unwrap_or_default();
+        assert!(chain.contains("@cerium-eq"), "{chain}");
+        assert!(chain.contains("equalizer=f=31"), "{chain}");
+        assert!(chain.contains("@cerium-norm"), "{chain}");
+        assert!(chain.contains("dynaudnorm"), "{chain}");
+        assert!(!player
+            .handle()
+            .get_property::<bool>("audio-normalize-downmix")
+            .unwrap());
+
+        // Re-applying the same settings is a no-op, and changing one
+        // filter leaves the other installed.
+        player.apply_audio_filters(&audio);
+        audio.eq_bands[0] = 0.0;
+        player.apply_audio_filters(&audio);
+        let chain = player.get_option("af").unwrap_or_default();
+        assert!(!chain.contains("equalizer=f=31"), "{chain}");
+        assert!(chain.contains("equalizer=f=2000"), "{chain}");
+        assert!(chain.contains("@cerium-norm"), "{chain}");
+
+        // Flat bands install nothing; disabling removes both labels.
+        audio.eq_bands = [0.0; 10];
+        player.apply_audio_filters(&audio);
+        let chain = player.get_option("af").unwrap_or_default();
+        assert!(!chain.contains("@cerium-eq"), "{chain}");
+        assert!(chain.contains("@cerium-norm"), "{chain}");
+        audio.normalizer = false;
+        audio.normalize_downmix = true;
+        player.apply_audio_filters(&audio);
+        let chain = player.get_option("af").unwrap_or_default();
+        assert!(!chain.contains("cerium"), "{chain}");
+        assert!(player
+            .handle()
+            .get_property::<bool>("audio-normalize-downmix")
+            .unwrap());
+    }
+
+    #[test]
+    fn video_filters_reach_a_live_core() {
+        use crate::settings::schema::{DebandStrength, Deinterlace};
+
+        let mut player = Player::new().unwrap();
+        let video = VideoSettings {
+            deband: true,
+            deband_strength: DebandStrength::High,
+            deinterlace: Deinterlace::Auto,
+            sharpen: true,
+            ..Default::default()
+        };
+        player.apply_video_filters(&video).unwrap();
+        assert!(player.handle().get_property::<bool>("deband").unwrap());
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<i64>("deband-threshold")
+                .unwrap(),
+            64
+        );
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<i64>("deband-iterations")
+                .unwrap(),
+            2
+        );
+        // libmpv 0.37 rejects "auto" and the fallback turns it on.
+        assert!(matches!(
+            player
+                .handle()
+                .get_property::<String>("deinterlace")
+                .unwrap()
+                .as_str(),
+            "auto" | "yes"
+        ));
+        // No video yet: CAS defers like a preset instead of clearing.
+        assert_eq!(player.get_option("glsl-shaders").as_deref(), Some(""));
+
+        player
+            .apply_video_filters(&VideoSettings::default())
+            .unwrap();
+        assert!(!player.handle().get_property::<bool>("deband").unwrap());
+        assert_eq!(
+            player
+                .handle()
+                .get_property::<String>("deinterlace")
+                .unwrap(),
+            "no"
         );
     }
 

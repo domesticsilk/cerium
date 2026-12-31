@@ -11,8 +11,9 @@ use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2
 use super::{controls, theme};
 use crate::settings::schema::{PROFILE_LIMIT, PROFILE_NAME_MAX};
 use crate::settings::{
-    AudioBackdrop, FrameRate, Hwdec, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto,
-    SubtitleProfile, SubtitleSettings, Theme, VolumeLimit,
+    Appearance, AudioBackdrop, DebandStrength, Deinterlace, EqPreset, FrameRate, Hwdec,
+    PlayerLayout, ScreenshotFormat, Settings, ShaderPreset, SubtitleAuto, SubtitleProfile,
+    SubtitleSettings, Theme, VolumeLimit, EQ_FREQUENCIES,
 };
 use crate::state::{
     AssOverride, PlaybackState, SubtitleAlignX, SubtitleBorderStyle, SubtitleFallback,
@@ -130,6 +131,8 @@ pub struct SettingsResponse {
     pub restart_now: bool,
     pub check_update: bool,
     pub install_update: bool,
+    pub export_settings: bool,
+    pub import_settings: bool,
     /// Absolute subtitle delay requested from the Synchronization group.
     pub subtitle_delay: Option<f64>,
 }
@@ -154,6 +157,8 @@ pub struct SettingsEditor {
     pending_subtitle_delay: Option<f64>,
     check_update_requested: bool,
     install_update_requested: bool,
+    export_settings_requested: bool,
+    import_settings_requested: bool,
     /// Screenshot-folder picker running on a background thread.
     folder_picker: Option<mpsc::Receiver<Option<PathBuf>>>,
 }
@@ -178,6 +183,8 @@ impl Default for SettingsEditor {
             pending_subtitle_delay: None,
             check_update_requested: false,
             install_update_requested: false,
+            export_settings_requested: false,
+            import_settings_requested: false,
             folder_picker: None,
         }
     }
@@ -471,6 +478,10 @@ impl SettingsEditor {
         self.check_update_requested = false;
         response.install_update = self.install_update_requested;
         self.install_update_requested = false;
+        response.export_settings = self.export_settings_requested;
+        self.export_settings_requested = false;
+        response.import_settings = self.import_settings_requested;
+        self.import_settings_requested = false;
         response
     }
 
@@ -802,6 +813,80 @@ impl SettingsEditor {
                             changed
                         },
                     );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Deband",
+                        "Smooths colour banding in gradients and anime. Costs some GPU.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.video.deband != defaults.video.deband;
+                            let mut changed = toggle(ui, &mut settings.video.deband, "Deband");
+                            if reset(ui, was) {
+                                settings.video.deband = defaults.video.deband;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Deband strength",
+                        "Higher removes more banding and can soften detail.",
+                        Level::Advanced,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.video.deband_strength != defaults.video.deband_strength;
+                            let options = DebandStrength::ALL.map(|value| (value, value.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.video.deband_strength, &options);
+                            if reset(ui, was) {
+                                settings.video.deband_strength = defaults.video.deband_strength;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Deinterlace",
+                        "For interlaced broadcast and DVD sources. Auto detects it.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.video.deinterlace != defaults.video.deinterlace;
+                            let options = Deinterlace::ALL.map(|value| (value, value.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.video.deinterlace, &options);
+                            if reset(ui, was) {
+                                settings.video.deinterlace = defaults.video.deinterlace;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Sharpen (CAS)",
+                        "Contrast-adaptive sharpening after any anime shader. Cheap on the GPU.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.video.sharpen != defaults.video.sharpen;
+                            let mut changed =
+                                toggle(ui, &mut settings.video.sharpen, "Sharpen (CAS)");
+                            if reset(ui, was) {
+                                settings.video.sharpen = defaults.video.sharpen;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
                 }
                 Section::Audio => {
                     if !filter.searching() {
@@ -899,6 +984,150 @@ impl SettingsEditor {
                             changed
                         },
                     );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Equalizer",
+                        "Ten-band equalizer applied to playback audio.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.audio.eq_enabled != defaults.audio.eq_enabled;
+                            let mut changed =
+                                toggle(ui, &mut settings.audio.eq_enabled, "Equalizer");
+                            if reset(ui, was) {
+                                settings.audio.eq_enabled = defaults.audio.eq_enabled;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Equalizer preset",
+                        "Choosing a preset sets the band sliders below.",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.audio.eq_preset != defaults.audio.eq_preset
+                                || settings.audio.eq_bands != defaults.audio.eq_bands;
+                            let options = EqPreset::ALL.map(|preset| (preset, preset.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.audio.eq_preset, &options);
+                            if changed {
+                                settings.audio.eq_bands = settings.audio.eq_preset.bands();
+                            }
+                            if reset(ui, was) {
+                                settings.audio.eq_preset = defaults.audio.eq_preset;
+                                settings.audio.eq_bands = defaults.audio.eq_bands;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    if filter.matches(
+                        "Equalizer bands",
+                        "Per-band gain in decibels, 31 Hz to 16 kHz.",
+                        Level::Expert,
+                    ) {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Equalizer bands")
+                                        .font(theme::sans(13.0))
+                                        .color(theme::foreground()),
+                                );
+                                ui.label(
+                                    RichText::new("Per-band gain in decibels, 31 Hz to 16 kHz.")
+                                        .font(theme::sans(11.5))
+                                        .color(theme::secondary()),
+                                );
+                            });
+                        });
+                        for (index, frequency) in EQ_FREQUENCIES.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let label = if *frequency >= 1000 {
+                                    format!("{}k", frequency / 1000)
+                                } else {
+                                    frequency.to_string()
+                                };
+                                ui.add_sized(
+                                    [36.0, 18.0],
+                                    egui::Label::new(
+                                        RichText::new(label)
+                                            .font(theme::mono(10.5))
+                                            .color(theme::tertiary()),
+                                    ),
+                                );
+                                ui.spacing_mut().slider_width = 220.0;
+                                // The theme makes inactive widgets transparent,
+                                // which would hide the slider rail.
+                                ui.visuals_mut().widgets.inactive.weak_bg_fill =
+                                    theme::hairline_strong();
+                                ui.visuals_mut().widgets.inactive.bg_fill =
+                                    theme::hairline_strong();
+                                let slider = egui::Slider::new(
+                                    &mut settings.audio.eq_bands[index],
+                                    -12.0..=12.0,
+                                )
+                                .show_value(false);
+                                if ui.add(slider).changed() {
+                                    section_changed = true;
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{:+.1} dB",
+                                        settings.audio.eq_bands[index]
+                                    ))
+                                    .font(theme::mono(10.5))
+                                    .color(theme::secondary()),
+                                );
+                            });
+                        }
+                        ui.add_space(6.0);
+                        ui.separator();
+                    }
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Dialogue normalizer",
+                        "Levels quiet dialogue and loud effects (dynamic audio normalization).",
+                        Level::Expert,
+                        None,
+                        |ui| {
+                            let was = settings.audio.normalizer != defaults.audio.normalizer;
+                            let mut changed =
+                                toggle(ui, &mut settings.audio.normalizer, "Dialogue normalizer");
+                            if reset(ui, was) {
+                                settings.audio.normalizer = defaults.audio.normalizer;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Normalize downmix",
+                        "Keeps volume steady when surround audio is mixed to stereo.",
+                        Level::Advanced,
+                        None,
+                        |ui| {
+                            let was = settings.audio.normalize_downmix
+                                != defaults.audio.normalize_downmix;
+                            let mut changed = toggle(
+                                ui,
+                                &mut settings.audio.normalize_downmix,
+                                "Normalize downmix",
+                            );
+                            if reset(ui, was) {
+                                settings.audio.normalize_downmix = defaults.audio.normalize_downmix;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
                 }
                 Section::Subtitles => {
                     let mut delay_request = None;
@@ -960,6 +1189,71 @@ impl SettingsEditor {
                     section_changed |= row(
                         ui,
                         filter,
+                        "Player layout",
+                        // The help line is the selected layout's own
+                        // description, so it updates as the combo changes.
+                        settings.interface.layout.description(),
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.layout != defaults.interface.layout;
+                            let options = PlayerLayout::ALL.map(|layout| (layout, layout.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.interface.layout, &options);
+                            if reset(ui, was) {
+                                settings.interface.layout = defaults.interface.layout;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "macOS traffic lights",
+                        "Applies to the macOS layout. Off uses the normal minimize, maximize and close buttons.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was = settings.interface.macos_traffic_lights
+                                != defaults.interface.macos_traffic_lights;
+                            let mut changed = toggle(
+                                ui,
+                                &mut settings.interface.macos_traffic_lights,
+                                "macOS traffic lights",
+                            );
+                            if reset(ui, was) {
+                                settings.interface.macos_traffic_lights =
+                                    defaults.interface.macos_traffic_lights;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
+                        "Appearance",
+                        "Dark or light variant of the selected theme.",
+                        Level::Standard,
+                        None,
+                        |ui| {
+                            let was =
+                                settings.interface.appearance != defaults.interface.appearance;
+                            let options =
+                                Appearance::ALL.map(|appearance| (appearance, appearance.label()));
+                            let mut changed =
+                                enum_combo(ui, &mut settings.interface.appearance, &options);
+                            if reset(ui, was) {
+                                settings.interface.appearance = defaults.interface.appearance;
+                                changed = true;
+                            }
+                            changed
+                        },
+                    );
+                    section_changed |= row(
+                        ui,
+                        filter,
                         "Theme",
                         "Colour palette for the interface. Playback is unchanged.",
                         Level::Standard,
@@ -1001,7 +1295,7 @@ impl SettingsEditor {
                         ui,
                         filter,
                         "Accent colour",
-                        "Overrides the theme accent. Very dark choices are lightened so labels stay readable.",
+                        "Overrides the theme accent. Choices are adjusted toward black or white so labels stay readable in either appearance.",
                         Level::Standard,
                         None,
                         |ui| {
@@ -1357,6 +1651,39 @@ impl SettingsEditor {
                                     .clicked()
                                 {
                                     self.check_update_requested = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                    }
+
+                    if filter.matches(
+                        "Settings backup",
+                        "Export or import all settings, profiles and shortcuts as JSON.",
+                        Level::Standard,
+                    ) {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Settings backup")
+                                        .font(theme::sans(13.0))
+                                        .color(theme::foreground()),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Export or import all settings, profiles and shortcuts as JSON.",
+                                    )
+                                    .font(theme::sans(11.5))
+                                    .color(theme::secondary()),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Import…").clicked() {
+                                    self.import_settings_requested = true;
+                                }
+                                if ui.button("Export…").clicked() {
+                                    self.export_settings_requested = true;
                                 }
                             });
                         });
@@ -2346,7 +2673,16 @@ fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
         }
     }
     let painter = ui.painter_at(rect);
+    // A fake video frame, so the scene stays dark in either appearance:
+    // subtitle colours are chosen against picture, not against the page.
+    // The hairline keeps the frame's edge defined on a light page.
     painter.rect_filled(rect, 8.0, Color32::from_rgb(16, 18, 22));
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0, theme::hairline()),
+        StrokeKind::Inside,
+    );
     let scene = rect.shrink(2.0);
     let split = scene.width() * 0.38;
     painter.rect_filled(
@@ -3328,7 +3664,9 @@ fn level_selector(ui: &mut Ui, level: &mut Level, enabled: bool) -> bool {
                 let color = if enabled {
                     theme::secondary().lerp_to_gamma(theme::accent(), selected_t)
                 } else {
-                    theme::tertiary()
+                    // Tertiary on the sunken track falls below 4.5:1 in the
+                    // light palettes; secondary stays readable while searching.
+                    theme::secondary()
                 };
                 ui.painter().text(
                     rect.center(),
@@ -3770,6 +4108,29 @@ mod tests {
             assert!(origin.x >= rect.left(), "{align_x:?} left");
             assert!(origin.x + block.x <= rect.right(), "{align_x:?} right");
         }
+    }
+
+    #[test]
+    fn interface_pickers_have_a_label_and_description_for_every_option() {
+        // The Interface rows render these directly: combo labels, and the
+        // selected layout's description as the row help.
+        let mut labels: Vec<&str> = PlayerLayout::ALL
+            .iter()
+            .map(|layout| layout.label())
+            .collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), PlayerLayout::ALL.len());
+        for layout in PlayerLayout::ALL {
+            assert!(!layout.description().is_empty(), "{}", layout.label());
+        }
+        for appearance in Appearance::ALL {
+            assert!(!appearance.label().is_empty());
+        }
+        let defaults = Settings::default();
+        assert_eq!(defaults.interface.layout, PlayerLayout::Classic);
+        assert_eq!(defaults.interface.appearance, Appearance::Dark);
+        assert!(defaults.interface.macos_traffic_lights);
     }
 
     #[test]

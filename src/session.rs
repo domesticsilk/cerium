@@ -5,11 +5,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bookmarks::{Bookmark, BookmarkAddOutcome, BookmarkKey, BookmarkStore};
 use crate::settings::store::write_atomic;
 
 pub const SESSION_SCHEMA_VERSION: u32 = 1;
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
-const SESSION_MAX_BYTES: usize = 1024 * 1024;
+// Bookmarks (capped in bookmarks.rs) are the bulk of a large session; the
+// cap stays well above their worst case so a full store still loads.
+const SESSION_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESUME_ENTRIES: usize = 500;
 const MAX_SYNC_ENTRIES: usize = 500;
 const MAX_RECENT_ENTRIES: usize = 50;
@@ -22,6 +25,10 @@ pub struct Session {
     pub resume: BTreeMap<String, ResumeEntry>,
     /// Per-file audio and subtitle delay, keyed by canonical path.
     pub sync: BTreeMap<String, SyncEntry>,
+    /// Per-file scene bookmarks. Missing in older session files, which
+    /// load with an empty store via the struct-level `serde(default)`.
+    #[serde(default)]
+    pub bookmarks: BookmarkStore,
     pub playlist: Vec<String>,
     pub playlist_index: usize,
     pub window: Option<WindowGeometry>,
@@ -35,6 +42,7 @@ impl Default for Session {
             recent: Vec::new(),
             resume: BTreeMap::new(),
             sync: BTreeMap::new(),
+            bookmarks: BookmarkStore::default(),
             playlist: Vec::new(),
             playlist_index: 0,
             window: None,
@@ -57,7 +65,7 @@ pub struct RecentFile {
 /// Canonical path as stored in the session. On Windows `canonicalize`
 /// returns a `\\?\` verbatim path; strip it so recents, resume keys and the
 /// player all see the ordinary `C:\...` spelling.
-fn path_key(canonical: &Path) -> String {
+pub(crate) fn path_key(canonical: &Path) -> String {
     let text = canonical.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -68,7 +76,7 @@ fn path_key(canonical: &Path) -> String {
     }
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -111,7 +119,7 @@ pub struct SyncEntry {
     pub last_used: u64,
 }
 
-fn modified_secs(metadata: &std::fs::Metadata) -> Option<u64> {
+pub(crate) fn modified_secs(metadata: &std::fs::Metadata) -> Option<u64> {
     metadata
         .modified()
         .ok()
@@ -200,7 +208,11 @@ fn read_capped(path: &Path) -> Result<Option<String>, String> {
         .read_to_end(&mut bytes)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     if bytes.len() > SESSION_MAX_BYTES {
-        return Err(format!("{} is larger than 1 MiB", path.display()));
+        return Err(format!(
+            "{} is larger than {} MiB",
+            path.display(),
+            SESSION_MAX_BYTES / (1024 * 1024)
+        ));
     }
     String::from_utf8(bytes)
         .map(Some)
@@ -303,6 +315,7 @@ impl Session {
             entry.sub_delay = clamp_delay(entry.sub_delay);
         }
         evict_oldest(&mut self.sync, MAX_SYNC_ENTRIES, |entry| entry.last_used);
+        self.bookmarks.sanitize();
     }
 
     pub fn set_playlist(&mut self, paths: &[PathBuf], index: usize) {
@@ -441,6 +454,36 @@ impl Session {
         (clamp_delay(entry.audio_delay), clamp_delay(entry.sub_delay))
     }
 
+    /// The file's bookmarks, sorted by position. Deriving the key
+    /// canonicalizes and stats, so per-frame rendering should keep a
+    /// [`BookmarkKey`] from when the file opened and call
+    /// `bookmarks.for_file(&key)` instead.
+    pub fn bookmarks_for(&self, path: &Path) -> &[Bookmark] {
+        match BookmarkKey::from_path(path) {
+            Some(key) => self.bookmarks.for_file(&key),
+            None => &[],
+        }
+    }
+
+    pub fn add_bookmark(&mut self, path: &Path, position: f64, note: &str) -> BookmarkAddOutcome {
+        match BookmarkKey::from_path(path) {
+            Some(key) => self.bookmarks.add(&key, position, note),
+            None => BookmarkAddOutcome::Rejected,
+        }
+    }
+
+    pub fn remove_bookmark(&mut self, path: &Path, index: usize) -> Option<Bookmark> {
+        let key = BookmarkKey::from_path(path)?;
+        self.bookmarks.remove(&key, index)
+    }
+
+    pub fn clear_bookmarks_for(&mut self, path: &Path) -> bool {
+        match BookmarkKey::from_path(path) {
+            Some(key) => self.bookmarks.clear_file(&key),
+            None => false,
+        }
+    }
+
     pub fn set_last_dir(&mut self, path: &Path) {
         let dir = if path.is_dir() {
             path
@@ -452,6 +495,8 @@ impl Session {
         }
     }
 
+    /// Bookmarks are user-authored, not history, so they survive this;
+    /// `bookmarks.clear()` is the explicit way to drop them all.
     pub fn clear_history(&mut self) {
         self.recent.clear();
         self.resume.clear();
@@ -685,6 +730,61 @@ mod tests {
         assert_eq!(session.recent[0].path, "/media/old.mkv");
         assert_eq!(session.recent[0].duration, None);
         assert_eq!(session.last_dir, None);
+    }
+
+    #[test]
+    fn an_old_session_without_bookmarks_still_loads_and_then_saves_them() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[[recent]]\npath = \"/media/old.mkv\"\nsize = 4\n",
+        )
+        .unwrap();
+        let mut session = Session::load(&path);
+        assert_eq!(session.recent[0].path, "/media/old.mkv");
+        assert!(session.bookmarks.is_empty());
+
+        let clip = file(dir.path(), "clip.mkv", b"0123456789");
+        assert_eq!(
+            session.add_bookmark(&clip, 42.5, "scene"),
+            crate::bookmarks::BookmarkAddOutcome::Added(0)
+        );
+        assert_eq!(session.bookmarks_for(&clip).len(), 1);
+        session.save(&path).unwrap();
+        let loaded = Session::load(&path);
+        assert_eq!(loaded.bookmarks_for(&clip), session.bookmarks_for(&clip));
+        assert_eq!(loaded.bookmarks_for(&clip)[0].note, "scene");
+        assert!(loaded.bookmarks_for(&clip)[0].created > 0);
+        // Removing through the path API empties the store again.
+        let mut loaded = loaded;
+        assert!(loaded.remove_bookmark(&clip, 0).is_some());
+        assert!(loaded.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_bookmarks_section_starts_the_session_empty() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[bookmarks]\nfiles = \"not a table\"\n",
+        )
+        .unwrap();
+        assert_eq!(Session::load(&path), Session::default());
+        assert!(dir.path().join("session.toml.corrupt").exists());
+    }
+
+    #[test]
+    fn clear_history_keeps_bookmarks() {
+        let dir = tempdir().unwrap();
+        let clip = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.add_bookmark(&clip, 10.0, "keep me");
+        session.clear_history();
+        assert_eq!(session.bookmarks_for(&clip).len(), 1);
+        assert!(session.clear_bookmarks_for(&clip));
+        assert!(session.bookmarks.is_empty());
     }
 
     #[test]

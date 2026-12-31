@@ -6,7 +6,7 @@ use egui::{
     Visuals,
 };
 
-use crate::settings::Theme;
+use crate::settings::{Appearance, Theme};
 
 /// Every colour a theme can change. Kept as plain data so palettes can be
 /// contrast-tested in parallel without touching global state.
@@ -14,6 +14,7 @@ use crate::settings::Theme;
 pub struct Palette {
     pub theme: Theme,
     pub name: &'static str,
+    pub light: bool,
     pub background: Color32,
     pub surface: Color32,
     pub raised: Color32,
@@ -35,10 +36,11 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub const PALETTES: [Palette; 6] = [
+pub const PALETTES: [Palette; 14] = [
     Palette {
         theme: Theme::Cerium,
         name: "Cerium",
+        light: false,
         background: rgb(10, 11, 12),
         surface: rgb(20, 21, 23),
         raised: rgb(27, 28, 30),
@@ -58,6 +60,7 @@ pub const PALETTES: [Palette; 6] = [
     Palette {
         theme: Theme::Gruvbox,
         name: "Gruvbox",
+        light: false,
         background: rgb(40, 40, 40),
         surface: rgb(50, 48, 47),
         raised: rgb(60, 56, 54),
@@ -77,6 +80,7 @@ pub const PALETTES: [Palette; 6] = [
     Palette {
         theme: Theme::Nord,
         name: "Nord",
+        light: false,
         background: rgb(46, 52, 64),
         surface: rgb(59, 66, 82),
         raised: rgb(67, 76, 94),
@@ -96,6 +100,7 @@ pub const PALETTES: [Palette; 6] = [
     Palette {
         theme: Theme::CatppuccinMocha,
         name: "Catppuccin Mocha",
+        light: false,
         background: rgb(30, 30, 46),
         surface: rgb(49, 50, 68),
         raised: rgb(69, 71, 90),
@@ -115,6 +120,7 @@ pub const PALETTES: [Palette; 6] = [
     Palette {
         theme: Theme::TokyoNight,
         name: "Tokyo Night",
+        light: false,
         background: rgb(26, 27, 38),
         surface: rgb(36, 40, 59),
         raised: rgb(47, 51, 77),
@@ -134,6 +140,7 @@ pub const PALETTES: [Palette; 6] = [
     Palette {
         theme: Theme::Dracula,
         name: "Dracula",
+        light: false,
         background: rgb(40, 42, 54),
         surface: rgb(52, 55, 70),
         raised: rgb(66, 70, 87),
@@ -149,6 +156,166 @@ pub const PALETTES: [Palette; 6] = [
         accent_soft: rgb(58, 53, 80),
         danger: rgb(255, 122, 122),
         danger_soft: rgb(69, 36, 42),
+    },
+    Palette {
+        theme: Theme::Material,
+        name: "Material",
+        light: false,
+        background: rgb(20, 18, 24),
+        surface: rgb(33, 31, 38),
+        raised: rgb(43, 41, 48),
+        sunken: rgb(15, 13, 19),
+        foreground: rgb(230, 224, 233),
+        secondary: rgb(202, 196, 208),
+        tertiary: rgb(171, 164, 184),
+        hairline: rgb(73, 69, 79),
+        hairline_strong: rgb(95, 90, 104),
+        accent: rgb(208, 188, 255),
+        accent_hover: rgb(221, 205, 255),
+        accent_pressed: rgb(188, 163, 242),
+        accent_soft: rgb(56, 42, 84),
+        danger: rgb(255, 180, 171),
+        danger_soft: rgb(72, 36, 34),
+    },
+    Palette {
+        theme: Theme::Cerium,
+        name: "Cerium Light",
+        light: true,
+        background: rgb(250, 248, 243),
+        surface: rgb(255, 254, 250),
+        raised: rgb(242, 239, 231),
+        sunken: rgb(238, 235, 227),
+        foreground: rgb(32, 30, 26),
+        secondary: rgb(92, 89, 80),
+        tertiary: rgb(110, 106, 96),
+        hairline: rgb(222, 218, 207),
+        hairline_strong: rgb(198, 193, 179),
+        accent: rgb(146, 102, 12),
+        accent_hover: rgb(128, 88, 8),
+        accent_pressed: rgb(112, 76, 6),
+        accent_soft: rgb(252, 244, 222),
+        danger: rgb(176, 52, 36),
+        danger_soft: rgb(250, 226, 219),
+    },
+    Palette {
+        theme: Theme::Gruvbox,
+        name: "Gruvbox Light",
+        light: true,
+        background: rgb(251, 241, 199),
+        surface: rgb(249, 245, 215),
+        raised: rgb(242, 229, 188),
+        sunken: rgb(235, 219, 178),
+        foreground: rgb(60, 56, 54),
+        secondary: rgb(102, 92, 84),
+        tertiary: rgb(112, 100, 88),
+        hairline: rgb(213, 196, 161),
+        hairline_strong: rgb(189, 174, 147),
+        accent: rgb(157, 92, 0),
+        accent_hover: rgb(140, 80, 0),
+        accent_pressed: rgb(120, 66, 0),
+        accent_soft: rgb(250, 240, 210),
+        danger: rgb(175, 38, 28),
+        danger_soft: rgb(242, 210, 196),
+    },
+    Palette {
+        theme: Theme::Nord,
+        name: "Nord Light",
+        light: true,
+        background: rgb(236, 239, 244),
+        surface: rgb(255, 255, 255),
+        raised: rgb(229, 233, 240),
+        sunken: rgb(216, 222, 233),
+        foreground: rgb(46, 52, 64),
+        secondary: rgb(76, 86, 106),
+        tertiary: rgb(94, 105, 126),
+        hairline: rgb(203, 211, 224),
+        hairline_strong: rgb(170, 180, 196),
+        accent: rgb(40, 102, 124),
+        accent_hover: rgb(34, 90, 110),
+        accent_pressed: rgb(28, 76, 94),
+        accent_soft: rgb(208, 228, 236),
+        danger: rgb(172, 44, 52),
+        danger_soft: rgb(244, 214, 216),
+    },
+    Palette {
+        theme: Theme::CatppuccinMocha,
+        name: "Catppuccin Latte",
+        light: true,
+        background: rgb(239, 241, 245),
+        surface: rgb(255, 255, 255),
+        raised: rgb(230, 233, 239),
+        sunken: rgb(220, 224, 232),
+        foreground: rgb(76, 79, 105),
+        secondary: rgb(92, 95, 119),
+        tertiary: rgb(98, 101, 122),
+        hairline: rgb(204, 208, 218),
+        hairline_strong: rgb(172, 176, 190),
+        accent: rgb(114, 60, 196),
+        accent_hover: rgb(100, 48, 176),
+        accent_pressed: rgb(86, 40, 154),
+        accent_soft: rgb(226, 214, 248),
+        danger: rgb(196, 28, 72),
+        danger_soft: rgb(248, 214, 226),
+    },
+    Palette {
+        theme: Theme::TokyoNight,
+        name: "Tokyo Night Day",
+        light: true,
+        background: rgb(225, 226, 231),
+        surface: rgb(238, 239, 244),
+        raised: rgb(214, 216, 226),
+        sunken: rgb(200, 203, 216),
+        foreground: rgb(52, 59, 88),
+        secondary: rgb(80, 88, 122),
+        tertiary: rgb(84, 92, 124),
+        hairline: rgb(190, 194, 210),
+        hairline_strong: rgb(160, 165, 190),
+        accent: rgb(52, 92, 196),
+        accent_hover: rgb(44, 80, 174),
+        accent_pressed: rgb(36, 68, 150),
+        accent_soft: rgb(222, 230, 250),
+        danger: rgb(180, 32, 62),
+        danger_soft: rgb(244, 208, 218),
+    },
+    Palette {
+        theme: Theme::Dracula,
+        name: "Alucard",
+        light: true,
+        background: rgb(255, 251, 235),
+        surface: rgb(255, 255, 248),
+        raised: rgb(244, 238, 218),
+        sunken: rgb(238, 230, 206),
+        foreground: rgb(31, 31, 31),
+        secondary: rgb(92, 86, 74),
+        tertiary: rgb(110, 103, 88),
+        hairline: rgb(224, 216, 192),
+        hairline_strong: rgb(196, 186, 158),
+        accent: rgb(104, 62, 186),
+        accent_hover: rgb(90, 50, 166),
+        accent_pressed: rgb(76, 40, 144),
+        accent_soft: rgb(230, 218, 248),
+        danger: rgb(186, 32, 48),
+        danger_soft: rgb(248, 218, 220),
+    },
+    Palette {
+        theme: Theme::Material,
+        name: "Material Light",
+        light: true,
+        background: rgb(254, 247, 255),
+        surface: rgb(243, 237, 247),
+        raised: rgb(236, 230, 240),
+        sunken: rgb(228, 220, 234),
+        foreground: rgb(29, 25, 43),
+        secondary: rgb(73, 69, 79),
+        tertiary: rgb(96, 91, 105),
+        hairline: rgb(202, 196, 208),
+        hairline_strong: rgb(171, 164, 184),
+        accent: rgb(103, 80, 164),
+        accent_hover: rgb(90, 68, 146),
+        accent_pressed: rgb(77, 57, 128),
+        accent_soft: rgb(234, 221, 255),
+        danger: rgb(186, 26, 26),
+        danger_soft: rgb(255, 218, 214),
     },
 ];
 
@@ -177,10 +344,10 @@ fn active() -> &'static Palette {
 }
 
 /// Select the palette and optional custom accent; `apply` must follow.
-pub fn set_theme(theme: Theme, custom_accent: Option<&str>) {
+pub fn set_theme(theme: Theme, appearance: Appearance, custom_accent: Option<&str>) {
     let index = PALETTES
         .iter()
-        .position(|palette| palette.theme == theme)
+        .position(|palette| palette.theme == theme && palette.light == appearance.is_light())
         .unwrap_or(0);
     let palette = &PALETTES[index];
     let (accent, hover, pressed, soft) =
@@ -212,7 +379,12 @@ fn readable_on(palette: &Palette, color: Color32) -> Color32 {
         if contrast(color, palette.background) >= 4.5 && contrast(color, palette.surface) >= 4.5 {
             break;
         }
-        color = mix(color, Color32::WHITE, 0.08);
+        let toward = if palette.light {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        color = mix(color, toward, 0.08);
     }
     color
 }
@@ -227,10 +399,15 @@ fn resolve_accents(
     match custom {
         Some(color) => {
             let accent = readable_on(palette, color);
+            let (hover_toward, pressed_toward) = if palette.light {
+                (Color32::BLACK, Color32::WHITE)
+            } else {
+                (Color32::WHITE, Color32::BLACK)
+            };
             (
                 accent,
-                mix(accent, Color32::WHITE, 0.12),
-                mix(accent, Color32::BLACK, 0.12),
+                mix(accent, hover_toward, 0.12),
+                mix(accent, pressed_toward, 0.12),
                 mix(accent, palette.background, 0.85),
             )
         }
@@ -306,6 +483,43 @@ pub fn danger() -> Color32 {
 
 pub fn danger_soft() -> Color32 {
     active().danger_soft
+}
+
+pub fn is_light() -> bool {
+    active().light
+}
+
+/// Text/icon colour for chrome painted directly over the picture (no panel
+/// behind it). The scrim under it is dark in dark mode and light in light
+/// mode, so this follows the palette foreground either way.
+pub fn on_video() -> Color32 {
+    active().foreground
+}
+
+/// Translucent panel fill for floating chrome (island, glass, macOS,
+/// fluent, mini, ambient, material): surface with alpha so the picture
+/// stays present underneath without a backdrop blur egui cannot do.
+pub fn panel_alpha(alpha: u8) -> Color32 {
+    let c = active().surface;
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// Hover wash that works on both appearances (white on dark, black on light).
+pub fn hover_wash() -> Color32 {
+    if active().light {
+        Color32::from_black_alpha(18)
+    } else {
+        Color32::from_white_alpha(24)
+    }
+}
+
+/// Hairline over the picture / on translucent panels.
+pub fn edge() -> Color32 {
+    if active().light {
+        Color32::from_black_alpha(36)
+    } else {
+        Color32::from_white_alpha(40)
+    }
 }
 
 pub const SPACE_1: f32 = 4.0;
@@ -415,7 +629,11 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    let mut visuals = Visuals::dark();
+    let mut visuals = if is_light() {
+        Visuals::light()
+    } else {
+        Visuals::dark()
+    };
     visuals.window_fill = surface();
     visuals.panel_fill = background();
     visuals.extreme_bg_color = sunken();
@@ -429,7 +647,7 @@ pub fn apply(ctx: &egui::Context) {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(170),
+        color: Color32::from_black_alpha(if is_light() { 70 } else { 170 }),
     };
     visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -443,7 +661,11 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
 
-    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_theme(if is_light() {
+        egui::ThemePreference::Light
+    } else {
+        egui::ThemePreference::Dark
+    });
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
         style.spacing.item_spacing = egui::vec2(SPACE_2, SPACE_1 + 2.0);
@@ -586,6 +808,22 @@ mod tests {
     fn foreground_on_accent_is_not_used_for_text() {
         assert!(contrast(foreground(), accent()) < 4.5);
         assert!(contrast(background(), accent()) >= 4.5);
+    }
+
+    #[test]
+    fn every_theme_family_has_dark_and_light_palettes() {
+        for theme in Theme::ALL {
+            assert!(
+                PALETTES.iter().any(|p| p.theme == theme && !p.light),
+                "{} dark",
+                theme.label()
+            );
+            assert!(
+                PALETTES.iter().any(|p| p.theme == theme && p.light),
+                "{} light",
+                theme.label()
+            );
+        }
     }
 
     #[test]

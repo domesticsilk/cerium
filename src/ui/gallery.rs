@@ -181,6 +181,14 @@ pub fn gallery_ui(ui: &mut Ui) {
                             let (rect, _) =
                                 ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
                             ui.painter().rect_filled(rect, 4.0, bg);
+                            // Surface/background swatches are near-white on
+                            // a light page; the hairline keeps them bounded.
+                            ui.painter().rect_stroke(
+                                rect,
+                                4.0,
+                                Stroke::new(1.0, theme::hairline()),
+                                StrokeKind::Inside,
+                            );
                             ui.painter().circle_filled(rect.center(), 5.0, fg);
                             ui.label(
                                 RichText::new(format!("{ratio:.1}:1"))

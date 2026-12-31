@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Cerium
+GenericName=Media Player
+Comment=Play local video and audio files
+Exec=cerium %F
+TryExec=cerium
+Icon=cerium
+Terminal=false
+Categories=AudioVideo;Player;Video;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/x-m4v;video/mpeg;video/mp2t;video/x-flv;video/x-ms-wmv;video/ogg;video/3gpp;video/x-ms-asf;audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/x-wav;audio/wav;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/x-matroska;audio/ac3;audio/vnd.dts;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/x-aiff;audio/x-mpegurl;application/vnd.apple.mpegurl;
+Keywords=video;audio;player;film;movie;music;mpv;subtitles;
+StartupWMClass=cerium
