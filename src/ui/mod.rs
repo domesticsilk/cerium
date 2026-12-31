@@ -129,6 +129,30 @@ fn panel_fade(ctx: &egui::Context, name: &str, open: bool) -> f32 {
     motion(ctx, Id::unique(name).with("fade-in"), open, 0.18)
 }
 
+/// Shared modal frame: skin radius/alpha in every ecosystem panel.
+fn modal_frame(fade_in: f32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fade(theme::panel_alpha(theme::skin().menu_alpha), fade_in))
+        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
+        .corner_radius(egui::CornerRadius::same(
+            (theme::radius() + 2.0).round() as u8
+        ))
+        .inner_margin(egui::Margin::same(20))
+}
+
+/// Modal content width: preferred cap, but never wider than the window
+/// (the old 320pt floor overflowed the 360pt minimum window once the
+/// 40pt of frame margin was added).
+pub(crate) fn modal_width(ctx: &egui::Context, cap: f32) -> f32 {
+    modal_width_for(ctx.content_rect().width(), cap)
+}
+
+fn modal_width_for(window_width: f32, cap: f32) -> f32 {
+    (window_width - 72.0)
+        .clamp(200.0, cap)
+        .min(window_width - 56.0)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WindowButton {
     Pin,
@@ -172,6 +196,13 @@ fn stage_rect(area: Rect) -> Rect {
         egui::pos2(area.left() + 24.0, area.top() + TITLE_BAR),
         egui::pos2(area.right() - 24.0, area.bottom() - FOOTER),
     )
+}
+
+/// Whether a click on the picture may toggle play/fullscreen. While any
+/// popup/menu is open the click's job is to dismiss it; while a modal is
+/// up the picture is not interactive at all.
+fn surface_click_toggles(popup_open: bool, modal_open: bool) -> bool {
+    !popup_open && !modal_open
 }
 
 fn video_click_rect(area: Rect) -> Rect {
@@ -405,8 +436,9 @@ fn window_buttons(
         return;
     }
     let painter = ui.painter().clone();
-    if theme::is_light() {
+    if theme::is_light() && !theme::skin().omarchy {
         // Dark icons vanish over a dark letterbox; back the group with a chip.
+        // Omarchy's own bar is already light, so no chip there.
         let count = window_buttons_for(pin_supported).len();
         let chip = Rect::from_min_max(
             egui::pos2(
@@ -415,10 +447,15 @@ fn window_buttons(
             ),
             egui::pos2(area.right() - 4.0, area.top() + WINDOW_BUTTON - 4.0),
         );
-        painter.rect_filled(chip, 16.0, fade(theme::panel_alpha(225), opacity));
+        painter.rect_filled(
+            chip,
+            theme::radius_lg(),
+            fade(theme::panel_alpha(225), opacity),
+        );
+        theme::frost(&painter, chip, theme::radius_lg(), opacity, 0.0);
         painter.rect_stroke(
             chip,
-            16.0,
+            theme::radius_lg(),
             Stroke::new(1.0, fade(theme::edge(), opacity)),
             StrokeKind::Inside,
         );
@@ -448,7 +485,11 @@ fn window_buttons(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if kind == WindowButton::Pin && pinned {
-            painter.rect_filled(rect, 0.0, fade(theme::accent_soft(), opacity));
+            painter.rect_filled(
+                rect,
+                theme::radius_sm(),
+                fade(theme::accent_soft(), opacity),
+            );
         }
         let press = motion(
             ui.ctx(),
@@ -464,7 +505,7 @@ fn window_buttons(
             };
             painter.rect_filled(
                 rect.shrink(press * 2.0),
-                0.0,
+                theme::radius_sm(),
                 fade(background, opacity * hover),
             );
         }
@@ -621,12 +662,18 @@ fn pin_button(ui: &mut Ui, area: Rect, pinned: bool, opacity: f32, callbacks: &m
         0.12,
     );
     if hover > 0.01 {
-        ui.painter()
-            .rect_filled(rect, 0.0, fade(theme::hover_wash(), opacity * hover));
+        ui.painter().rect_filled(
+            rect,
+            theme::radius_sm(),
+            fade(theme::hover_wash(), opacity * hover),
+        );
     }
     if pinned {
-        ui.painter()
-            .rect_filled(rect, 0.0, fade(theme::accent_soft(), opacity));
+        ui.painter().rect_filled(
+            rect,
+            theme::radius_sm(),
+            fade(theme::accent_soft(), opacity),
+        );
     }
     let color = if pinned {
         theme::accent()
@@ -789,7 +836,7 @@ pub fn root_ui(
     // window; buttons added later keep their own clicks and drags.
     if !fullscreen && !matches!(view, View::Video | View::AudioOnly) {
         let surface = ui.interact(area, ui.scope_id().with("surface-drag"), Sense::drag());
-        if surface.drag_started() {
+        if surface.drag_started() && !egui::Popup::is_any_open(&ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
     }
@@ -799,6 +846,9 @@ pub fn root_ui(
             ui.painter().add(session.paint(area));
         }
     }
+    // Frosted skins sample the video texture; without a video surface
+    // they keep their translucent fills.
+    crate::render::set_frost_context(if video_surface { render } else { None }, area);
 
     // A file is hovering: replace the whole window with the drop target so no
     // control sits under a drop it cannot accept.
@@ -890,11 +940,15 @@ pub fn root_ui(
                 egui::pos2(area.left() + 12.0, area.top() + 6.0 - (1.0 - opacity) * 8.0),
                 Vec2::new(width + 24.0, 28.0),
             );
-            ui.painter()
-                .rect_filled(chip, 14.0, fade(theme::panel_alpha(225), opacity));
+            ui.painter().rect_filled(
+                chip,
+                theme::radius_lg(),
+                fade(theme::panel_alpha(225), opacity),
+            );
+            theme::frost(ui.painter(), chip, theme::radius_lg(), opacity, 0.0);
             ui.painter().rect_stroke(
                 chip,
-                14.0,
+                theme::radius_lg(),
                 Stroke::new(1.0, fade(theme::edge(), opacity)),
                 StrokeKind::Inside,
             );
@@ -919,15 +973,22 @@ pub fn root_ui(
             ui.scope_id().with("video-click"),
             Sense::click_and_drag(),
         );
-        if click.drag_started() && !fullscreen {
+        // A click that dismisses an open menu/popup (or lands while a
+        // modal is up) only closes it; it must not also toggle play,
+        // fullscreen, or start a window drag.
+        let dismissing = !surface_click_toggles(
+            egui::Popup::is_any_open(&ctx),
+            !ctx.memory(|memory| memory.allows_interaction(ui.layer_id())),
+        );
+        if click.drag_started() && !fullscreen && !dismissing {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         let center_clicked = layouts::wants_center_transport(layout)
             && controls::center_transport(ui, stage.center(), state.playing, opacity, callbacks);
-        if click.clicked() && !center_clicked {
+        if click.clicked() && !center_clicked && !dismissing {
             (callbacks.on_toggle_play)();
         }
-        if click.double_clicked() && !center_clicked {
+        if click.double_clicked() && !center_clicked && !dismissing {
             (callbacks.on_fullscreen)();
         }
         surface_menu(
@@ -947,10 +1008,14 @@ pub fn root_ui(
             ui.scope_id().with("audio-background"),
             Sense::click_and_drag(),
         );
-        if background.drag_started() && !fullscreen {
+        let dismissing = !surface_click_toggles(
+            egui::Popup::is_any_open(&ctx),
+            !ctx.memory(|memory| memory.allows_interaction(ui.layer_id())),
+        );
+        if background.drag_started() && !fullscreen && !dismissing {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        if background.double_clicked() {
+        if background.double_clicked() && !dismissing {
             (callbacks.on_fullscreen)();
         }
         audio::audio_view(
@@ -981,6 +1046,28 @@ pub fn root_ui(
         empty_state(ui, area, callbacks, recents);
     } else {
         error_state(ui, area, state, callbacks, keep_frame);
+    }
+
+    // Title drag registers before layout chrome so top-bar controls
+    // (Omarchy waybar modules) stay clickable; empty title area drags.
+    if !fullscreen {
+        let drag = ui.interact(
+            title_drag_rect(area, button_count),
+            ui.scope_id().with("title-bar"),
+            Sense::click_and_drag(),
+        );
+        if drag.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if drag.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if drag.drag_started() && !egui::Popup::is_any_open(&ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() && !egui::Popup::is_any_open(&ctx) {
+            (callbacks.on_maximize)();
+        }
     }
 
     if view == View::Video {
@@ -1015,33 +1102,15 @@ pub fn root_ui(
         }
     }
 
-    playback_flash(ui, area, state, view == View::Video);
     volume_osd(ui, area, state, view == View::Video);
 
     if let Some(notice) = &state.notice {
-        if matches!(view, View::Video | View::AudioOnly | View::Empty) {
-            notice_chip(ui, area, notice);
-        }
+        // Every view: startup notices land during Loading, and one
+        // suppressed there would surface stale (or never) afterwards.
+        notice_chip(ui, area, notice, state.notice_id);
     }
 
     if !fullscreen {
-        let drag = ui.interact(
-            title_drag_rect(area, button_count),
-            ui.scope_id().with("title-bar"),
-            Sense::click_and_drag(),
-        );
-        if drag.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::Grab);
-        }
-        if drag.dragged() {
-            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-        if drag.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if drag.double_clicked() {
-            (callbacks.on_maximize)();
-        }
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         // Top chrome slides up as it fades; hit rects translate with the
         // paint so clicks still land on the drawn buttons.
@@ -1094,7 +1163,7 @@ fn delay_menu(
         &format!("{name} {}", crate::session::format_delay(value)),
         false,
         |ui| {
-            ui.set_width(190.0);
+            ui.set_width(controls::popup_width(ui, 190.0));
             for (text, delta) in [("-0.5 s", -0.5), ("-0.1 s", -0.1)] {
                 if controls::menu_row(ui, text, false) {
                     callback(delta);
@@ -1131,7 +1200,8 @@ fn surface_menu(
     let fade_in = controls::popup_fade(&response.ctx, response);
     egui::Popup::context_menu(response).show(|ui| {
         ui.set_opacity(fade_in);
-        ui.set_width(190.0);
+        ui.set_width(controls::popup_width(ui, 190.0));
+        let frost = controls::frost_popup(ui);
         ui.spacing_mut().button_padding = egui::vec2(20.0, 4.0);
         // On a music-sized window the full menu is taller than the window;
         // scroll it rather than letting it run off the edge.
@@ -1164,7 +1234,7 @@ fn surface_menu(
                 controls::track_menus(ui, state, callbacks);
                 if state.has_video {
                     controls::submenu_row(ui, "Video", false, |ui| {
-                        ui.set_width(200.0);
+                        ui.set_width(controls::popup_width(ui, 200.0));
                         if controls::menu_row(ui, "Rotate 90° right", state.rotation != 0) {
                             (callbacks.on_rotate)();
                             ui.close();
@@ -1178,7 +1248,7 @@ fn surface_menu(
                             ui.close();
                         }
                         controls::submenu_row(ui, "Aspect ratio", false, |ui| {
-                            ui.set_width(160.0);
+                            ui.set_width(controls::popup_width(ui, 160.0));
                             for aspect in AspectMode::ALL {
                                 if controls::menu_row(ui, aspect.label(), state.aspect == *aspect) {
                                     (callbacks.on_aspect)(*aspect);
@@ -1187,7 +1257,7 @@ fn surface_menu(
                             }
                         });
                         controls::submenu_row(ui, "Crop", false, |ui| {
-                            ui.set_width(160.0);
+                            ui.set_width(controls::popup_width(ui, 160.0));
                             for crop in AspectMode::ALL {
                                 let label = if *crop == AspectMode::Auto {
                                     "Off"
@@ -1210,7 +1280,7 @@ fn surface_menu(
                     controls::shader_menu(ui, shader_preset, &mut *callbacks.on_shader_preset);
                 });
                 controls::submenu_row(ui, "A–B loop", false, |ui| {
-                    ui.set_width(160.0);
+                    ui.set_width(controls::popup_width(ui, 160.0));
                     if controls::menu_row(ui, "Set A", state.loop_a.is_some()) {
                         (callbacks.on_loop_ab_start)();
                         ui.close();
@@ -1313,6 +1383,7 @@ fn surface_menu(
                     ui.close();
                 }
             });
+        controls::frost_popup_finish(ui, frost, fade_in);
     });
 }
 
@@ -1396,16 +1467,13 @@ pub fn about_panel(
     if !*open {
         return;
     }
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let modal = egui::Modal::new(Id::unique("cerium-about"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 520.0));
+            ui.set_width(modal_width(ui.ctx(), 520.0));
+            let frost = controls::frost_popup(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("About Cerium")
@@ -1425,8 +1493,8 @@ pub fn about_panel(
                     ui.painter(),
                     rect.center(),
                     48.0,
-                    theme::BRAND_PAPER,
-                    theme::BRAND_AMBER,
+                    theme::brand_arc(),
+                    theme::brand_tick(),
                 );
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -1482,6 +1550,7 @@ pub fn about_panel(
                     .font(theme::sans(10.5))
                     .color(theme::tertiary()),
             );
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if modal.should_close() {
         *open = false;
@@ -1494,17 +1563,14 @@ pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
     if !*open {
         return false;
     }
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let mut confirmed = false;
     let modal = egui::Modal::new(Id::unique("cerium-default-player"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.set_width(modal_width(ui.ctx(), 460.0));
+            let frost = controls::frost_popup(ui);
             ui.label(
                 RichText::new("Set as default player")
                     .font(theme::semibold(15.0))
@@ -1541,6 +1607,7 @@ pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
                     confirmed = true;
                 }
             });
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if modal.should_close() {
         *open = false;
@@ -1657,8 +1724,8 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
             painter,
             egui::pos2(center.x, center.y - 120.0 - lift),
             40.0,
-            theme::BRAND_PAPER,
-            theme::BRAND_AMBER,
+            theme::brand_arc(),
+            theme::brand_tick(),
         );
     }
     let title_y = if compact {
@@ -1816,52 +1883,6 @@ fn loading_state(ui: &Ui, area: Rect, state: &PlaybackState) {
     );
 }
 
-/// Transient centre indicator when playback toggles, YouTube-style: it
-/// confirms a keyboard/click toggle even with the chrome faded out.
-/// Suppressed under reduced motion and for phase changes (load/end), so
-/// only deliberate toggles flash.
-fn playback_flash(ui: &Ui, area: Rect, state: &PlaybackState, is_video: bool) {
-    let ctx = ui.ctx();
-    let id = Id::unique("cerium-play-flash");
-    let now = Instant::now();
-    let stored = ctx.data(|data| data.get_temp::<(bool, Option<Instant>)>(id));
-    let (playing, since) = match stored {
-        None => (state.playing, None),
-        Some((was, _)) if was != state.playing => {
-            let flash = state.phase == Phase::Ready && state.path.is_some() && !reduced_motion(ctx);
-            (state.playing, flash.then_some(now))
-        }
-        Some(current) => current,
-    };
-    ctx.data_mut(|data| data.insert_temp(id, (playing, since)));
-    if !is_video {
-        return;
-    }
-    let Some(start) = since else { return };
-    let t = start.elapsed().as_secs_f32() / 0.45;
-    if t >= 1.0 {
-        ctx.data_mut(|data| data.insert_temp(id, (playing, None::<Instant>)));
-        return;
-    }
-    ctx.request_repaint();
-    let alpha = (t * 5.0).min(1.0) * (1.0 - t).powi(2);
-    let scale = 0.85 + 0.25 * (1.0 - (1.0 - t).powi(3));
-    let center = area.center();
-    let painter = ui.painter();
-    painter.circle_filled(center, 38.0 * scale, fade(theme::panel_alpha(170), alpha));
-    painter.circle_stroke(
-        center,
-        38.0 * scale - 0.5,
-        Stroke::new(1.0, fade(theme::edge(), alpha)),
-    );
-    let color = fade(theme::foreground(), alpha);
-    if playing {
-        controls::draw_pause(painter, center, 22.0 * scale, color);
-    } else {
-        controls::draw_play(painter, center + Vec2::new(1.0, 0.0), 24.0 * scale, color);
-    }
-}
-
 /// Volume pill shown briefly when the level or mute changes (keyboard,
 /// wheel, slider). Static under reduced motion, gone after 0.9s either
 /// way; repaint is bounded by that window.
@@ -1905,15 +1926,24 @@ fn volume_osd(ui: &Ui, area: Rect, state: &PlaybackState, is_video: bool) {
     if alpha <= 0.01 {
         return;
     }
+    let width = 190.0_f32.min((area.width() - 24.0).max(120.0));
     let rect = Rect::from_center_size(
-        egui::pos2(area.center().x, area.bottom() - 150.0),
-        Vec2::new(190.0, 36.0),
+        egui::pos2(
+            area.center().x,
+            (area.bottom() - 150.0).clamp(area.top() + 28.0, area.bottom() - 28.0),
+        ),
+        Vec2::new(width, 36.0),
     );
     let painter = ui.painter();
-    painter.rect_filled(rect, 18.0, fade(theme::panel_alpha(225), alpha));
+    painter.rect_filled(
+        rect,
+        theme::radius_lg(),
+        fade(theme::panel_alpha(225), alpha),
+    );
+    theme::frost(painter, rect, theme::radius_lg(), alpha, 0.0);
     painter.rect_stroke(
         rect,
-        18.0,
+        theme::radius_lg(),
         Stroke::new(1.0, fade(theme::edge(), alpha)),
         StrokeKind::Inside,
     );
@@ -1938,11 +1968,15 @@ fn volume_osd(ui: &Ui, area: Rect, state: &PlaybackState, is_video: bool) {
         egui::pos2(rect.center().x + 6.0, rect.center().y),
         Vec2::new(96.0, 4.0),
     );
-    painter.rect_filled(track, 2.0, fade(theme::hairline_strong(), alpha));
+    painter.rect_filled(
+        track,
+        theme::radius().min(2.0),
+        fade(theme::hairline_strong(), alpha),
+    );
     if fraction > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(track.min, Vec2::new(track.width() * fraction, 4.0)),
-            2.0,
+            theme::radius().min(2.0),
             fade(theme::accent(), alpha),
         );
     }
@@ -1959,34 +1993,79 @@ fn volume_osd(ui: &Ui, area: Rect, state: &PlaybackState, is_video: bool) {
     );
 }
 
-fn notice_chip(ui: &Ui, area: Rect, notice: &str) {
-    // Slide/fade in whenever the text changes; a notice that stays up
-    // stays put.
+/// How long a notice stays up. Errors and failures get longer to read;
+/// everything auto-dismisses — nothing here needs action, the surfaces
+/// that do (confirm modals, the error state) are separate.
+fn notice_lifetime(notice: &str) -> f32 {
+    let lower = notice.to_lowercase();
+    let errorish = [
+        "failed",
+        "could not",
+        "couldn't",
+        "error",
+        "limit reached",
+        "unavailable",
+        "not supported",
+        "invalid",
+        "denied",
+        "need a video",
+        "open a file before",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    if errorish {
+        6.0
+    } else {
+        3.5
+    }
+}
+
+fn notice_chip(ui: &Ui, area: Rect, notice: &str, notice_id: u64) {
+    // Slide/fade in on each new notice (id, not text, so a repeated
+    // message restarts the timer), hold, then fade out and stay gone.
     let ctx = ui.ctx();
     let id = Id::unique("cerium-notice-in");
     let now = Instant::now();
-    let since = match ctx.data(|data| data.get_temp::<(String, Instant)>(id)) {
-        Some((text, since)) if text == notice => since,
+    let since = match ctx.data(|data| data.get_temp::<(u64, Instant)>(id)) {
+        Some((seen, since)) if seen == notice_id => since,
         _ => {
-            ctx.data_mut(|data| data.insert_temp(id, (notice.to_string(), now)));
+            ctx.data_mut(|data| data.insert_temp(id, (notice_id, now)));
             now
         }
     };
-    let t = if reduced_motion(ctx) {
+    let age = now.duration_since(since).as_secs_f32();
+    let lifetime = notice_lifetime(notice);
+    let reduced = reduced_motion(ctx);
+    if age >= lifetime {
+        return;
+    }
+    // Wake up for the fade-out and the final hide even when paused/idle.
+    ctx.request_repaint_after(Duration::from_secs_f32((lifetime - age).max(0.05)));
+    let fade_in = if reduced {
         1.0
     } else {
-        (now.duration_since(since).as_secs_f32() / 0.22).clamp(0.0, 1.0)
+        (age / 0.22).clamp(0.0, 1.0)
     };
-    if t < 1.0 {
+    if fade_in < 1.0 {
         ctx.request_repaint();
     }
-    let shown = 1.0 - (1.0 - t).powi(3);
+    let fade_out = if reduced {
+        1.0
+    } else {
+        ((lifetime - age) / 0.4).clamp(0.0, 1.0)
+    };
+    if fade_out < 1.0 {
+        ctx.request_repaint();
+    }
+    let shown = (1.0 - (1.0 - fade_in).powi(3)) * fade_out;
     let painter = ui.painter();
     let galley = painter.layout(
         notice.to_string(),
         theme::sans(11.5),
         theme::foreground(),
-        (area.width() - 160.0).clamp(200.0, 520.0),
+        (area.width() - 160.0)
+            .clamp(120.0, 520.0)
+            .min(area.width() - 40.0),
     );
     let size = galley.size() + Vec2::new(24.0, 14.0);
     let rect = Rect::from_center_size(
@@ -1996,10 +2075,15 @@ fn notice_chip(ui: &Ui, area: Rect, notice: &str) {
         ),
         size,
     );
-    painter.rect_filled(rect, 7.0, fade(theme::panel_alpha(238), shown));
+    painter.rect_filled(
+        rect,
+        theme::radius_sm(),
+        fade(theme::panel_alpha(238), shown),
+    );
+    theme::frost(painter, rect, theme::radius_sm(), shown, 0.0);
     painter.rect_stroke(
         rect,
-        7.0,
+        theme::radius_sm(),
         Stroke::new(1.0, fade(theme::edge(), shown)),
         StrokeKind::Inside,
     );
@@ -2087,7 +2171,14 @@ fn error_state(
     let kind = state.error.as_ref().map(|error| error.kind);
     let painter = ui.painter().clone();
     if over_video {
-        painter.rect_filled(area, 0.0, Color32::from_black_alpha(176));
+        // The veil must match the text painted on it: dark foreground
+        // on a black veil is unreadable in light appearance.
+        let veil = if theme::is_light() {
+            Color32::from_white_alpha(205)
+        } else {
+            Color32::from_black_alpha(176)
+        };
+        painter.rect_filled(area, 0.0, veil);
     }
     alert(
         &painter,
@@ -2189,7 +2280,8 @@ fn error_state(
         Vec2::new(panel_width, panel_height),
     );
     if open && panel_height > 24.0 {
-        ui.painter().rect_filled(panel_rect, 8.0, theme::surface());
+        ui.painter()
+            .rect_filled(panel_rect, theme::radius(), theme::surface());
         // Long paths/engine strings scroll inside the panel instead of
         // painting over the hint and past the window edge.
         ui.scope_builder(
@@ -2230,16 +2322,23 @@ fn error_state(
 fn drop_overlay(ui: &Ui, area: Rect, files: usize) {
     let shown = motion(ui.ctx(), Id::unique("cerium-drop-overlay"), true, 0.18);
     let painter = ui.painter();
-    painter.rect_filled(area, 0.0, Color32::from_black_alpha((170.0 * shown) as u8));
+    let (veil, inner) = if theme::is_light() {
+        (
+            Color32::from_white_alpha((205.0 * shown) as u8),
+            Color32::from_white_alpha((110.0 * shown) as u8),
+        )
+    } else {
+        (
+            Color32::from_black_alpha((170.0 * shown) as u8),
+            Color32::from_black_alpha((70.0 * shown) as u8),
+        )
+    };
+    painter.rect_filled(area, 0.0, veil);
     let target = area.shrink(10.0 + (1.0 - shown) * 10.0);
-    painter.rect_filled(
-        target,
-        14.0,
-        Color32::from_black_alpha((70.0 * shown) as u8),
-    );
+    painter.rect_filled(target, theme::radius_lg(), inner);
     painter.rect_stroke(
         target,
-        14.0,
+        theme::radius_lg(),
         Stroke::new(1.5, fade(theme::accent(), shown)),
         StrokeKind::Inside,
     );
@@ -2326,7 +2425,12 @@ fn mask_corners(ui: &Ui, area: Rect) {
 
 fn film(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let rect = Rect::from_center_size(center, Vec2::new(46.0, 34.0));
-    painter.rect_stroke(rect, 7.0, Stroke::new(1.5, color), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        theme::radius_sm(),
+        Stroke::new(1.5, color),
+        StrokeKind::Inside,
+    );
     for index in 0..3 {
         let x = rect.left() + 10.0 + index as f32 * 13.0;
         painter.rect_filled(
@@ -2366,16 +2470,13 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
     if !*open {
         return;
     }
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let modal = egui::Modal::new(Id::unique("cerium-media-info"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 520.0));
+            ui.set_width(modal_width(ui.ctx(), 520.0));
+            let frost = controls::frost_popup(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Media information")
@@ -2405,7 +2506,11 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
                             continue;
                         }
                         ui.add_space(8.0);
-                        ui.label(RichText::new(title).size(10.5).color(theme::tertiary()));
+                        ui.label(
+                            RichText::new(title)
+                                .font(theme::sans(10.5))
+                                .color(theme::tertiary()),
+                        );
                         ui.add_space(2.0);
                         for (label, value) in rows {
                             ui.horizontal_wrapped(|ui| {
@@ -2430,6 +2535,7 @@ pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) 
             if ui.button("Copy").clicked() {
                 ctx.copy_text(info.as_text());
             }
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if modal.should_close() {
         *open = false;
@@ -2456,16 +2562,13 @@ pub fn picture_panel(
         return;
     }
     let mut next = picture;
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let modal = egui::Modal::new(Id::unique("cerium-picture"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 420.0));
+            ui.set_width(modal_width(ui.ctx(), 420.0));
+            let frost = controls::frost_popup(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Picture")
@@ -2511,6 +2614,7 @@ pub fn picture_panel(
                         .color(theme::tertiary()),
                 );
             });
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if next != picture {
         on_change(next);
@@ -2540,16 +2644,13 @@ pub fn bookmarks_panel(
         return None;
     }
     let mut action = None;
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let modal = egui::Modal::new(Id::unique("cerium-bookmarks"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.set_width(modal_width(ui.ctx(), 460.0));
+            let frost = controls::frost_popup(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Bookmarks")
@@ -2634,6 +2735,7 @@ pub fn bookmarks_panel(
                     action = Some(BookmarkAction::Add(note.trim().to_string()));
                 }
             });
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if modal.should_close() {
         *open = false;
@@ -2659,16 +2761,13 @@ pub fn profiles_panel(
         return None;
     }
     let mut action = None;
-    let frame = egui::Frame::new()
-        .fill(fade(theme::surface(), fade_in))
-        .stroke(Stroke::new(1.0, fade(theme::hairline(), fade_in)))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(20));
+    let frame = modal_frame(fade_in);
     let modal = egui::Modal::new(Id::unique("cerium-profiles"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_opacity(fade_in);
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.set_width(modal_width(ui.ctx(), 460.0));
+            let frost = controls::frost_popup(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Playback profiles")
@@ -2783,6 +2882,7 @@ pub fn profiles_panel(
                 .font(theme::sans(11.0))
                 .color(theme::tertiary()),
             );
+            controls::frost_modal_finish(ui, frost, fade_in);
         });
     if modal.should_close() {
         *open = false;
@@ -2815,6 +2915,36 @@ mod tests {
         );
         assert_eq!(display_text("کاور آزمایشی").as_ref(), "آزمایشی کاور");
         assert_eq!(display_text("clip.mp4").as_ref(), "clip.mp4");
+    }
+
+    #[test]
+    fn modal_width_fits_the_minimum_window() {
+        // 360pt window, 40pt frame margin: content must stay inside.
+        assert!(super::modal_width_for(360.0, 520.0) + 40.0 <= 360.0);
+        assert_eq!(super::modal_width_for(1280.0, 520.0), 520.0);
+        assert_eq!(super::modal_width_for(800.0, 460.0), 460.0);
+    }
+
+    #[test]
+    fn dismiss_click_never_toggles_play() {
+        assert!(super::surface_click_toggles(false, false));
+        assert!(!super::surface_click_toggles(true, false));
+        assert!(!super::surface_click_toggles(false, true));
+        assert!(!super::surface_click_toggles(true, true));
+    }
+
+    #[test]
+    fn notices_auto_dismiss_errors_last_longer() {
+        assert_eq!(
+            super::notice_lifetime("Screenshot saved to ~/Pictures"),
+            3.5
+        );
+        assert_eq!(super::notice_lifetime("Bookmark added."), 3.5);
+        assert_eq!(super::notice_lifetime("Screenshot failed: disk full"), 6.0);
+        assert_eq!(
+            super::notice_lifetime("Could not save the playlist: x"),
+            6.0
+        );
     }
 
     #[test]

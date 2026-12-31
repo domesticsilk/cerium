@@ -1186,27 +1186,7 @@ impl SettingsEditor {
                     if !filter.searching() {
                         ui.label(section_heading("Interface"));
                     }
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Player layout",
-                        // The help line is the selected layout's own
-                        // description, so it updates as the combo changes.
-                        settings.interface.layout.description(),
-                        Level::Standard,
-                        None,
-                        |ui| {
-                            let was = settings.interface.layout != defaults.interface.layout;
-                            let options = PlayerLayout::ALL.map(|layout| (layout, layout.label()));
-                            let mut changed =
-                                enum_combo(ui, &mut settings.interface.layout, &options);
-                            if reset(ui, was) {
-                                settings.interface.layout = defaults.interface.layout;
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
+                    section_changed |= layout_cards(ui, filter, settings, defaults);
                     section_changed |= row(
                         ui,
                         filter,
@@ -1251,25 +1231,7 @@ impl SettingsEditor {
                             changed
                         },
                     );
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Theme",
-                        "Colour palette for the interface. Playback is unchanged.",
-                        Level::Standard,
-                        None,
-                        |ui| {
-                            let was = settings.interface.theme != defaults.interface.theme;
-                            let options = Theme::ALL.map(|theme| (theme, theme.label()));
-                            let mut changed =
-                                enum_combo(ui, &mut settings.interface.theme, &options);
-                            if reset(ui, was) {
-                                settings.interface.theme = defaults.interface.theme;
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
+                    section_changed |= theme_cards(ui, filter, settings, defaults);
                     section_changed |= row(
                         ui,
                         filter,
@@ -1300,7 +1262,14 @@ impl SettingsEditor {
                         None,
                         |ui| {
                             let was = settings.interface.custom_accent.is_some();
-                            let current = theme::accent();
+                            // Show the colour the user picked; the UI may
+                            // paint a contrast-adjusted variant of it.
+                            let current = settings
+                                .interface
+                                .custom_accent
+                                .as_deref()
+                                .and_then(theme::parse_hex)
+                                .unwrap_or_else(theme::accent);
                             let mut srgb = [current.r(), current.g(), current.b()];
                             let mut changed = ui.color_edit_button_srgb(&mut srgb).changed();
                             if changed {
@@ -2380,7 +2349,7 @@ fn subtitle_profiles_panel(
     let modal = egui::Modal::new(egui::Id::unique("cerium-subtitle-profiles"))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 72.0).clamp(320.0, 460.0));
+            ui.set_width(super::modal_width(ui.ctx(), 460.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Subtitle profiles")
@@ -3458,7 +3427,8 @@ fn search_field(ui: &mut Ui, query: &mut String, width: f32, focus: bool) -> egu
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.set_width(width);
+            // `width` is the outer width; the frame adds 8pt a side.
+            ui.set_width((width - 16.0).max(80.0));
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                 controls::draw_search(ui.painter(), icon.center(), theme::tertiary());
@@ -3483,6 +3453,7 @@ fn search_field(ui: &mut Ui, query: &mut String, width: f32, focus: bool) -> egu
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     controls::draw_close(ui.painter(), rect.center(), theme::tertiary());
+                    controls::focus_ring(ui, &clear_response, 5.0, 1.0);
                     if clear_response.clicked() {
                         query.clear();
                         response.request_focus();
@@ -3700,6 +3671,1060 @@ fn level_selector(ui: &mut Ui, level: &mut Level, enabled: bool) -> bool {
     changed
 }
 
+/// The player-layout picker: a wrapping grid of window-shaped cards, each
+/// carrying a schematic of that layout's chrome, so the choice is visual
+/// instead of a name in a combo box. Clicking applies immediately, exactly
+/// like the combo it replaces.
+fn layout_cards(
+    ui: &mut Ui,
+    filter: &Filter,
+    settings: &mut Settings,
+    defaults: &Settings,
+) -> bool {
+    let label = "Player layout";
+    let help = "Pick a skin; it applies immediately.";
+    let searching_match = filter.searching()
+        && PlayerLayout::ALL.iter().any(|layout| {
+            contains_case_insensitive(layout.label(), &filter.query)
+                || contains_case_insensitive(layout.description(), &filter.query)
+        });
+    if !filter.matches(label, help, Level::Standard) && !searching_match {
+        return false;
+    }
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .font(theme::sans(13.0))
+                .color(theme::foreground()),
+        );
+        if filter.searching() {
+            pill(
+                ui,
+                Level::Standard.label(),
+                theme::tertiary(),
+                theme::raised(),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let was = settings.interface.layout != defaults.interface.layout;
+            if reset(ui, was) {
+                settings.interface.layout = defaults.interface.layout;
+                changed = true;
+            }
+        });
+    });
+    ui.label(
+        RichText::new(help)
+            .font(theme::sans(11.5))
+            .color(theme::secondary()),
+    );
+    ui.add_space(8.0);
+
+    let gap = 10.0;
+    let available = ui.available_width();
+    let columns = ((available + gap) / 134.0).floor().clamp(2.0, 5.0) as usize;
+    let card_width = ((available - gap * (columns - 1) as f32) / columns as f32).min(168.0);
+    let window_height = (card_width - 16.0) * 9.0 / 16.0;
+    let card_height = window_height + 38.0;
+    for chunk in PlayerLayout::ALL.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &layout in chunk {
+                if layout_card(
+                    ui,
+                    layout,
+                    settings.interface.layout == layout,
+                    Vec2::new(card_width, card_height),
+                ) && settings.interface.layout != layout
+                {
+                    settings.interface.layout = layout;
+                    changed = true;
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    ui.label(
+        RichText::new(format!(
+            "{} — {}",
+            settings.interface.layout.label(),
+            settings.interface.layout.description()
+        ))
+        .font(theme::sans(11.5))
+        .color(theme::secondary()),
+    );
+    ui.add_space(6.0);
+    ui.separator();
+    changed
+}
+
+/// One layout card: window mock with the layout's schematic, name below.
+/// Returns true when clicked.
+fn layout_card(ui: &mut Ui, layout: PlayerLayout, selected: bool, size: Vec2) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, layout.label())
+    });
+    let response = response.on_hover_text(layout.description());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let fill = if selected {
+        theme::mix(theme::surface(), theme::accent_soft(), 0.55)
+    } else if response.hovered() {
+        theme::raised()
+    } else {
+        theme::surface()
+    };
+    painter.rect_filled(rect, 10.0, fill);
+    let (border_width, border) = if selected {
+        (1.5, theme::accent())
+    } else if response.hovered() {
+        (1.0, theme::hairline_strong())
+    } else {
+        (1.0, theme::hairline())
+    };
+    painter.rect_stroke(
+        rect.shrink(border_width / 2.0),
+        10.0,
+        Stroke::new(border_width, border),
+        StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            12.0,
+            Stroke::new(2.0, theme::foreground()),
+            StrokeKind::Outside,
+        );
+    }
+
+    let window = egui::Rect::from_min_size(
+        rect.min + Vec2::new(8.0, 8.0),
+        Vec2::new(size.x - 16.0, (size.x - 16.0) * 9.0 / 16.0),
+    );
+    layout_schematic(painter, window, layout);
+
+    if selected {
+        let badge = egui::pos2(rect.right() - 11.0, rect.top() + 11.0);
+        painter.circle_filled(badge, 7.5, theme::accent());
+        let check = Stroke::new(1.6, theme::background());
+        painter.line_segment(
+            [badge + Vec2::new(-3.2, 0.2), badge + Vec2::new(-1.0, 2.6)],
+            check,
+        );
+        painter.line_segment(
+            [badge + Vec2::new(-1.0, 2.6), badge + Vec2::new(3.4, -2.4)],
+            check,
+        );
+    }
+
+    let font = if selected {
+        theme::semibold(11.5)
+    } else {
+        theme::sans(11.5)
+    };
+    let label = controls::fit_text(
+        painter,
+        layout.label().to_string(),
+        font.clone(),
+        theme::foreground(),
+        size.x - 10.0,
+    );
+    let galley = painter.layout_no_wrap(label, font, theme::foreground());
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            window.bottom() + 7.0,
+        ),
+        galley,
+        theme::foreground(),
+    );
+    response.clicked()
+}
+
+/// The theme picker: compact window cards like the layout cards, each
+/// painted in that family's own palette for the current appearance.
+/// Selecting a theme also adopts its signature accent (any custom accent
+/// override is cleared; the accent row below can override again).
+fn theme_cards(ui: &mut Ui, filter: &Filter, settings: &mut Settings, defaults: &Settings) -> bool {
+    let label = "Theme";
+    let help = "Colour palette and accent for the interface. Playback is unchanged.";
+    let searching_match = filter.searching()
+        && Theme::ALL
+            .iter()
+            .any(|theme| contains_case_insensitive(theme.label(), &filter.query));
+    if !filter.matches(label, help, Level::Standard) && !searching_match {
+        return false;
+    }
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .font(theme::sans(13.0))
+                .color(theme::foreground()),
+        );
+        if filter.searching() {
+            pill(
+                ui,
+                Level::Standard.label(),
+                theme::tertiary(),
+                theme::raised(),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let was = settings.interface.theme != defaults.interface.theme
+                || settings.interface.custom_accent.is_some();
+            if reset(ui, was) {
+                settings.interface.theme = defaults.interface.theme;
+                settings.interface.custom_accent = None;
+                changed = true;
+            }
+        });
+    });
+    ui.label(
+        RichText::new(help)
+            .font(theme::sans(11.5))
+            .color(theme::secondary()),
+    );
+    ui.add_space(8.0);
+
+    let gap = 8.0;
+    let available = ui.available_width();
+    let columns = ((available + gap) / 104.0).floor().clamp(2.0, 5.0) as usize;
+    let card_width = ((available - gap * (columns - 1) as f32) / columns as f32).min(132.0);
+    let window_height = (card_width - 12.0) * 9.0 / 16.0;
+    let card_height = window_height + 30.0;
+    for chunk in Theme::ALL.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &family in chunk {
+                if theme_card(
+                    ui,
+                    family,
+                    settings.interface.appearance,
+                    settings.interface.theme == family,
+                    Vec2::new(card_width, card_height),
+                ) && settings.interface.theme != family
+                {
+                    settings.interface.theme = family;
+                    // The accent travels with the theme.
+                    settings.interface.custom_accent = None;
+                    changed = true;
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    ui.add_space(2.0);
+    ui.separator();
+    changed
+}
+
+/// One compact theme card: a mini window in the family's palette —
+/// background, panel, text lines and its accent — with the name below.
+fn theme_card(
+    ui: &mut Ui,
+    family: Theme,
+    appearance: Appearance,
+    selected: bool,
+    size: Vec2,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, family.label())
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let palette = theme::palette_for(family, appearance);
+    let painter = ui.painter();
+    let fill = if selected {
+        theme::mix(theme::surface(), theme::accent_soft(), 0.55)
+    } else if response.hovered() {
+        theme::raised()
+    } else {
+        theme::surface()
+    };
+    painter.rect_filled(rect, 9.0, fill);
+    let (border_width, border) = if selected {
+        (1.5, theme::accent())
+    } else if response.hovered() {
+        (1.0, theme::hairline_strong())
+    } else {
+        (1.0, theme::hairline())
+    };
+    painter.rect_stroke(
+        rect.shrink(border_width / 2.0),
+        9.0,
+        Stroke::new(border_width, border),
+        StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            11.0,
+            Stroke::new(2.0, theme::foreground()),
+            StrokeKind::Outside,
+        );
+    }
+
+    let window = egui::Rect::from_min_size(
+        rect.min + Vec2::new(6.0, 6.0),
+        Vec2::new(size.x - 12.0, (size.x - 12.0) * 9.0 / 16.0),
+    );
+    painter.rect_filled(window, 5.0, palette.background);
+    // Title bar with traffic dots in the palette's own colours.
+    let bar = egui::Rect::from_min_size(window.min, Vec2::new(window.width(), 9.0));
+    painter.rect_filled(bar, 5.0, palette.surface);
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(bar.left(), bar.bottom() - 4.0),
+            Vec2::new(bar.width(), 4.0),
+        ),
+        0.0,
+        palette.surface,
+    );
+    for (index, color) in [palette.danger, palette.accent, palette.secondary]
+        .iter()
+        .enumerate()
+    {
+        painter.circle_filled(
+            egui::pos2(bar.left() + 7.0 + index as f32 * 7.0, bar.center().y),
+            2.0,
+            *color,
+        );
+    }
+    // Text lines and a panel.
+    let text_x = window.left() + 7.0;
+    let line = |y: f32, width: f32, color: Color32| {
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(text_x, y), Vec2::new(width, 3.0)),
+            1.5,
+            color,
+        );
+    };
+    line(
+        bar.bottom() + 6.0,
+        window.width() * 0.52,
+        palette.foreground,
+    );
+    line(
+        bar.bottom() + 12.0,
+        window.width() * 0.38,
+        palette.secondary,
+    );
+    line(bar.bottom() + 18.0, window.width() * 0.44, palette.tertiary);
+    // Accent seek bar + button along the bottom, like the player chrome.
+    let seek_y = window.bottom() - 12.0;
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(text_x, seek_y),
+            Vec2::new(window.width() - 14.0, 3.0),
+        ),
+        1.5,
+        palette.hairline_strong,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(text_x, seek_y),
+            Vec2::new((window.width() - 14.0) * 0.45, 3.0),
+        ),
+        1.5,
+        palette.accent,
+    );
+    painter.circle_filled(
+        egui::pos2(text_x + 4.0, window.bottom() - 5.5),
+        3.0,
+        palette.accent,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(text_x + 12.0, window.bottom() - 7.0),
+            Vec2::new(16.0, 3.0),
+        ),
+        1.5,
+        palette.secondary,
+    );
+    painter.rect_stroke(
+        window.shrink(0.5),
+        5.0,
+        Stroke::new(1.0, palette.hairline),
+        StrokeKind::Inside,
+    );
+
+    if selected {
+        let badge = egui::pos2(rect.right() - 10.0, rect.top() + 10.0);
+        painter.circle_filled(badge, 7.0, theme::accent());
+        let check = Stroke::new(1.6, theme::background());
+        painter.line_segment(
+            [badge + Vec2::new(-3.0, 0.2), badge + Vec2::new(-0.9, 2.4)],
+            check,
+        );
+        painter.line_segment(
+            [badge + Vec2::new(-0.9, 2.4), badge + Vec2::new(3.2, -2.2)],
+            check,
+        );
+    }
+
+    let font = if selected {
+        theme::semibold(11.0)
+    } else {
+        theme::sans(11.0)
+    };
+    let label = controls::fit_text(
+        painter,
+        family.label().to_string(),
+        font.clone(),
+        theme::foreground(),
+        size.x - 10.0,
+    );
+    let galley = painter.layout_no_wrap(label, font, theme::foreground());
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            window.bottom() + 5.0,
+        ),
+        galley,
+        theme::foreground(),
+    );
+    response.clicked()
+}
+
+fn alpha(color: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
+}
+
+/// Schematic of one layout inside a small window mock. Pure painter
+/// primitives in theme colours, so it follows dark/light and the accent.
+fn layout_schematic(painter: &egui::Painter, w: egui::Rect, layout: PlayerLayout) {
+    use egui::{pos2, Rect};
+    let accent = theme::accent();
+    let fg = theme::foreground();
+    let secondary = theme::secondary();
+    let panel = theme::raised();
+    let track = theme::hairline_strong();
+
+    // The picture inside the window.
+    let picture = if layout == PlayerLayout::Omarchy {
+        // Tokyo Night backdrop, sharp corners handled in the schematic.
+        if theme::is_light() {
+            Color32::from_rgb(225, 226, 231)
+        } else {
+            Color32::from_rgb(26, 27, 38)
+        }
+    } else {
+        theme::sunken()
+    };
+    let window_radius = if layout == PlayerLayout::Omarchy {
+        0.0
+    } else {
+        6.0
+    };
+    painter.rect_filled(w, window_radius, picture);
+    if layout == PlayerLayout::Ambient {
+        // Halo bleeding out of the window edges.
+        for (expand, a) in [(5.0, 26u8), (3.0, 44), (1.5, 72)] {
+            painter.rect_stroke(
+                w.expand(expand),
+                8.0,
+                Stroke::new(2.5, alpha(accent, a)),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    painter.rect_stroke(
+        w.shrink(0.5),
+        window_radius,
+        Stroke::new(1.0, theme::hairline()),
+        StrokeKind::Inside,
+    );
+    // A faint play glyph marks "this is the picture" where chrome leaves
+    // the centre free.
+    let centre_free = matches!(
+        layout,
+        PlayerLayout::Classic
+            | PlayerLayout::Island
+            | PlayerLayout::Rail
+            | PlayerLayout::TopDeck
+            | PlayerLayout::Chapters
+            | PlayerLayout::MiniCard
+            | PlayerLayout::Glass
+            | PlayerLayout::Macos
+            | PlayerLayout::Fluent
+            | PlayerLayout::Vertical
+            | PlayerLayout::Ambient
+    );
+    if centre_free {
+        controls::draw_play(
+            painter,
+            w.center() + Vec2::new(0.0, -3.0),
+            11.0,
+            alpha(secondary, 110),
+        );
+    }
+    // Window dots, except where the layout's own chrome owns the corner.
+    if !matches!(
+        layout,
+        PlayerLayout::Macos
+            | PlayerLayout::Fluent
+            | PlayerLayout::Omarchy
+            | PlayerLayout::Tv
+            | PlayerLayout::Cinema
+    ) {
+        for i in 0..3 {
+            painter.circle_filled(
+                pos2(w.left() + 7.0 + i as f32 * 6.0, w.top() + 6.0),
+                1.8,
+                alpha(secondary, 150),
+            );
+        }
+    }
+
+    let seek = |painter: &egui::Painter, rect: Rect, frac: f32, color: Color32| {
+        painter.rect_filled(rect, rect.height() / 2.0, track);
+        let done = Rect::from_min_max(
+            rect.min,
+            pos2(rect.left() + rect.width() * frac, rect.bottom()),
+        );
+        painter.rect_filled(done, rect.height() / 2.0, color);
+        painter.circle_filled(
+            pos2(done.right(), rect.center().y),
+            rect.height() * 0.95,
+            fg,
+        );
+    };
+    let dots = |painter: &egui::Painter, center: egui::Pos2, n: usize, color: Color32| {
+        let start = center.x - (n as f32 - 1.0) * 5.0;
+        for i in 0..n {
+            painter.circle_filled(pos2(start + i as f32 * 10.0, center.y), 2.2, color);
+        }
+    };
+    let bottom = w.bottom();
+    match layout {
+        PlayerLayout::Classic => {
+            let band = Rect::from_min_max(pos2(w.left(), bottom - 15.0), w.right_bottom());
+            painter.rect_filled(
+                band,
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 6,
+                    se: 6,
+                },
+                alpha(panel, 235),
+            );
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 6.0, bottom - 13.0),
+                    Vec2::new(w.width() - 12.0, 2.4),
+                ),
+                0.42,
+                accent,
+            );
+            controls::draw_play(painter, pos2(w.left() + 10.0, bottom - 5.5), 6.0, fg);
+            dots(
+                painter,
+                pos2(w.center().x + 6.0, bottom - 5.5),
+                3,
+                secondary,
+            );
+        }
+        PlayerLayout::Island | PlayerLayout::Ambient => {
+            let pill = Rect::from_center_size(
+                pos2(w.center().x, bottom - 9.0),
+                Vec2::new(w.width() * 0.64, 13.0),
+            );
+            theme::soft_shadow(painter, pill, 6.5, 0.5);
+            painter.rect_filled(pill, 6.5, panel);
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(pill.left() + 6.0, pill.top() + 3.0),
+                    Vec2::new(pill.width() - 12.0, 2.2),
+                ),
+                0.42,
+                accent,
+            );
+            dots(
+                painter,
+                pos2(pill.center().x, pill.bottom() - 3.6),
+                3,
+                secondary,
+            );
+        }
+        PlayerLayout::Cinema => {
+            let bar = if theme::is_light() {
+                Color32::from_rgb(30, 30, 34)
+            } else {
+                Color32::BLACK
+            };
+            painter.rect_filled(
+                Rect::from_min_max(w.left_top(), pos2(w.right(), w.top() + 7.0)),
+                egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                bar,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(w.left(), bottom - 7.0), w.right_bottom()),
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 6,
+                    se: 6,
+                },
+                bar,
+            );
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 6.0, bottom - 4.6),
+                    Vec2::new(w.width() - 30.0, 1.8),
+                ),
+                0.42,
+                accent,
+            );
+            painter.text(
+                pos2(w.right() - 5.0, bottom - 3.6),
+                egui::Align2::RIGHT_CENTER,
+                "1:24",
+                theme::mono(6.0),
+                secondary,
+            );
+        }
+        PlayerLayout::Rail | PlayerLayout::Vertical => {
+            let rail = Rect::from_min_max(pos2(w.right() - 17.0, w.top()), w.right_bottom());
+            painter.rect_filled(
+                rail,
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 6,
+                    sw: 0,
+                    se: 6,
+                },
+                alpha(panel, 235),
+            );
+            if layout == PlayerLayout::Rail {
+                for i in 0..4 {
+                    painter.circle_filled(
+                        pos2(rail.center().x, w.top() + 11.0 + i as f32 * 10.0),
+                        2.4,
+                        if i == 0 { accent } else { secondary },
+                    );
+                }
+                let band =
+                    Rect::from_min_max(pos2(w.left(), bottom - 12.0), pos2(rail.left(), bottom));
+                painter.rect_filled(
+                    band,
+                    egui::CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 6,
+                        se: 0,
+                    },
+                    alpha(panel, 235),
+                );
+                seek(
+                    painter,
+                    Rect::from_min_size(
+                        pos2(w.left() + 6.0, bottom - 8.5),
+                        Vec2::new(band.width() - 12.0, 2.4),
+                    ),
+                    0.42,
+                    accent,
+                );
+            } else {
+                // Vertical seek inside the rail, clock on top, play below.
+                let line = Rect::from_min_size(
+                    pos2(rail.center().x - 1.2, w.top() + 14.0),
+                    Vec2::new(2.4, w.height() - 32.0),
+                );
+                painter.rect_filled(line, 1.2, track);
+                let done = Rect::from_min_max(
+                    pos2(line.left(), line.bottom() - line.height() * 0.42),
+                    line.right_bottom(),
+                );
+                painter.rect_filled(done, 1.2, accent);
+                painter.circle_filled(pos2(rail.center().x, done.top()), 3.0, fg);
+                painter.circle_filled(pos2(rail.center().x, w.top() + 7.0), 2.4, secondary);
+                controls::draw_play(painter, pos2(rail.center().x, bottom - 7.0), 7.0, fg);
+            }
+        }
+        PlayerLayout::TopDeck => {
+            let band = Rect::from_min_max(w.left_top(), pos2(w.right(), w.top() + 15.0));
+            painter.rect_filled(
+                band,
+                egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                alpha(panel, 235),
+            );
+            controls::draw_play(painter, pos2(w.left() + 10.0, w.top() + 6.0), 6.0, fg);
+            dots(
+                painter,
+                pos2(w.center().x + 8.0, w.top() + 6.0),
+                3,
+                secondary,
+            );
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 6.0, w.top() + 11.5),
+                    Vec2::new(w.width() - 12.0, 2.4),
+                ),
+                0.42,
+                accent,
+            );
+        }
+        PlayerLayout::CenterCluster => {
+            let c = w.center() + Vec2::new(0.0, -4.0);
+            painter.circle_filled(c, 13.0, theme::accent_soft());
+            painter.circle_stroke(c, 13.0, Stroke::new(1.2, accent));
+            controls::draw_play(painter, c, 11.0, accent);
+            for side in [-1.0, 1.0] {
+                let p = c + Vec2::new(side * 24.0, 0.0);
+                painter.circle_filled(p, 7.5, alpha(panel, 235));
+                painter.circle_filled(p, 2.2, secondary);
+            }
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 8.0, bottom - 7.0),
+                    Vec2::new(w.width() - 16.0, 2.4),
+                ),
+                0.42,
+                accent,
+            );
+        }
+        PlayerLayout::Chapters => {
+            let band = Rect::from_min_max(pos2(w.left(), bottom - 15.0), w.right_bottom());
+            painter.rect_filled(
+                band,
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 6,
+                    se: 6,
+                },
+                alpha(panel, 235),
+            );
+            let total = w.width() - 12.0;
+            let seg = (total - 9.0) / 4.0;
+            for i in 0..4 {
+                let x = w.left() + 6.0 + i as f32 * (seg + 3.0);
+                let rect = Rect::from_min_size(pos2(x, bottom - 11.0), Vec2::new(seg, 3.2));
+                painter.rect_filled(rect, 1.6, track);
+                if i == 0 {
+                    painter.rect_filled(rect, 1.6, accent);
+                } else if i == 1 {
+                    let done =
+                        Rect::from_min_max(rect.min, pos2(rect.left() + seg * 0.45, rect.bottom()));
+                    painter.rect_filled(done, 1.6, accent);
+                    painter.circle_filled(pos2(done.right(), rect.center().y), 3.0, fg);
+                }
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(x, bottom - 5.5), Vec2::new(seg * 0.55, 2.0)),
+                    1.0,
+                    alpha(secondary, 140),
+                );
+            }
+        }
+        PlayerLayout::MiniCard => {
+            let card =
+                Rect::from_min_size(pos2(w.right() - 50.0, bottom - 27.0), Vec2::new(44.0, 21.0));
+            theme::soft_shadow(painter, card, 6.0, 0.5);
+            painter.rect_filled(card, 6.0, panel);
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(card.left() + 5.0, card.top() + 4.5),
+                    Vec2::new(card.width() - 10.0, 2.2),
+                ),
+                0.42,
+                accent,
+            );
+            controls::draw_play(
+                painter,
+                pos2(card.left() + 9.0, card.bottom() - 6.0),
+                6.5,
+                fg,
+            );
+            dots(
+                painter,
+                pos2(card.center().x + 8.0, card.bottom() - 6.0),
+                2,
+                secondary,
+            );
+        }
+        PlayerLayout::Glass => {
+            let band = Rect::from_min_max(pos2(w.left(), bottom - 16.0), w.right_bottom());
+            theme::fade_strip(
+                painter,
+                Rect::from_min_max(
+                    pos2(w.left(), band.top() - 8.0),
+                    pos2(w.right(), band.top()),
+                ),
+                true,
+                &[(0.0, Color32::TRANSPARENT), (1.0, theme::panel_alpha(150))],
+            );
+            painter.rect_filled(
+                band,
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 6,
+                    se: 6,
+                },
+                theme::panel_alpha(150),
+            );
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 6.0, bottom - 13.0),
+                    Vec2::new(w.width() - 12.0, 2.4),
+                ),
+                0.42,
+                accent,
+            );
+            dots(painter, pos2(w.center().x, bottom - 5.5), 3, fg);
+        }
+        PlayerLayout::Macos => {
+            let toolbar = Rect::from_min_max(w.left_top(), pos2(w.right(), w.top() + 12.0));
+            painter.rect_filled(
+                toolbar,
+                egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                alpha(panel, 235),
+            );
+            for (i, color) in [
+                Color32::from_rgb(255, 95, 87),
+                Color32::from_rgb(254, 188, 46),
+                Color32::from_rgb(40, 200, 64),
+            ]
+            .iter()
+            .enumerate()
+            {
+                painter.circle_filled(
+                    pos2(w.left() + 8.0 + i as f32 * 8.0, w.top() + 6.0),
+                    2.8,
+                    *color,
+                );
+            }
+            painter.rect_filled(
+                Rect::from_center_size(pos2(w.center().x, w.top() + 6.0), Vec2::new(30.0, 3.0)),
+                1.5,
+                alpha(secondary, 130),
+            );
+            let pill = Rect::from_center_size(
+                pos2(w.center().x, bottom - 9.0),
+                Vec2::new(w.width() * 0.56, 13.0),
+            );
+            theme::soft_shadow(painter, pill, 6.5, 0.5);
+            painter.rect_filled(pill, 6.5, panel);
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(pill.left() + 6.0, pill.top() + 3.0),
+                    Vec2::new(pill.width() - 12.0, 2.2),
+                ),
+                0.42,
+                accent,
+            );
+            dots(
+                painter,
+                pos2(pill.center().x, pill.bottom() - 3.6),
+                3,
+                secondary,
+            );
+        }
+        PlayerLayout::Fluent => {
+            for i in 0..3 {
+                let x = w.right() - 9.0 - i as f32 * 9.0;
+                painter.rect_stroke(
+                    Rect::from_center_size(pos2(x, w.top() + 6.0), Vec2::new(5.0, 5.0)),
+                    1.0,
+                    Stroke::new(1.0, alpha(secondary, 170)),
+                    StrokeKind::Inside,
+                );
+            }
+            let bar = Rect::from_center_size(
+                pos2(w.center().x, bottom - 10.0),
+                Vec2::new(w.width() * 0.78, 15.0),
+            );
+            theme::soft_shadow(painter, bar, 5.0, 0.5);
+            painter.rect_filled(bar, 5.0, alpha(panel, 240));
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(bar.left() + 6.0, bar.top() + 3.5),
+                    Vec2::new(bar.width() - 12.0, 2.2),
+                ),
+                0.42,
+                accent,
+            );
+            dots(
+                painter,
+                pos2(bar.center().x, bar.bottom() - 4.0),
+                3,
+                secondary,
+            );
+        }
+        PlayerLayout::Tv => {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(w.left() + 8.0, w.top() + 8.0),
+                    Vec2::new(w.width() * 0.52, 5.0),
+                ),
+                2.5,
+                fg,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(w.left() + 8.0, w.top() + 16.0),
+                    Vec2::new(w.width() * 0.34, 3.0),
+                ),
+                1.5,
+                alpha(secondary, 150),
+            );
+            seek(
+                painter,
+                Rect::from_min_size(
+                    pos2(w.left() + 8.0, bottom - 22.0),
+                    Vec2::new(w.width() - 16.0, 2.6),
+                ),
+                0.42,
+                accent,
+            );
+            for (i, r) in [8.5, 6.5, 6.5].iter().enumerate() {
+                let p = pos2(w.left() + 17.0 + i as f32 * 21.0, bottom - 10.0);
+                painter.circle_filled(p, *r, if i == 0 { accent } else { alpha(panel, 240) });
+                if i == 0 {
+                    controls::draw_play(painter, p, 8.0, theme::background());
+                } else {
+                    painter.circle_filled(p, 2.0, secondary);
+                }
+            }
+        }
+        PlayerLayout::Omarchy => {
+            // Flat waybar, flat bottom band, solid accent border. No
+            // numbers, no gradient: the quiet distro look.
+            let (bg, fg, dim, blue, border) = if theme::is_light() {
+                (
+                    Color32::from_rgb(225, 226, 231),
+                    Color32::from_rgb(52, 59, 88),
+                    Color32::from_rgb(104, 112, 148),
+                    Color32::from_rgb(46, 125, 233),
+                    Color32::from_rgb(168, 174, 203),
+                )
+            } else {
+                (
+                    Color32::from_rgb(26, 27, 38),
+                    Color32::from_rgb(169, 177, 214),
+                    Color32::from_rgb(86, 95, 137),
+                    Color32::from_rgb(122, 162, 247),
+                    Color32::from_rgb(65, 72, 104),
+                )
+            };
+            // Waybar: title left, clock centre, module squares right.
+            painter.rect_filled(
+                Rect::from_min_max(w.left_top(), pos2(w.right(), w.top() + 8.0)),
+                0.0,
+                bg,
+            );
+            painter.line_segment(
+                [
+                    pos2(w.left(), w.top() + 8.0),
+                    pos2(w.right(), w.top() + 8.0),
+                ],
+                Stroke::new(0.8, border),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(w.left() + 5.0, w.top() + 3.0),
+                    Vec2::new(w.width() * 0.26, 2.2),
+                ),
+                0.0,
+                alpha(fg, 170),
+            );
+            painter.rect_filled(
+                Rect::from_center_size(pos2(w.center().x, w.top() + 4.0), Vec2::new(16.0, 2.2)),
+                0.0,
+                alpha(fg, 140),
+            );
+            for i in 0..3 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        pos2(w.right() - 8.0 - i as f32 * 8.0, w.top() + 2.5),
+                        Vec2::splat(3.0),
+                    ),
+                    0.0,
+                    alpha(fg, 170),
+                );
+            }
+            // Bottom band: square seek, glyph transport, module squares.
+            let band = Rect::from_min_max(pos2(w.left(), bottom - 14.0), w.right_bottom());
+            painter.rect_filled(band, 0.0, bg);
+            painter.line_segment(
+                [pos2(w.left(), band.top()), pos2(w.right(), band.top())],
+                Stroke::new(0.8, border),
+            );
+            let rect = Rect::from_min_size(
+                pos2(w.left() + 5.0, bottom - 11.0),
+                Vec2::new(w.width() - 10.0, 1.8),
+            );
+            painter.rect_filled(rect, 0.0, alpha(dim, 170));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    rect.min,
+                    pos2(rect.left() + rect.width() * 0.42, rect.bottom()),
+                ),
+                0.0,
+                blue,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(
+                    pos2(rect.left() + rect.width() * 0.42, rect.center().y),
+                    Vec2::splat(3.4),
+                ),
+                0.0,
+                fg,
+            );
+            controls::draw_play(painter, pos2(w.left() + 10.0, bottom - 4.5), 5.5, fg);
+            for i in 0..2 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        pos2(w.right() - 9.0 - i as f32 * 9.0, bottom - 6.5),
+                        Vec2::splat(3.6),
+                    ),
+                    0.0,
+                    alpha(fg, 170),
+                );
+            }
+            // Hyprland focused-window border: solid accent.
+            painter.rect_stroke(
+                w.shrink(0.8),
+                0.0,
+                Stroke::new(1.6, blue),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 fn row(
     ui: &mut Ui,
     filter: &Filter,
@@ -3715,13 +4740,8 @@ fn row(
     let mut changed = false;
     ui.horizontal(|ui| {
         let available = ui.available_width();
-        let control_width = if available >= 430.0 {
-            280.0
-        } else {
-            (available * 0.42).clamp(150.0, 240.0)
-        };
         let gap = ui.spacing().item_spacing.x;
-        let label_width = (available - control_width - gap).max(120.0);
+        let (label_width, control_width) = row_widths(available, gap);
         ui.allocate_ui_with_layout(
             Vec2::new(label_width, 48.0),
             Layout::top_down(Align::LEFT),
@@ -3760,6 +4780,19 @@ fn row(
     ui.add_space(6.0);
     ui.separator();
     changed
+}
+
+/// Label/control split for a settings row; the pair plus the gap must
+/// fit `available` even in the narrowest content column.
+fn row_widths(available: f32, gap: f32) -> (f32, f32) {
+    let control = if available >= 430.0 {
+        280.0
+    } else {
+        (available * 0.42).clamp(110.0, 240.0)
+    }
+    .min((available - gap - 80.0).max(60.0));
+    let label = (available - control - gap).max(40.0);
+    (label, control)
 }
 
 fn pill(ui: &mut Ui, text: &str, color: Color32, fill: Color32) {
@@ -3902,6 +4935,19 @@ fn enum_combo<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_widths_fit_narrow_columns() {
+        for available in [180.0, 240.0, 320.0, 430.0, 720.0] {
+            let (label, control) = row_widths(available, 8.0);
+            assert!(
+                label + control + 8.0 <= available + 0.01,
+                "{available}: {label} + {control}"
+            );
+            assert!(control >= 60.0 && label >= 40.0);
+        }
+        assert_eq!(row_widths(720.0, 8.0).1, 280.0);
+    }
 
     #[test]
     fn windows_font_files_match_by_family_and_style() {

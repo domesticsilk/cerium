@@ -306,6 +306,7 @@ impl CeriumApp {
             settings.interface.appearance,
             settings.interface.custom_accent.as_deref(),
         );
+        theme::set_layout(settings.interface.layout);
         theme::apply(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(settings.interface.scale as f32);
         state.volume_max = settings.audio.volume_limit.max();
@@ -459,7 +460,7 @@ impl CeriumApp {
             state.fail(error);
         }
         if !startup_notices.is_empty() {
-            state.notice = Some(startup_notices.join("; "));
+            state.set_notice(startup_notices.join("; "));
         }
 
         let queue = CommandQueue::default();
@@ -939,7 +940,7 @@ impl CeriumApp {
                 .update_sync(&path, self.state.audio_delay, self.state.sub_delay);
             self.session_debounce.mark(Instant::now());
         }
-        self.state.notice = Some(format!(
+        self.state.set_notice(format!(
             "{} delay {}",
             if audio { "Audio" } else { "Subtitle" },
             format_delay(value)
@@ -1067,7 +1068,7 @@ impl CeriumApp {
             if !self.settings_save_warned {
                 self.settings_save_warned = true;
                 log::warn!("settings file could not be loaded; not overwriting it");
-                self.state.notice = Some(
+                self.state.set_notice(
                     "Settings could not be loaded, so changes are not being saved.".to_string(),
                 );
             }
@@ -1325,12 +1326,14 @@ impl CeriumApp {
         if after.interface.theme != before.interface.theme
             || after.interface.appearance != before.interface.appearance
             || after.interface.custom_accent != before.interface.custom_accent
+            || after.interface.layout != before.interface.layout
         {
             theme::set_theme(
                 after.interface.theme,
                 after.interface.appearance,
                 after.interface.custom_accent.as_deref(),
             );
+            theme::set_layout(after.interface.layout);
             theme::apply(ctx);
         }
         self.state.volume_max = after.audio.volume_limit.max();
@@ -1389,14 +1392,14 @@ impl CeriumApp {
                 if let Some(Err(error)) =
                     session.with_player(|player| player.apply_video_filters(&after.video))
                 {
-                    self.state.notice = Some(format!("Video filters: {error}"));
+                    self.state.set_notice(format!("Video filters: {error}"));
                 }
             }
             if after.video.shader_preset != before.video.shader_preset {
                 if let Some(Err(error)) =
                     session.with_player(|player| player.apply_video_shaders(&after.video))
                 {
-                    self.state.notice = Some(format!("Shaders: {error}"));
+                    self.state.set_notice(format!("Shaders: {error}"));
                 }
             }
             if after.audio.device != before.audio.device {
@@ -1406,7 +1409,7 @@ impl CeriumApp {
                         self.state.audio_device = "auto".to_string();
                         self.settings.audio.device = "auto".to_string();
                         self.settings_debounce.mark(Instant::now());
-                        self.state.notice = Some(message);
+                        self.state.set_notice(message);
                     }
                     None => {}
                 }
@@ -1648,7 +1651,8 @@ impl CeriumApp {
             });
         if let Err(error) = spawned {
             self.dialog_open = false;
-            self.state.notice = Some(format!("Could not open the file dialog: {error}"));
+            self.state
+                .set_notice(format!("Could not open the file dialog: {error}"));
         }
     }
 
@@ -1684,12 +1688,13 @@ impl CeriumApp {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("audio");
-                self.state.notice = Some(format!("External audio: {name}"));
+                self.state.set_notice(format!("External audio: {name}"));
                 self.session_store.set_last_dir(path);
                 self.session_debounce.mark(Instant::now());
             }
             Some(Err(message)) => {
-                self.state.notice = Some(format!("External audio failed: {message}"));
+                self.state
+                    .set_notice(format!("External audio failed: {message}"));
             }
             None => {}
         }
@@ -1703,12 +1708,14 @@ impl CeriumApp {
         };
         match cerium::playlist::write_m3u(&path, entries) {
             Ok(()) => {
-                self.state.notice = Some(format!("Playlist saved to {}", path.display()));
+                self.state
+                    .set_notice(format!("Playlist saved to {}", path.display()));
                 self.session_store.set_last_dir(&path);
                 self.session_debounce.mark(Instant::now());
             }
             Err(error) => {
-                self.state.notice = Some(format!("Could not save the playlist: {error}"));
+                self.state
+                    .set_notice(format!("Could not save the playlist: {error}"));
             }
         }
     }
@@ -1725,11 +1732,12 @@ impl CeriumApp {
         });
         match result {
             Ok(()) => {
-                self.state.notice = Some(format!("Settings saved to {}", path.display()));
+                self.state
+                    .set_notice(format!("Settings saved to {}", path.display()));
                 self.session_store.set_last_dir(&path);
                 self.session_debounce.mark(Instant::now());
             }
-            Err(message) => self.state.notice = Some(message),
+            Err(message) => self.state.set_notice(message),
         }
     }
 
@@ -1757,10 +1765,11 @@ impl CeriumApp {
                 self.apply_settings_live(&before, ctx);
                 self.settings_debounce.mark(Instant::now());
                 ctx.request_repaint_after(Duration::from_millis(350));
-                self.state.notice = Some("Settings imported.".to_string());
+                self.state.set_notice("Settings imported.".to_string());
             }
             Err(message) => {
-                self.state.notice = Some(format!("Settings import failed: {message}"));
+                self.state
+                    .set_notice(format!("Settings import failed: {message}"));
             }
         }
     }
@@ -1768,7 +1777,8 @@ impl CeriumApp {
     fn add_bookmark(&mut self, note: &str) {
         use cerium::bookmarks::BookmarkAddOutcome;
         let Some(path) = self.state.path.clone() else {
-            self.state.notice = Some("Open a file before adding a bookmark.".to_string());
+            self.state
+                .set_notice("Open a file before adding a bookmark.".to_string());
             return;
         };
         if !self.state.position.is_finite() {
@@ -1779,13 +1789,14 @@ impl CeriumApp {
             .add_bookmark(&path, self.state.position, note)
         {
             BookmarkAddOutcome::Added(_) => {
-                self.state.notice = Some("Bookmark added.".to_string());
+                self.state.set_notice("Bookmark added.".to_string());
             }
             BookmarkAddOutcome::Updated(_) => {
-                self.state.notice = Some("Bookmark updated.".to_string());
+                self.state.set_notice("Bookmark updated.".to_string());
             }
             BookmarkAddOutcome::Rejected => {
-                self.state.notice = Some("Bookmark limit reached for this file.".to_string());
+                self.state
+                    .set_notice("Bookmark limit reached for this file.".to_string());
                 return;
             }
         }
@@ -1856,17 +1867,17 @@ impl CeriumApp {
                 Command::ApplyDefaultPlayer => {
                     match cerium::defaults::set_default_player() {
                         Ok(0) => {
-                            self.state.notice = Some(
+                            self.state.set_notice(
                                 "Choose Cerium for your file types in Windows Settings."
                                     .to_string(),
                             );
                         }
                         Ok(count) => {
-                            self.state.notice = Some(format!(
+                            self.state.set_notice(format!(
                                 "Cerium is now the default player for {count} file types."
                             ));
                         }
-                        Err(message) => self.state.notice = Some(message),
+                        Err(message) => self.state.set_notice(message),
                     }
                     continue;
                 }
@@ -1894,7 +1905,7 @@ impl CeriumApp {
                         if self.session_store.remove_bookmark(&path, *index).is_some() {
                             self.refresh_bookmark_positions();
                             self.session_debounce.mark(Instant::now());
-                            self.state.notice = Some("Bookmark deleted.".to_string());
+                            self.state.set_notice("Bookmark deleted.".to_string());
                         }
                     }
                     continue;
@@ -1908,7 +1919,7 @@ impl CeriumApp {
                     if name.chars().count() > PROFILE_NAME_MAX {
                         // Keep the typed name so it can be shortened instead
                         // of silently truncating on the next launch.
-                        self.state.notice = Some(format!(
+                        self.state.set_notice(format!(
                             "Profile names are at most {PROFILE_NAME_MAX} characters."
                         ));
                     } else if !name.is_empty() {
@@ -1936,15 +1947,15 @@ impl CeriumApp {
                             .find(|existing| existing.name.eq_ignore_ascii_case(&name))
                         {
                             *existing = profile;
-                            self.state.notice = Some(format!("Updated profile “{name}”."));
+                            self.state.set_notice(format!("Updated profile “{name}”."));
                         } else if self.settings.profiles.len() >= PROFILE_LIMIT {
                             saved = false;
-                            self.state.notice = Some(format!(
+                            self.state.set_notice(format!(
                                 "Profile limit reached ({PROFILE_LIMIT}); delete one first."
                             ));
                         } else {
                             self.settings.profiles.push(profile);
-                            self.state.notice = Some(format!("Saved profile “{name}”."));
+                            self.state.set_notice(format!("Saved profile “{name}”."));
                         }
                         if saved {
                             self.profile_name.clear();
@@ -1985,7 +1996,8 @@ impl CeriumApp {
                             player.apply_picture(state.picture);
                         });
                     }
-                    self.state.notice = Some(format!("Applied profile “{}”.", profile.name));
+                    self.state
+                        .set_notice(format!("Applied profile “{}”.", profile.name));
                     self.profiles_open = false;
                     continue;
                 }
@@ -1993,7 +2005,8 @@ impl CeriumApp {
                     if *index < self.settings.profiles.len() {
                         let removed = self.settings.profiles.remove(*index);
                         self.save_settings_now();
-                        self.state.notice = Some(format!("Deleted profile “{}”.", removed.name));
+                        self.state
+                            .set_notice(format!("Deleted profile “{}”.", removed.name));
                     }
                     continue;
                 }
@@ -2142,7 +2155,8 @@ impl CeriumApp {
                     if self.playlist.move_selected(delta) {
                         self.sync_playlist();
                         let direction = if delta < 0 { "up" } else { "down" };
-                        self.state.notice = Some(format!("Playlist item moved {direction}."));
+                        self.state
+                            .set_notice(format!("Playlist item moved {direction}."));
                     }
                 }
                 Command::MovePlaylistTo(from, to) => {
@@ -2171,12 +2185,13 @@ impl CeriumApp {
                 }
                 Command::Crop(crop) => match session.with_player(|player| player.set_crop(crop)) {
                     Some(Ok(())) => self.state.crop = crop,
-                    Some(Err(message)) => self.state.notice = Some(message),
+                    Some(Err(message)) => self.state.set_notice(message),
                     None => {}
                 },
                 Command::PicturePanel => {
                     if !self.state.has_video {
-                        self.state.notice = Some("Picture controls need a video.".to_string());
+                        self.state
+                            .set_notice("Picture controls need a video.".to_string());
                     } else {
                         self.picture_open = !self.picture_open;
                         if self.picture_open {
@@ -2219,10 +2234,11 @@ impl CeriumApp {
                             started = true;
                         }
                         Some(_) => {
-                            self.state.notice = Some("A–B loop: B must come after A.".to_string());
+                            self.state
+                                .set_notice("A–B loop: B must come after A.".to_string());
                         }
                         None => {
-                            self.state.notice = Some("A–B loop: set A first.".to_string());
+                            self.state.set_notice("A–B loop: set A first.".to_string());
                         }
                     }
                     let a = self.state.loop_a;
@@ -2341,7 +2357,7 @@ impl CeriumApp {
                             self.state.audio_device = "auto".to_string();
                             self.settings.audio.device = "auto".to_string();
                             self.settings_debounce.mark(Instant::now());
-                            self.state.notice = Some(message);
+                            self.state.set_notice(message);
                         }
                         None => {}
                     }
@@ -2363,7 +2379,7 @@ impl CeriumApp {
                     if let Some(Err(error)) =
                         session.with_player(|player| player.apply_video_shaders(&video))
                     {
-                        self.state.notice = Some(format!("Shaders: {error}"));
+                        self.state.set_notice(format!("Shaders: {error}"));
                     }
                 }
                 Command::Screenshot => match self.screenshot_target() {
@@ -2378,18 +2394,19 @@ impl CeriumApp {
                                 // target() reserved the name with a
                                 // placeholder file; don't leave it behind.
                                 let _ = std::fs::remove_file(&target);
-                                self.state.notice = Some(format!("Screenshot failed: {error}"));
+                                self.state.set_notice(format!("Screenshot failed: {error}"));
                             }
                             None => {
                                 let _ = std::fs::remove_file(&target);
                             }
                         }
                     }
-                    Err(message) => self.state.notice = Some(message),
+                    Err(message) => self.state.set_notice(message),
                 },
                 Command::ExportPlaylist => {
                     if self.playlist.is_empty() {
-                        self.state.notice = Some("Open files before exporting a playlist.".into());
+                        self.state
+                            .set_notice("Open files before exporting a playlist.");
                     } else {
                         let dir = self.session_store.last_dir.clone();
                         let entries = self.playlist.entries().to_vec();
@@ -2546,6 +2563,10 @@ impl eframe::App for CeriumApp {
         if settings_open != self.settings_was_open {
             self.settings_was_open = settings_open;
             apply_settings_min_size(&ctx, settings_open);
+            // The layout skin covers the whole ecosystem except Settings:
+            // plain theme values while it is open, skin again after.
+            theme::set_plain(settings_open);
+            theme::apply(&ctx);
         }
 
         let mut geometry_just_applied = false;

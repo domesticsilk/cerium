@@ -56,7 +56,7 @@ pub fn chrome(
         PlayerLayout::TopDeck => bars::top_deck(ui, ctx, callbacks),
         PlayerLayout::Chapters => bars::chapters(ui, ctx, callbacks),
         PlayerLayout::Tv => bars::tv(ui, ctx, callbacks),
-        PlayerLayout::Terminal => bars::terminal(ui, ctx, callbacks),
+        PlayerLayout::Omarchy => bars::omarchy(ui, ctx, callbacks),
         PlayerLayout::Rail => rails::rail(ui, ctx, callbacks),
         PlayerLayout::Vertical => rails::vertical(ui, ctx, callbacks),
         PlayerLayout::CenterCluster => rails::center_cluster(ui, ctx, callbacks),
@@ -93,6 +93,7 @@ pub fn wants_root_title(layout: PlayerLayout) -> bool {
 pub(crate) fn panel(ui: &Ui, rect: Rect, radius: f32, alpha: u8, opacity: f32) {
     let painter = ui.painter();
     painter.rect_filled(rect, radius, fade(theme::panel_alpha(alpha), opacity));
+    theme::frost(painter, rect, radius, opacity, 0.0);
     painter.rect_stroke(
         rect,
         radius,
@@ -477,13 +478,32 @@ pub(crate) fn draw_gear_icon(painter: &egui::Painter, center: Pos2, color: Color
     }
 }
 
-/// Seek bar helper with a style.
+/// Seek bar helper with a style, in theme colours.
 pub(crate) fn seek(
     ui: &mut Ui,
     rect: Rect,
     ctx: &mut LayoutCtx<'_>,
     callbacks: &mut UiCallbacks,
     style: controls::SeekStyle,
+) {
+    seek_colored(
+        ui,
+        rect,
+        ctx,
+        callbacks,
+        style,
+        controls::BarColors::theme(),
+    );
+}
+
+/// Seek bar helper for palette-locked layouts.
+pub(crate) fn seek_colored(
+    ui: &mut Ui,
+    rect: Rect,
+    ctx: &mut LayoutCtx<'_>,
+    callbacks: &mut UiCallbacks,
+    style: controls::SeekStyle,
+    colors: controls::BarColors,
 ) {
     controls::seek_bar(
         ui,
@@ -493,6 +513,7 @@ pub(crate) fn seek(
         callbacks,
         ctx.thumbnails,
         style,
+        colors,
     );
 }
 
@@ -504,5 +525,33 @@ pub(crate) fn volume(
     ctx: &LayoutCtx<'_>,
     callbacks: &mut UiCallbacks,
 ) {
-    controls::volume(ui, right, row_y, ctx.state, ctx.opacity, callbacks, false);
+    volume_colored(
+        ui,
+        right,
+        row_y,
+        ctx,
+        callbacks,
+        controls::BarColors::theme(),
+    );
+}
+
+/// Volume group for palette-locked layouts.
+pub(crate) fn volume_colored(
+    ui: &mut Ui,
+    right: f32,
+    row_y: f32,
+    ctx: &LayoutCtx<'_>,
+    callbacks: &mut UiCallbacks,
+    colors: controls::BarColors,
+) {
+    controls::volume(
+        ui,
+        right,
+        row_y,
+        ctx.state,
+        ctx.opacity,
+        callbacks,
+        false,
+        colors,
+    );
 }

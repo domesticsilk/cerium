@@ -9,7 +9,7 @@
 //! from the surface menu and the keyboard). Play, previous, next, seek and
 //! fullscreen never drop.
 
-use egui::{pos2, Align2, Color32, Rect, Stroke, Ui, Vec2};
+use egui::{pos2, Align2, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
 use super::{
     audio_button, fullscreen_button, loop_button, panel, play_button, playlist_button,
@@ -33,6 +33,18 @@ const VOLUME_W: f32 = 105.0;
 const SPEED_W: f32 = 44.0;
 /// Height of the root title bar the macOS and fluent bands sit under.
 const TITLE_BAR: f32 = 40.0;
+
+/// Swallow clicks and drags on a panel's background. Panels are painted,
+/// not widgets, and the root's video-click rect runs underneath them
+/// (it ends 118pt above the bottom edge, above several panels' tops),
+/// so without this a click on empty panel — the mini card's title, the
+/// island's top strip — toggles play, and a drag moves the window.
+/// Registered before the panel's controls: in egui the last widget
+/// registered wins hit-testing, so controls stay clickable on top.
+/// Not focusable, so panel clicks never steal keyboard focus.
+fn absorb(ui: &mut Ui, rect: Rect, id: &str) {
+    ui.interact(rect, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
+}
 
 /// Reserved width for a mono clock readout, glyphs plus a little air.
 /// "12:34" at 12pt mono is 36pt of glyph; an hour clock is 58pt.
@@ -120,6 +132,10 @@ fn band(ui: &Ui, rect: Rect, alpha: u8, opacity: f32, hairline_at_top: bool, fea
             0.0,
             fade(theme::panel_alpha(alpha), opacity),
         );
+        // Real backdrop blur dissolving at the top edge, over the
+        // gradient fill (which remains the no-GL fallback).
+        let frost_rect = Rect::from_min_max(pos2(rect.left(), rect.top() - 36.0), rect.max);
+        theme::frost(painter, frost_rect, 0.0, opacity, 44.0);
         return;
     }
     // Shadow on the picture side of the hairline, strongest at the band.
@@ -146,6 +162,7 @@ fn band(ui: &Ui, rect: Rect, alpha: u8, opacity: f32, hairline_at_top: bool, fea
         );
     }
     painter.rect_filled(rect, 0.0, fade(theme::panel_alpha(alpha), opacity));
+    theme::frost(painter, rect, 0.0, opacity, 0.0);
     let y = if hairline_at_top {
         rect.top() + 0.5
     } else {
@@ -295,6 +312,7 @@ fn island_pill(
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 88.0),
         Vec2::new(width, 88.0),
     );
+    absorb(ui, rect, "island-panel");
     theme::soft_shadow(ui.painter(), rect, radius, ctx.opacity);
     panel(ui, rect, radius, alpha, ctx.opacity);
     seek(
@@ -432,6 +450,7 @@ pub fn glass(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         return;
     }
     let rect = Rect::from_min_max(pos2(area.left(), area.bottom() - 120.0), area.max);
+    absorb(ui, rect, "glass-band");
     band(ui, rect, 108, ctx.opacity, true, true);
     seek(
         ui,
@@ -645,6 +664,7 @@ pub fn macos(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 96.0),
         Vec2::new(width, 96.0),
     );
+    absorb(ui, rect, "macos-panel");
     theme::soft_shadow(ui.painter(), rect, 18.0, ctx.opacity);
     panel(ui, rect, 18.0, 218, ctx.opacity);
 
@@ -748,6 +768,7 @@ pub fn fluent(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         pos2(area.center().x - width / 2.0, area.bottom() - 24.0 - 88.0),
         Vec2::new(width, 88.0),
     );
+    absorb(ui, rect, "fluent-panel");
     theme::soft_shadow(ui.painter(), rect, 10.0, ctx.opacity);
     panel(ui, rect, 10.0, 225, ctx.opacity);
     seek(
@@ -810,6 +831,7 @@ pub fn mini_card(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         ),
         Vec2::new(width, 144.0),
     );
+    absorb(ui, rect, "mini-card");
     theme::soft_shadow(ui.painter(), rect, 18.0, ctx.opacity);
     panel(ui, rect, 18.0, 232, ctx.opacity);
 
@@ -859,8 +881,8 @@ pub fn mini_card(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
 /// Halo around the picture with an island pill over it.
 ///
 /// The playback state carries no sampled frame colour, so this is an
-/// approximation: an accent glow along the left, right and bottom
-/// edges, strongest at the window edge and dissolving inward. It
+/// approximation: an accent glow along every edge, strongest at
+/// the window edge and dissolving inward. It
 /// follows the theme (and any custom accent) rather than the picture.
 /// Each edge is one vertex-colour gradient — layered translucent rects
 /// band and leave hard inner edges, which is exactly what a glow must
@@ -869,13 +891,14 @@ pub fn mini_card(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
 pub fn ambient(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
     let area = ctx.area;
     if area.width() >= 240.0 && area.height() >= 180.0 {
-        let side_w = 180.0_f32.min(area.width() * 0.16);
-        let bottom_h = 170.0_f32.min(area.height() * 0.24);
+        let side_w = 140.0_f32.min(area.width() * 0.12);
+        let bottom_h = 130.0_f32.min(area.height() * 0.18);
+        let top_h = 110.0_f32.min(area.height() * 0.15);
         let painter = ui.painter();
         let accent = theme::accent();
         // Peak alpha at the window edge; the stops below shape a soft
         // shoulder rather than a straight ramp.
-        let peak = if theme::is_light() { 40.0 } else { 54.0 } * ctx.opacity.clamp(0.0, 1.0);
+        let peak = if theme::is_light() { 24.0 } else { 34.0 } * ctx.opacity.clamp(0.0, 1.0);
         let glow = |fraction: f32| {
             Color32::from_rgba_unmultiplied(
                 accent.r(),
@@ -887,14 +910,14 @@ pub fn ambient(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
         // Edge-first stop profile, mirrored per side below.
         let inward = [
             (0.0, glow(1.0)),
-            (0.38, glow(0.42)),
-            (0.72, glow(0.13)),
+            (0.38, glow(0.30)),
+            (0.72, glow(0.08)),
             (1.0, glow(0.0)),
         ];
         let outward = [
             (0.0, glow(0.0)),
-            (0.28, glow(0.13)),
-            (0.62, glow(0.42)),
+            (0.28, glow(0.08)),
+            (0.62, glow(0.30)),
             (1.0, glow(1.0)),
         ];
         theme::fade_strip(
@@ -911,6 +934,14 @@ pub fn ambient(ui: &mut Ui, ctx: &mut LayoutCtx<'_>, cb: &mut UiCallbacks) {
             ),
             false,
             &outward,
+        );
+        // Top edge too: without it the side glows start abruptly at
+        // the top corners and the halo reads as a U, not a halo.
+        theme::fade_strip(
+            painter,
+            Rect::from_min_size(area.min, Vec2::new(area.width(), top_h)),
+            true,
+            &inward,
         );
         theme::fade_strip(
             painter,

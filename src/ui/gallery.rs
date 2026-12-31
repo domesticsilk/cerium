@@ -180,7 +180,7 @@ pub fn gallery_ui(ui: &mut Ui) {
                             );
                             let (rect, _) =
                                 ui.allocate_exact_size(Vec2::new(40.0, 18.0), Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0, bg);
+                            ui.painter().rect_filled(rect, theme::radius_sm(), bg);
                             // Surface/background swatches are near-white on
                             // a light page; the hairline keeps them bounded.
                             ui.painter().rect_stroke(
@@ -250,13 +250,12 @@ fn state_swatch(ui: &mut Ui, label: &str, fill: Color32, color: Color32, focus: 
         .layout_no_wrap(label.to_string(), theme::sans(12.0), color);
     let size = Vec2::new(galley.size().x + 24.0, 24.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, theme::RADIUS_SM as f32, fill);
+    ui.painter().rect_filled(rect, theme::radius_sm(), fill);
     if focus {
         // Matches controls::focus_ring: accent, expanded by 2 px.
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            theme::RADIUS_SM as f32 + 2.0,
+            theme::radius_sm() + 2.0,
             Stroke::new(2.0, theme::accent()),
             StrokeKind::Outside,
         );
@@ -315,7 +314,8 @@ fn toggle_swatch(ui: &mut Ui, label: &str, on: bool, enabled: bool) {
 fn menu_swatch(ui: &mut Ui, label: &str, selected: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(240.0, 28.0), Sense::hover());
     if selected {
-        ui.painter().rect_filled(rect, 6.0, theme::raised());
+        ui.painter()
+            .rect_filled(rect, theme::radius_sm(), theme::raised());
         ui.painter().circle_filled(
             egui::pos2(rect.left() + 10.0, rect.center().y),
             2.5,

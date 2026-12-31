@@ -820,10 +820,26 @@ pub enum Theme {
     Dracula,
     #[serde(rename = "material")]
     Material,
+    #[serde(rename = "rose-pine")]
+    RosePine,
+    #[serde(rename = "everforest")]
+    Everforest,
+    #[serde(rename = "kanagawa")]
+    Kanagawa,
+    #[serde(rename = "one")]
+    One,
+    #[serde(rename = "solarized")]
+    Solarized,
+    #[serde(rename = "ayu")]
+    Ayu,
+    #[serde(rename = "nightfox")]
+    Nightfox,
+    #[serde(rename = "github")]
+    GitHub,
 }
 
 impl Theme {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 15] = [
         Self::Cerium,
         Self::Gruvbox,
         Self::Nord,
@@ -831,6 +847,14 @@ impl Theme {
         Self::TokyoNight,
         Self::Dracula,
         Self::Material,
+        Self::RosePine,
+        Self::Everforest,
+        Self::Kanagawa,
+        Self::One,
+        Self::Solarized,
+        Self::Ayu,
+        Self::Nightfox,
+        Self::GitHub,
     ];
 
     pub fn label(self) -> &'static str {
@@ -842,6 +866,14 @@ impl Theme {
             Self::TokyoNight => "Tokyo Night",
             Self::Dracula => "Dracula",
             Self::Material => "Material",
+            Self::RosePine => "Rosé Pine",
+            Self::Everforest => "Everforest",
+            Self::Kanagawa => "Kanagawa",
+            Self::One => "One",
+            Self::Solarized => "Solarized",
+            Self::Ayu => "Ayu",
+            Self::Nightfox => "Nightfox",
+            Self::GitHub => "GitHub",
         }
     }
 }
@@ -856,6 +888,14 @@ impl<'de> Deserialize<'de> for Theme {
             "tokyo-night" => Self::TokyoNight,
             "dracula" => Self::Dracula,
             "material" => Self::Material,
+            "rose-pine" => Self::RosePine,
+            "everforest" => Self::Everforest,
+            "kanagawa" => Self::Kanagawa,
+            "one" => Self::One,
+            "solarized" => Self::Solarized,
+            "ayu" => Self::Ayu,
+            "nightfox" => Self::Nightfox,
+            "github" => Self::GitHub,
             _ => Self::Cerium,
         })
     }
@@ -926,8 +966,8 @@ pub enum PlayerLayout {
     Fluent,
     #[serde(rename = "tv")]
     Tv,
-    #[serde(rename = "terminal")]
-    Terminal,
+    #[serde(rename = "omarchy")]
+    Omarchy,
     #[serde(rename = "vertical")]
     Vertical,
     #[serde(rename = "ambient")]
@@ -948,7 +988,7 @@ impl PlayerLayout {
         Self::Macos,
         Self::Fluent,
         Self::Tv,
-        Self::Terminal,
+        Self::Omarchy,
         Self::Vertical,
         Self::Ambient,
     ];
@@ -967,7 +1007,7 @@ impl PlayerLayout {
             Self::Macos => "macOS",
             Self::Fluent => "Windows 11 Fluent",
             Self::Tv => "TV leanback",
-            Self::Terminal => "Terminal",
+            Self::Omarchy => "Omarchy",
             Self::Vertical => "Vertical timeline",
             Self::Ambient => "Ambient glow",
         }
@@ -988,7 +1028,7 @@ impl PlayerLayout {
             Self::Macos => "QuickTime-style floating bar and toolbar.",
             Self::Fluent => "Windows 11 mica-style centred bar.",
             Self::Tv => "Large title and leanback controls.",
-            Self::Terminal => "Monospace green-on-black chrome.",
+            Self::Omarchy => "Flat tiling-WM bars in Tokyo Night, sharp corners.",
             Self::Vertical => "Vertical seek bar on the right rail.",
             Self::Ambient => "Colour halo sampled from the picture.",
         }
@@ -1008,7 +1048,7 @@ impl PlayerLayout {
             Self::Macos => "macos",
             Self::Fluent => "fluent",
             Self::Tv => "tv",
-            Self::Terminal => "terminal",
+            Self::Omarchy => "omarchy",
             Self::Vertical => "vertical",
             Self::Ambient => "ambient",
         }
@@ -1030,7 +1070,7 @@ impl<'de> Deserialize<'de> for PlayerLayout {
             "macos" => Self::Macos,
             "fluent" => Self::Fluent,
             "tv" => Self::Tv,
-            "terminal" => Self::Terminal,
+            "omarchy" | "terminal" => Self::Omarchy,
             "vertical" => Self::Vertical,
             "ambient" => Self::Ambient,
             _ => Self::Classic,
@@ -1934,6 +1974,8 @@ mod tests {
         assert_eq!(parse("\"tokyo-night\""), Theme::TokyoNight);
         // The Material palette family stays; only its layout was removed.
         assert_eq!(parse("\"material\""), Theme::Material);
+        assert_eq!(parse("\"rose-pine\""), Theme::RosePine);
+        assert_eq!(parse("\"github\""), Theme::GitHub);
         assert_eq!(parse("\"unicorn\""), Theme::Cerium);
         assert_eq!(Settings::default().interface.theme, Theme::Cerium);
     }
@@ -1951,6 +1993,13 @@ mod tests {
         let settings: Settings = toml::from_str("[interface]\nlayout = \"material\"\n").unwrap();
         assert_eq!(settings.interface.layout, PlayerLayout::Classic);
         assert_eq!(PlayerLayout::ALL.len(), 15);
+
+        // The Terminal layout was renamed Omarchy; the old value still
+        // parses, and the new one is what gets written back.
+        let settings: Settings = toml::from_str("[interface]\nlayout = \"terminal\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Omarchy);
+        assert_eq!(PlayerLayout::Omarchy.as_str(), "omarchy");
+        assert_eq!(PlayerLayout::Omarchy.label(), "Omarchy");
 
         let settings: Settings =
             toml::from_str("[interface]\nlayout = \"unicorn\"\nappearance = \"sepia\"\n").unwrap();
