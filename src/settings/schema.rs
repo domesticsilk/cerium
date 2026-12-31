@@ -932,12 +932,10 @@ pub enum PlayerLayout {
     Vertical,
     #[serde(rename = "ambient")]
     Ambient,
-    #[serde(rename = "material")]
-    Material,
 }
 
 impl PlayerLayout {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Classic,
         Self::Island,
         Self::Cinema,
@@ -953,7 +951,6 @@ impl PlayerLayout {
         Self::Terminal,
         Self::Vertical,
         Self::Ambient,
-        Self::Material,
     ];
 
     pub fn label(self) -> &'static str {
@@ -973,7 +970,6 @@ impl PlayerLayout {
             Self::Terminal => "Terminal",
             Self::Vertical => "Vertical timeline",
             Self::Ambient => "Ambient glow",
-            Self::Material => "Material 3 Expressive",
         }
     }
 
@@ -995,7 +991,6 @@ impl PlayerLayout {
             Self::Terminal => "Monospace green-on-black chrome.",
             Self::Vertical => "Vertical seek bar on the right rail.",
             Self::Ambient => "Colour halo sampled from the picture.",
-            Self::Material => "Material 3 Expressive shapes and wavy progress.",
         }
     }
 
@@ -1016,7 +1011,6 @@ impl PlayerLayout {
             Self::Terminal => "terminal",
             Self::Vertical => "vertical",
             Self::Ambient => "ambient",
-            Self::Material => "material",
         }
     }
 }
@@ -1039,7 +1033,6 @@ impl<'de> Deserialize<'de> for PlayerLayout {
             "terminal" => Self::Terminal,
             "vertical" => Self::Vertical,
             "ambient" => Self::Ambient,
-            "material" => Self::Material,
             _ => Self::Classic,
         })
     }
@@ -1939,6 +1932,8 @@ mod tests {
                 .theme
         };
         assert_eq!(parse("\"tokyo-night\""), Theme::TokyoNight);
+        // The Material palette family stays; only its layout was removed.
+        assert_eq!(parse("\"material\""), Theme::Material);
         assert_eq!(parse("\"unicorn\""), Theme::Cerium);
         assert_eq!(Settings::default().interface.theme, Theme::Cerium);
     }
@@ -1946,10 +1941,16 @@ mod tests {
     #[test]
     fn layout_and_appearance_parse_and_fall_back() {
         let settings: Settings =
-            toml::from_str("[interface]\nlayout = \"material\"\nappearance = \"light\"\n").unwrap();
-        assert_eq!(settings.interface.layout, PlayerLayout::Material);
+            toml::from_str("[interface]\nlayout = \"ambient\"\nappearance = \"light\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Ambient);
         assert_eq!(settings.interface.appearance, Appearance::Light);
         assert!(settings.interface.macos_traffic_lights);
+
+        // The removed Material layout falls back to Classic like any
+        // unknown value, so old settings files keep working.
+        let settings: Settings = toml::from_str("[interface]\nlayout = \"material\"\n").unwrap();
+        assert_eq!(settings.interface.layout, PlayerLayout::Classic);
+        assert_eq!(PlayerLayout::ALL.len(), 15);
 
         let settings: Settings =
             toml::from_str("[interface]\nlayout = \"unicorn\"\nappearance = \"sepia\"\n").unwrap();

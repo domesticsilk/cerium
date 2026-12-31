@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use egui::{
-    Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
-    Visuals,
+    pos2, Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Painter, Rect, Shadow,
+    Shape, Stroke, TextStyle, Visuals,
 };
 
 use crate::settings::{Appearance, Theme};
@@ -496,8 +496,19 @@ pub fn on_video() -> Color32 {
     active().foreground
 }
 
+/// Text painted over the picture where the scrim is too weak at that
+/// height to carry dark glyphs in light appearance (TV title/meta):
+/// always near-white, leanback-style.
+pub fn on_scrim() -> Color32 {
+    if active().light {
+        Color32::from_rgb(245, 247, 250)
+    } else {
+        active().foreground
+    }
+}
+
 /// Translucent panel fill for floating chrome (island, glass, macOS,
-/// fluent, mini, ambient, material): surface with alpha so the picture
+/// fluent, mini, ambient): surface with alpha so the picture
 /// stays present underneath without a backdrop blur egui cannot do.
 pub fn panel_alpha(alpha: u8) -> Color32 {
     let c = active().surface;
@@ -516,10 +527,78 @@ pub fn hover_wash() -> Color32 {
 /// Hairline over the picture / on translucent panels.
 pub fn edge() -> Color32 {
     if active().light {
-        Color32::from_black_alpha(36)
+        Color32::from_black_alpha(44)
     } else {
         Color32::from_white_alpha(40)
     }
+}
+
+/// Shadow colour for chrome floating over the picture. Always black (a
+/// light panel over video still casts a dark shadow), softer in light
+/// appearance where the panel itself is bright. `strength` scales the
+/// base alpha: 1.0 for a floating panel, less for a flush band's edge.
+pub fn shadow_color(opacity: f32, strength: f32) -> Color32 {
+    let base = if is_light() { 64.0 } else { 128.0 };
+    let alpha = base * strength.clamp(0.0, 1.0) * opacity.clamp(0.0, 1.0);
+    Color32::from_black_alpha(alpha.round() as u8)
+}
+
+/// Soft drop shadow under a floating panel, matching its corner radius.
+/// egui tessellates a real blurred penumbra (`RectShape::blur_width`), so
+/// this is one shape with a smooth falloff — never stack translucent
+/// rects to fake it, their edges band visibly over video. Draw before
+/// the panel fill; the opaque centre hides under the panel.
+pub fn soft_shadow(painter: &Painter, rect: Rect, radius: f32, opacity: f32) {
+    if opacity <= 0.01 {
+        return;
+    }
+    let shadow = Shadow {
+        offset: [0, 7],
+        blur: 28,
+        spread: 0,
+        color: shadow_color(opacity, 1.0),
+    };
+    painter.add(shadow.as_shape(rect, radius));
+}
+
+/// Vertex-colour gradient strip: the smooth way to feather an edge or
+/// glow along one. `stops` are `(position 0..=1, colour)` ordered
+/// top-to-bottom when `vertical`, left-to-right otherwise; colours are
+/// used as given, so callers apply their own opacity fade. Interpolating
+/// premultiplied vertex colours gives a true gradient with no banding,
+/// unlike layered translucent rects.
+pub fn fade_strip(painter: &Painter, rect: Rect, vertical: bool, stops: &[(f32, Color32)]) {
+    if stops.len() < 2 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    painter.add(Shape::mesh(fade_mesh(rect, vertical, stops)));
+}
+
+fn fade_mesh(rect: Rect, vertical: bool, stops: &[(f32, Color32)]) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for &(t, color) in stops {
+        let t = t.clamp(0.0, 1.0);
+        let (a, b) = if vertical {
+            let y = rect.top() + rect.height() * t;
+            (pos2(rect.left(), y), pos2(rect.right(), y))
+        } else {
+            let x = rect.left() + rect.width() * t;
+            (pos2(x, rect.top()), pos2(x, rect.bottom()))
+        };
+        for pos in [a, b] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+        }
+    }
+    for row in 0..stops.len() - 1 {
+        let i = (row * 2) as u32;
+        mesh.indices
+            .extend_from_slice(&[i, i + 1, i + 2, i + 1, i + 3, i + 2]);
+    }
+    mesh
 }
 
 pub const SPACE_1: f32 = 4.0;
@@ -824,6 +903,31 @@ mod tests {
                 theme.label()
             );
         }
+    }
+
+    #[test]
+    fn fade_mesh_spans_the_rect_with_one_quad_per_stop_pair() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(100.0, 40.0));
+        let stops = [
+            (0.0, Color32::TRANSPARENT),
+            (0.5, Color32::from_black_alpha(60)),
+            (1.0, Color32::from_black_alpha(120)),
+        ];
+        let mesh = fade_mesh(rect, true, &stops);
+        assert_eq!(mesh.vertices.len(), 6);
+        assert_eq!(mesh.indices.len(), 12);
+        assert_eq!(mesh.vertices[0].pos, pos2(10.0, 20.0));
+        assert_eq!(mesh.vertices[5].pos, pos2(110.0, 60.0));
+        let sideways = fade_mesh(rect, false, &stops);
+        assert_eq!(sideways.vertices[0].pos, pos2(10.0, 20.0));
+        assert_eq!(sideways.vertices[5].pos, pos2(110.0, 60.0));
+    }
+
+    #[test]
+    fn shadow_colour_scales_with_opacity_and_strength() {
+        assert_eq!(shadow_color(0.0, 1.0).a(), 0);
+        assert!(shadow_color(1.0, 1.0).a() > shadow_color(1.0, 0.5).a());
+        assert!(shadow_color(1.0, 0.5).a() > shadow_color(0.5, 0.5).a());
     }
 
     #[test]

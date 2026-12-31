@@ -57,7 +57,6 @@ pub fn chrome(
         PlayerLayout::Chapters => bars::chapters(ui, ctx, callbacks),
         PlayerLayout::Tv => bars::tv(ui, ctx, callbacks),
         PlayerLayout::Terminal => bars::terminal(ui, ctx, callbacks),
-        PlayerLayout::Material => bars::material(ui, ctx, callbacks),
         PlayerLayout::Rail => rails::rail(ui, ctx, callbacks),
         PlayerLayout::Vertical => rails::vertical(ui, ctx, callbacks),
         PlayerLayout::CenterCluster => rails::center_cluster(ui, ctx, callbacks),
@@ -149,17 +148,15 @@ pub(crate) fn play_button(
             .circle_filled(center, size / 2.0, fade(theme::hover_wash(), opacity));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let painter = ui.painter();
-    if playing {
-        controls::draw_pause(painter, center, icon_height, fade(color, opacity));
-    } else {
-        controls::draw_play(
-            painter,
-            center + Vec2::new(1.0, 0.0),
-            icon_height,
-            fade(color, opacity),
-        );
-    }
+    let hover = controls::slot_hover(ui, &response);
+    controls::draw_play_pause(
+        ui,
+        ui.scope_id().with(id).with("morph"),
+        center,
+        icon_height * (1.0 + 0.10 * hover),
+        playing,
+        fade(color, opacity),
+    );
     controls::focus_ring(ui, &response, size / 2.0, opacity);
     if response.clicked() {
         (callbacks.on_toggle_play)();

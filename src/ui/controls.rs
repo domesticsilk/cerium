@@ -16,11 +16,17 @@ pub fn fade(color: Color32, opacity: f32) -> Color32 {
 /// Custom-painted controls get no focus outline from egui; keyboard users
 /// would otherwise have no idea where Tab landed.
 pub(crate) fn focus_ring(ui: &Ui, response: &Response, corner: f32, opacity: f32) {
-    if response.has_focus() {
+    let shown = super::motion(
+        ui.ctx(),
+        response.id.with("focus"),
+        response.has_focus(),
+        0.12,
+    );
+    if shown > 0.01 {
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
             corner,
-            Stroke::new(1.5, fade(theme::accent(), opacity)),
+            Stroke::new(1.5, fade(theme::accent(), opacity * shown)),
             egui::StrokeKind::Outside,
         );
     }
@@ -38,8 +44,15 @@ pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
             Color32::from_black_alpha(alpha)
         }
     };
-    let edge = wash(175.0);
-    let middle = wash(85.0);
+    // A white wash at dark-mode strength reads as a fog slab over the
+    // picture; light chrome needs far less help staying legible.
+    let (edge_a, middle_a) = if theme::is_light() {
+        (92.0, 30.0)
+    } else {
+        (175.0, 85.0)
+    };
+    let edge = wash(edge_a);
+    let middle = wash(middle_a);
     let clear = wash(0.0);
     let mid_y = if top {
         rect.top() + rect.height() * 0.34
@@ -68,6 +81,17 @@ pub fn scrim(ui: &Ui, rect: Rect, opacity: f32, top: bool, strength: f32) {
     }
     mesh.indices = vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5];
     ui.painter().add(Shape::mesh(mesh));
+}
+
+/// Fade-in factor for a popup anchored to `response`. Call every frame the
+/// anchor is drawn (open or not) so the factor resets while closed and the
+/// next open animates again. The popup's own frame is painted by egui
+/// outside the content closure, so callers apply this to the contents via
+/// `ui.set_opacity`; the frame itself still pops.
+pub(crate) fn popup_fade(ctx: &egui::Context, response: &Response) -> f32 {
+    let popup_id = egui::Popup::default_response_id(response);
+    let open = egui::Popup::is_id_open(ctx, popup_id);
+    super::motion(ctx, popup_id.with("fade-in"), open, 0.16)
 }
 
 /// The single transport control, dead centre of the picture. Pause while
@@ -107,11 +131,7 @@ pub fn center_transport(
     );
 
     let color = fade(theme::foreground(), opacity);
-    if playing {
-        draw_pause(painter, center, 16.0, color);
-    } else {
-        draw_play(painter, center + Vec2::new(1.0, 0.0), 18.0, color);
-    }
+    draw_play_pause(ui, id.with("glyph"), center, 17.0, playing, color);
 
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -151,10 +171,14 @@ pub fn bottom_bar(
     let gap = if compact { 8.0 } else { 14.0 };
     let left = area.left() + margin;
     let right = area.right() - margin;
-    let row_y = area.bottom() - 30.0;
+    // The bar slides down as the chrome fades, so hiding reads as the bar
+    // leaving rather than dissolving in place. Hit rects move with the
+    // paint, so clicks land where the controls are drawn.
+    let slide = (1.0 - opacity) * 16.0;
+    let row_y = area.bottom() - 30.0 + slide;
     let track = Rect::from_min_max(
-        egui::pos2(left, area.bottom() - 78.0),
-        egui::pos2(right, area.bottom() - 46.0),
+        egui::pos2(left, area.bottom() - 78.0 + slide),
+        egui::pos2(right, area.bottom() - 46.0 + slide),
     );
     seek_bar(
         ui,
@@ -316,9 +340,15 @@ pub fn bottom_bar(
     let speed_rect = Rect::from_center_size(egui::pos2(edge - 20.0, row_y), Vec2::new(40.0, 32.0));
     let speed = ui.interact(speed_rect, ui.scope_id().with("speed"), Sense::click());
     speed.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Playback speed"));
+    let speed_hover = super::motion(ui.ctx(), speed.id.with("hover"), speed.hovered(), 0.12);
+    if speed_hover > 0.01 {
+        ui.painter().rect_filled(
+            speed.rect.expand(speed_hover),
+            7.0,
+            fade(theme::raised(), opacity * speed_hover),
+        );
+    }
     if speed.hovered() {
-        ui.painter()
-            .rect_filled(speed.rect, 7.0, fade(theme::raised(), opacity));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     ui.painter().text(
@@ -451,16 +481,18 @@ pub fn format_speed(speed: f64) -> String {
 }
 
 pub(crate) fn speed_popup(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
     custom_speed: f64,
     callbacks: &mut UiCallbacks,
 ) {
+    let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response)
         // The custom field keeps the popup open while it is dragged or typed.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            ui.set_opacity(fade_in);
             ui.set_width(170.0);
             for speed in SPEED_STEPS {
                 if menu_row(
@@ -503,12 +535,14 @@ pub(crate) fn speed_popup(
 }
 
 pub(crate) fn loop_popup(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
 ) {
+    let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response).show(|ui| {
+        ui.set_opacity(fade_in);
         ui.set_width(180.0);
         for (mode, label) in [
             (LoopMode::Off, "Off"),
@@ -600,8 +634,6 @@ pub(crate) enum SeekStyle {
     Plain,
     /// Hairline at the very bottom edge (cinema).
     Thin,
-    /// Material 3 Expressive sine-wave progress.
-    Wavy,
     /// Chapter blocks with gaps (falls back to plain without chapters).
     Segments,
 }
@@ -655,29 +687,6 @@ pub(crate) fn seek_bar(
 
     let track_color = fade(theme::hairline_strong(), opacity);
     match style {
-        SeekStyle::Wavy => {
-            painter.rect_filled(line, height / 2.0, track_color);
-            if fraction > 0.0 {
-                let end_x = line.left() + line.width() * fraction;
-                let mut points = Vec::with_capacity(64);
-                let mut x = line.left();
-                while x < end_x {
-                    let phase = (x - line.left()) / 14.0;
-                    points.push(egui::pos2(x, line.center().y + phase.sin() * 3.0));
-                    x += 4.0;
-                }
-                points.push(egui::pos2(end_x, line.center().y));
-                painter.add(Shape::line(
-                    points,
-                    Stroke::new(4.0, fade(theme::accent(), opacity)),
-                ));
-                painter.circle_filled(
-                    egui::pos2(end_x, line.center().y),
-                    6.0,
-                    fade(theme::accent(), opacity),
-                );
-            }
-        }
         SeekStyle::Segments if duration > 0.0 && state.chapters.len() > 1 => {
             let mut starts: Vec<f64> = state
                 .chapters
@@ -695,8 +704,8 @@ pub(crate) fn seek_bar(
                 let x0 = line.left() + line.width() * (*start / duration) as f32;
                 let x1 = line.left() + line.width() * (end / duration) as f32;
                 let block = Rect::from_min_max(
-                    egui::pos2(x0 + 2.0, line.center().y - 9.0),
-                    egui::pos2((x1 - 2.0).max(x0 + 4.0), line.center().y + 9.0),
+                    egui::pos2(x0 + 2.0, line.center().y - 8.0 - grow * 2.0),
+                    egui::pos2((x1 - 2.0).max(x0 + 4.0), line.center().y + 8.0 + grow * 2.0),
                 );
                 let current = position >= *start && position < end;
                 let done = position >= end;
@@ -747,7 +756,7 @@ pub(crate) fn seek_bar(
             painter.rect_filled(
                 Rect::from_center_size(
                     egui::pos2(line.left() + line.width() * fraction, line.center().y),
-                    Vec2::new(2.0, 6.0),
+                    Vec2::new(2.0, 5.0 + grow * 3.0),
                 ),
                 1.0,
                 fade(color, opacity),
@@ -788,104 +797,117 @@ pub(crate) fn seek_bar(
 
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // The thumb grows in on hover/drag and shrinks back out instead of
+    // popping with the pointer.
+    if grow > 0.01 {
         let thumb = egui::pos2(line.left() + line.width() * fraction, line.center().y);
-        painter.circle_filled(thumb, 4.5 + grow, fade(theme::foreground(), opacity));
-        if duration > 0.0 {
-            if let Some(x) = pointer.map(|p| p.x) {
-                let preview = preview_time(x, track, duration);
-                let title = state
-                    .chapter_at(preview)
-                    .and_then(|index| state.chapters.iter().find(|chapter| chapter.index == index))
-                    .map(|chapter| chapter.label());
-                let color = fade(theme::foreground(), opacity);
-                let text = match title {
-                    Some(title) => format!("{} · {title}", clock(preview)),
-                    None => clock(preview),
-                };
-                let texture = if state.has_video {
-                    state.path.as_deref().and_then(|path| {
-                        thumbnails.texture(ui.ctx(), path, bucket_at(preview), duration)
-                    })
-                } else {
-                    None
-                };
-                let texture = texture.filter(|view| {
-                    let size = view.blurred.size_vec2();
-                    size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()
-                });
-                if let Some(view) = texture {
-                    let size = view.blurred.size_vec2();
-                    let scale = (192.0 / size.x).min(128.0 / size.y);
-                    let image_size = size * scale;
-                    let font = theme::mono(11.0);
-                    let label = fit_display_text(painter, &text, font.clone(), color, image_size.x);
-                    let galley = painter.layout_no_wrap(label, font, color);
-                    let width = image_size.x + 10.0;
-                    let height = image_size.y + 28.0;
-                    let screen = ui.ctx().content_rect();
-                    // One stable id: moving across seconds keeps the bubble in.
-                    let bubble_in = super::motion(ui.ctx(), id.with("bubble"), true, 0.15);
-                    let sharp_in =
-                        super::motion(ui.ctx(), id.with("sharp"), view.sharp.is_some(), 0.12);
-                    let center_y = (line.center().y - 12.0 - height / 2.0)
-                        .max(screen.top() + height / 2.0 + 4.0)
-                        + (1.0 - bubble_in) * 6.0;
-                    let bubble = Rect::from_center_size(
-                        egui::pos2(bubble_center_x(x, line, width), center_y),
-                        Vec2::new(width, height),
-                    );
-                    let shown = opacity * bubble_in;
-                    painter.rect_filled(bubble, 8.0, fade(theme::surface(), shown));
-                    painter.rect_stroke(
-                        bubble,
-                        8.0,
-                        Stroke::new(1.0, fade(theme::hairline(), shown)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let image = Rect::from_min_size(
-                        egui::pos2(bubble.left() + 5.0, bubble.top() + 5.0),
-                        image_size,
-                    );
-                    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    painter.image(view.blurred.id(), image, uv, fade(Color32::WHITE, shown));
-                    if let Some(sharp) = view.sharp {
-                        painter.image(
-                            sharp.id(),
-                            image,
-                            uv,
-                            fade(Color32::WHITE, shown * sharp_in),
-                        );
-                    }
-                    painter.galley(
-                        egui::pos2(
-                            bubble.center().x - galley.size().x / 2.0,
-                            image.bottom() + 9.0 - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        color,
-                    );
-                } else {
-                    let font = theme::mono(11.0);
-                    let label = fit_display_text(painter, &text, font.clone(), color, 240.0);
-                    let galley = painter.layout_no_wrap(label, font, color);
-                    let width = (galley.size().x + 16.0).max(58.0);
-                    let bubble = Rect::from_center_size(
-                        egui::pos2(bubble_center_x(x, line, width), line.center().y - 26.0),
-                        Vec2::new(width, 22.0),
-                    );
-                    painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
-                    painter.rect_stroke(
-                        bubble,
-                        7.0,
-                        Stroke::new(1.0, fade(theme::hairline(), opacity)),
-                        egui::StrokeKind::Inside,
-                    );
-                    painter.galley(
-                        bubble.center() - galley.size() / 2.0,
-                        galley,
-                        fade(theme::foreground(), opacity),
+        painter.circle_filled(
+            thumb,
+            3.5 + grow * 2.0,
+            fade(theme::foreground(), opacity * grow),
+        );
+    }
+    if active && duration > 0.0 {
+        if let Some(x) = pointer.map(|p| p.x) {
+            let preview = preview_time(x, track, duration);
+            let title = state
+                .chapter_at(preview)
+                .and_then(|index| state.chapters.iter().find(|chapter| chapter.index == index))
+                .map(|chapter| chapter.label());
+            let color = fade(theme::foreground(), opacity);
+            let text = match title {
+                Some(title) => format!("{} · {title}", clock(preview)),
+                None => clock(preview),
+            };
+            let texture = if state.has_video {
+                state.path.as_deref().and_then(|path| {
+                    thumbnails.texture(ui.ctx(), path, bucket_at(preview), duration)
+                })
+            } else {
+                None
+            };
+            let texture = texture.filter(|view| {
+                let size = view.blurred.size_vec2();
+                size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()
+            });
+            if let Some(view) = texture {
+                let size = view.blurred.size_vec2();
+                let scale = (192.0 / size.x).min(128.0 / size.y);
+                let image_size = size * scale;
+                let font = theme::mono(11.0);
+                let label = fit_display_text(painter, &text, font.clone(), color, image_size.x);
+                let galley = painter.layout_no_wrap(label, font, color);
+                let width = image_size.x + 10.0;
+                let height = image_size.y + 28.0;
+                let screen = ui.ctx().content_rect();
+                // One stable id: moving across seconds keeps the bubble in.
+                let bubble_in = super::motion(ui.ctx(), id.with("bubble"), true, 0.15);
+                let sharp_in =
+                    super::motion(ui.ctx(), id.with("sharp"), view.sharp.is_some(), 0.12);
+                let center_y = (line.center().y - 12.0 - height / 2.0)
+                    .max(screen.top() + height / 2.0 + 4.0)
+                    + (1.0 - bubble_in) * 6.0;
+                let bubble = Rect::from_center_size(
+                    egui::pos2(bubble_center_x(x, line, width), center_y),
+                    Vec2::new(width, height),
+                );
+                let shown = opacity * bubble_in;
+                painter.rect_filled(bubble, 8.0, fade(theme::surface(), shown));
+                painter.rect_stroke(
+                    bubble,
+                    8.0,
+                    Stroke::new(1.0, fade(theme::hairline(), shown)),
+                    egui::StrokeKind::Inside,
+                );
+                let image = Rect::from_min_size(
+                    egui::pos2(bubble.left() + 5.0, bubble.top() + 5.0),
+                    image_size,
+                );
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(view.blurred.id(), image, uv, fade(Color32::WHITE, shown));
+                if let Some(sharp) = view.sharp {
+                    painter.image(
+                        sharp.id(),
+                        image,
+                        uv,
+                        fade(Color32::WHITE, shown * sharp_in),
                     );
                 }
+                painter.galley(
+                    egui::pos2(
+                        bubble.center().x - galley.size().x / 2.0,
+                        image.bottom() + 9.0 - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    color,
+                );
+            } else {
+                let font = theme::mono(11.0);
+                let label = fit_display_text(painter, &text, font.clone(), color, 240.0);
+                let galley = painter.layout_no_wrap(label, font, color);
+                let width = (galley.size().x + 16.0).max(58.0);
+                let bubble_in = super::motion(ui.ctx(), id.with("bubble"), true, 0.15);
+                let bubble = Rect::from_center_size(
+                    egui::pos2(
+                        bubble_center_x(x, line, width),
+                        line.center().y - 26.0 + (1.0 - bubble_in) * 6.0,
+                    ),
+                    Vec2::new(width, 22.0),
+                );
+                let shown = opacity * bubble_in;
+                painter.rect_filled(bubble, 7.0, fade(theme::surface(), shown));
+                painter.rect_stroke(
+                    bubble,
+                    7.0,
+                    Stroke::new(1.0, fade(theme::hairline(), shown)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(
+                    bubble.center() - galley.size() / 2.0,
+                    galley,
+                    fade(theme::foreground(), shown),
+                );
             }
         }
     }
@@ -951,8 +973,15 @@ pub(crate) fn seek_bar_vertical(
     response.widget_info(|| egui::WidgetInfo::slider(true, position, "Seek"));
     let painter = ui.painter();
     let x = rect.center().x;
-    let line = Rect::from_center_size(rect.center(), Vec2::new(3.0, rect.height()));
-    painter.rect_filled(line, 1.5, fade(theme::hairline_strong(), opacity));
+    let grow = super::motion(
+        ui.ctx(),
+        id.with("grow"),
+        response.hovered() || response.dragged(),
+        0.1,
+    );
+    let width = 3.0 + grow * 2.0;
+    let line = Rect::from_center_size(rect.center(), Vec2::new(width, rect.height()));
+    painter.rect_filled(line, width / 2.0, fade(theme::hairline_strong(), opacity));
     let fraction = if duration > 0.0 {
         (position / duration).clamp(0.0, 1.0) as f32
     } else {
@@ -960,8 +989,8 @@ pub(crate) fn seek_bar_vertical(
     };
     if fraction > 0.0 {
         painter.rect_filled(
-            Rect::from_min_size(line.min, Vec2::new(3.0, line.height() * fraction)),
-            1.5,
+            Rect::from_min_size(line.min, Vec2::new(width, line.height() * fraction)),
+            width / 2.0,
             fade(theme::accent(), opacity),
         );
     }
@@ -995,7 +1024,7 @@ pub(crate) fn seek_bar_vertical(
         }
     }
     let thumb = egui::pos2(x, line.top() + line.height() * fraction);
-    painter.circle_filled(thumb, 6.0, fade(theme::accent(), opacity));
+    painter.circle_filled(thumb, 5.5 + grow * 2.0, fade(theme::accent(), opacity));
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1054,6 +1083,7 @@ pub(crate) fn volume(
     if mute.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    draw_slot(ui, &mute, opacity);
     draw_speaker(
         &painter,
         mute.rect.center(),
@@ -1103,7 +1133,7 @@ pub(crate) fn volume(
         let x = line.left() + line.width() * fraction;
         painter.circle_filled(
             egui::pos2(x, line.center().y),
-            4.5,
+            3.5 + grow * 1.5,
             fade(theme::foreground(), opacity * grow),
         );
     }
@@ -1146,9 +1176,11 @@ pub(crate) fn audio_popup(
             data.remove::<(std::time::Instant, Vec<crate::state::AudioDevice>)>(cache_id)
         });
     }
+    let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            ui.set_opacity(fade_in);
             ui.set_width(280.0);
             section(ui, "Audio");
             if menu_row(ui, "No audio", state.audio_id.is_none()) {
@@ -1184,14 +1216,16 @@ pub(crate) fn audio_popup(
 }
 
 pub(crate) fn subtitle_popup(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
 ) {
+    let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            ui.set_opacity(fade_in);
             ui.set_width(260.0);
             section(ui, "Subtitles");
             if menu_row(ui, "No subtitles", state.subtitle_id.is_none()) {
@@ -1305,12 +1339,37 @@ pub(crate) fn slot(ui: &mut Ui, id: &str, label: &str, center: Pos2) -> Response
     response
 }
 
+/// Hover factor (0..1) for a slot button, for callers that also want to
+/// scale the glyph they draw over the wash.
+pub(crate) fn slot_hover(ui: &Ui, response: &Response) -> f32 {
+    super::motion(
+        ui.ctx(),
+        response.id.with("slot-hover"),
+        response.hovered(),
+        0.12,
+    )
+}
+
+/// Press factor (0..1) for a slot button.
+pub(crate) fn slot_press(ui: &Ui, response: &Response) -> f32 {
+    super::motion(
+        ui.ctx(),
+        response.id.with("slot-press"),
+        response.is_pointer_button_down_on(),
+        0.09,
+    )
+}
+
 pub(crate) fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
-    if response.hovered() {
+    let hover = slot_hover(ui, response);
+    let press = slot_press(ui, response);
+    if hover > 0.01 {
+        // The wash grows out from the glyph and dips under a press; the
+        // 32px hit rect never changes, so clicks are unaffected.
         ui.painter().circle_filled(
             response.rect.center(),
-            14.0,
-            fade(theme::hover_wash(), opacity),
+            11.0 + hover * 4.0 - press * 1.5,
+            fade(theme::hover_wash(), opacity * hover),
         );
     }
     focus_ring(ui, response, 8.0, opacity);
@@ -1353,9 +1412,11 @@ pub(crate) fn playlist_popup(
             data.remove::<(usize, Option<usize>)>(drag_id);
         });
     }
+    let fade_in = popup_fade(ui.ctx(), response);
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            ui.set_opacity(fade_in);
             ui.set_width(310.0);
             let stored = ui.data(|data| data.get_temp::<String>(filter_id));
             let first_frame = stored.is_none();
@@ -1614,12 +1675,15 @@ fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Respo
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
     let hover = super::motion(ui.ctx(), response.id.with("hover"), response.hovered(), 0.1);
+    let press = super::motion(
+        ui.ctx(),
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.09,
+    );
+    let rect = rect.shrink(press);
     if selected {
-        let fill = if response.hovered() {
-            theme::accent_hover()
-        } else {
-            theme::accent()
-        };
+        let fill = theme::mix(theme::accent(), theme::accent_hover(), hover);
         ui.painter().rect_filled(rect, 6.0, fill);
     } else if hover > 0.01 {
         ui.painter()
@@ -1799,6 +1863,42 @@ pub(crate) fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Col
         color,
         Stroke::NONE,
     ));
+}
+
+/// Play/pause glyph that morphs instead of cutting: the pause bars converge
+/// and shrink while the play triangle scales up through them (and back).
+/// Layouts with their own transport button can adopt this by passing a
+/// stable `id`; the animation state lives in egui temp data.
+pub(crate) fn draw_play_pause(
+    ui: &Ui,
+    id: egui::Id,
+    center: Pos2,
+    height: f32,
+    playing: bool,
+    color: Color32,
+) {
+    // 1.0 = pause bars, 0.0 = play triangle.
+    let t = super::motion(ui.ctx(), id, playing, 0.18);
+    let painter = ui.painter();
+    if t > 0.01 {
+        let bar = Vec2::new(1.5 + 2.5 * t, height * (0.72 + 0.28 * t));
+        for side in [-1.0, 1.0] {
+            painter.rect_filled(
+                Rect::from_center_size(center + Vec2::new(side * 4.5 * t, 0.0), bar),
+                1.5,
+                fade(color, t),
+            );
+        }
+    }
+    if t < 0.99 {
+        let scale = 0.82 + 0.18 * (1.0 - t);
+        draw_play(
+            painter,
+            center + Vec2::new(1.0, 0.0),
+            height * 1.06 * scale,
+            fade(color, 1.0 - t),
+        );
+    }
 }
 
 pub(crate) fn draw_pause(painter: &Painter, center: Pos2, height: f32, color: Color32) {
