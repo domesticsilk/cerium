@@ -45,6 +45,7 @@ fn make_silent_wav(seconds: f64) -> PathBuf {
 fn audio_only_file_has_duration_and_view() {
     let wav = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
+    player.handle().set_property("ao", "null").unwrap();
     player.handle().set_property("pause", true).unwrap();
     let mut state = PlaybackState::default();
     player.load(&wav, &mut state).expect("wav must load");
@@ -68,6 +69,7 @@ fn external_audio_joins_the_track_list_as_selected() {
     let first = make_silent_wav(0.5);
     let second = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
+    player.handle().set_property("ao", "null").unwrap();
     player.handle().set_property("pause", true).unwrap();
     let mut state = PlaybackState::default();
     player.load(&first, &mut state).expect("wav must load");
@@ -137,10 +139,27 @@ fn set_track_selects_audio_track() {
 #[test]
 fn subtitle_settings_apply_and_reset() {
     fn read_f64(player: &Player, name: &str) -> f64 {
-        player.handle().get_property::<f64>(name).unwrap()
+        // libmpv < 0.38 calls the outline size sub-border-size.
+        player
+            .handle()
+            .get_property::<f64>(name)
+            .or_else(|_| player.handle().get_property::<f64>("sub-border-size"))
+            .unwrap()
     }
     fn read_str(player: &Player, name: &str) -> String {
-        player.handle().get_property::<String>(name).unwrap()
+        // libmpv < 0.38 calls the outline colour sub-border-color.
+        let fallback = (name == "sub-outline-color").then_some("sub-border-color");
+        player
+            .handle()
+            .get_property::<String>(name)
+            .or_else(|error| match fallback {
+                Some(fallback) => player.handle().get_property::<String>(fallback),
+                None => Err(error),
+            })
+            .unwrap()
+    }
+    fn read_str_opt(player: &Player, name: &str) -> Option<String> {
+        player.handle().get_property::<String>(name).ok()
     }
     let mut player = Player::new().unwrap();
     let mut subtitles = SubtitleSettings {
@@ -176,17 +195,28 @@ fn subtitle_settings_apply_and_reset() {
     assert!((read_f64(&player, "sub-font-size") - 52.0).abs() < 0.001);
     assert!(player.handle().get_property::<bool>("sub-bold").unwrap());
     assert!(player.handle().get_property::<bool>("sub-italic").unwrap());
-    assert!((read_f64(&player, "sub-line-spacing") - 4.0).abs() < 0.001);
+    // sub-line-spacing does not exist on libmpv 0.37; check it only
+    // where the engine has it.
+    if let Ok(value) = player.handle().get_property::<f64>("sub-line-spacing") {
+        assert!((value - 4.0).abs() < 0.001);
+    }
     assert!((read_f64(&player, "sub-spacing") - 1.5).abs() < 0.001);
     assert_eq!(read_str(&player, "sub-color"), "#CCFFCC00");
     assert_eq!(read_str(&player, "sub-outline-color"), "#FF112233");
     assert_eq!(read_str(&player, "sub-back-color"), "#8C445566");
     assert_eq!(read_str(&player, "sub-align-x"), "right");
-    assert_eq!(read_str(&player, "sub-border-style"), "opaque-box");
+    // sub-border-style does not exist on libmpv 0.37.
+    if let Some(value) = read_str_opt(&player, "sub-border-style") {
+        assert_eq!(value, "opaque-box");
+    }
     assert_eq!(read_str(&player, "sub-auto"), "fuzzy");
     assert_eq!(read_str(&player, "subs-fallback"), "yes");
     assert_eq!(read_str(&player, "subs-fallback-forced"), "always");
-    assert_eq!(read_str(&player, "subs-with-matching-audio"), "forced");
+    // libmpv 0.37 has no "forced" here; the player falls back to "yes".
+    assert!(matches!(
+        read_str(&player, "subs-with-matching-audio").as_str(),
+        "forced" | "yes"
+    ));
     assert!((read_f64(&player, "sub-outline-size") - 2.5).abs() < 0.001);
     assert_eq!(read_f64(&player, "sub-shadow-offset"), 1.5);
     assert_eq!(
@@ -211,7 +241,9 @@ fn subtitle_settings_apply_and_reset() {
     assert_eq!(read_f64(&player, "sub-scale"), 1.5);
     assert_eq!(read_str(&player, "sub-color"), "#FFFFFFFF");
     assert_eq!(read_str(&player, "sub-back-color"), "#B3000000");
-    assert_eq!(read_str(&player, "sub-border-style"), "background-box");
+    if let Some(value) = read_str_opt(&player, "sub-border-style") {
+        assert_eq!(value, "background-box");
+    }
     assert_eq!(read_str(&player, "sub-align-x"), "center");
     assert_eq!(read_str(&player, "sub-ass-override"), "scale");
 
@@ -267,6 +299,7 @@ fn audio_device_applies_and_unknown_falls_back() {
 fn media_info_reports_the_loaded_audio_file() {
     let wav = make_silent_wav(0.5);
     let mut player = Player::new().unwrap();
+    player.handle().set_property("ao", "null").unwrap();
     player.handle().set_property("pause", true).unwrap();
     let mut state = PlaybackState::default();
     player.load(&wav, &mut state).expect("wav must load");

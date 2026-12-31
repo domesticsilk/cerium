@@ -32,7 +32,13 @@ pub(crate) fn quiet_mpv(init: &libmpv2::MpvInitializer) -> Result<(), libmpv2::E
         ("load-auto-profiles", "no"),
         ("input-default-bindings", "no"),
     ] {
-        init.set_option(option, value)?;
+        // Best effort: several of these script toggles only exist on
+        // newer libmpv (load-console and friends arrived after 0.37).
+        // An unknown option must not stop the player from starting on
+        // the libmpv a distro actually ships.
+        if let Err(error) = init.set_option(option, value) {
+            log::debug!("mpv option {option} unavailable: {error}");
+        }
     }
     Ok(())
 }
@@ -104,10 +110,19 @@ pub struct Player {
     paused: bool,
     eof: bool,
     load_started: Option<Instant>,
+    /// Loads issued whose `StartFile` has not arrived yet. `EndFile` and
+    /// `FileLoaded` events seen while this is non-zero belong to the file
+    /// being replaced, not the one loading.
+    awaiting_start: u32,
     last_time_poll: Option<Instant>,
     tracks_dirty: bool,
     chapters_dirty: bool,
+    media_info_dirty: bool,
     shader_preset: ShaderPreset,
+    /// Video height the current shader chain was built for.
+    shader_height: Option<u32>,
+    desired_crop: AspectMode,
+    applied_crop: AspectMode,
 }
 
 impl Player {
@@ -128,10 +143,15 @@ impl Player {
             paused: false,
             eof: false,
             load_started: None,
+            awaiting_start: 0,
             last_time_poll: None,
             tracks_dirty: false,
             chapters_dirty: false,
+            media_info_dirty: false,
             shader_preset: ShaderPreset::Off,
+            shader_height: None,
+            desired_crop: AspectMode::Auto,
+            applied_crop: AspectMode::Auto,
         };
         player.observe();
         Ok(player)
@@ -146,8 +166,11 @@ impl Player {
             ("path", libmpv2::Format::String),
             ("duration", libmpv2::Format::Double),
             ("speed", libmpv2::Format::Double),
-            ("loop-file", libmpv2::Format::Flag),
-            ("loop-playlist", libmpv2::Format::Flag),
+            // Choice properties: "no", "inf", "force" or a repeat count.
+            // Observing them as Flag never delivers a usable value.
+            ("loop-file", libmpv2::Format::String),
+            ("loop-playlist", libmpv2::Format::String),
+            ("video-params/h", libmpv2::Format::Int64),
             ("track-list/count", libmpv2::Format::Int64),
             ("chapters", libmpv2::Format::Int64),
             ("chapter", libmpv2::Format::Int64),
@@ -161,6 +184,14 @@ impl Player {
             if let Err(error) = self.mpv.observe_property(name, format, index as u64 + 1) {
                 log::warn!("could not observe {name}: {error}");
             }
+        }
+    }
+
+    /// Write a property, logging instead of silently swallowing failures
+    /// (wrong names and values differ across libmpv versions).
+    fn set_logged(&self, name: &str, result: Result<(), libmpv2::Error>) {
+        if let Err(error) = result {
+            log::debug!("could not set {name}: {error}");
         }
     }
 
@@ -180,27 +211,12 @@ impl Player {
         self.mpv.get_property(&format!("options/{name}")).ok()
     }
 
-    pub fn load(&mut self, path: &Path, state: &mut PlaybackState) -> Result<(), CeriumError> {
-        let metadata = std::fs::metadata(path).map_err(open_error)?;
-        if !metadata.is_file() {
-            return Err(CeriumError::new(
-                crate::state::ErrorKind::Unsupported,
-                "That path is not a file.",
-            ));
-        }
-        let name = path.to_string_lossy();
-        self.mpv
-            .command("loadfile", &[&name, "replace"])
-            .map_err(CeriumError::engine)?;
-        // mpv keeps `pause` across files; the pause it set at EOF would
-        // otherwise freeze the next queue entry. A load always plays.
-        let _ = self.mpv.set_property("pause", false);
-
-        state.phase = Phase::Loading;
-        state.pending_path = Some(path.to_path_buf());
-        state.path = Some(path.to_path_buf());
+    /// Clear everything that belonged to the previous file. Session state
+    /// (volume, loop, shuffle, picture, subtitle style) survives.
+    fn clear_file_state(state: &mut PlaybackState) {
         state.position = 0.0;
         state.duration = 0.0;
+        // Speed is session state and resets per file (PLY-05); loop survives.
         state.speed = 1.0;
         state.playing = false;
         state.error = None;
@@ -218,9 +234,6 @@ impl Player {
         state.has_cover = false;
         state.audio_id = None;
         state.subtitle_id = None;
-        // Speed is session state and resets per file (PLY-05); loop survives.
-        let _ = self.mpv.set_property("speed", 1.0);
-        self.set_ab_loop(None, None);
         state.rotation = 0;
         state.flip_h = false;
         state.flip_v = false;
@@ -228,6 +241,41 @@ impl Player {
         state.crop = AspectMode::Auto;
         state.audio_delay = 0.0;
         state.sub_delay = 0.0;
+        state.hwdec = None;
+        state.hwdec_interop = None;
+        state.media_info = MediaInfo::default();
+    }
+
+    pub fn load(&mut self, path: &Path, state: &mut PlaybackState) -> Result<(), CeriumError> {
+        let metadata = std::fs::metadata(path).map_err(open_error)?;
+        if !metadata.is_file() {
+            return Err(CeriumError::new(
+                crate::state::ErrorKind::Unsupported,
+                "That path is not a file.",
+            ));
+        }
+        // libmpv takes C strings; a lossy conversion would open the wrong
+        // path or fail with a misleading error.
+        let Some(name) = path.to_str() else {
+            return Err(CeriumError::new(
+                crate::state::ErrorKind::Unsupported,
+                "Cerium can't open a file whose name isn't valid UTF-8.",
+            ));
+        };
+        self.mpv
+            .command("loadfile", &[name, "replace"])
+            .map_err(CeriumError::engine)?;
+        self.awaiting_start = self.awaiting_start.saturating_add(1);
+        // mpv keeps `pause` across files; the pause it set at EOF would
+        // otherwise freeze the next queue entry. A load always plays.
+        self.set_logged("pause", self.mpv.set_property("pause", false));
+
+        Self::clear_file_state(state);
+        state.phase = Phase::Loading;
+        state.pending_path = Some(path.to_path_buf());
+        state.path = Some(path.to_path_buf());
+        self.set_logged("speed", self.mpv.set_property("speed", 1.0));
+        self.set_ab_loop(None, None);
         self.set_rotation(0);
         self.set_flip(false, false);
         self.set_aspect(AspectMode::Auto);
@@ -237,6 +285,8 @@ impl Player {
         self.eof = false;
         self.tracks_dirty = false;
         self.chapters_dirty = false;
+        self.media_info_dirty = false;
+        self.shader_height = None;
         self.last_time_poll = None;
         self.load_started = Some(Instant::now());
         log::debug!("loading {}", path.display());
@@ -249,45 +299,48 @@ impl Player {
             .get_property::<bool>("eof-reached")
             .unwrap_or(false)
         {
-            let _ = self.mpv.command("seek", &["0", "absolute"]);
-            let _ = self.mpv.set_property("pause", false);
+            // With keep-open=no the file may already be unloaded; only
+            // unpause when the rewind actually landed.
+            match self.mpv.command("seek", &["0", "absolute"]) {
+                Ok(()) => self.set_logged("pause", self.mpv.set_property("pause", false)),
+                Err(error) => log::debug!("replay seek failed: {error}"),
+            }
             return;
         }
         let paused: bool = self.mpv.get_property("pause").unwrap_or(false);
-        let _ = self.mpv.set_property("pause", !paused);
+        self.set_logged("pause", self.mpv.set_property("pause", !paused));
     }
 
     /// Unload the current file and return to the empty state.
     pub fn stop(&mut self, state: &mut PlaybackState) {
-        let _ = self.mpv.command("stop", &[]);
+        if let Err(error) = self.mpv.command("stop", &[]) {
+            log::debug!("stop failed: {error}");
+        }
+        Self::clear_file_state(state);
         state.phase = Phase::Empty;
         state.path = None;
         state.pending_path = None;
-        state.position = 0.0;
-        state.duration = 0.0;
-        state.playing = false;
-        state.error = None;
-        state.notice = None;
-        state.audio_tracks.clear();
-        state.subtitle_tracks.clear();
-        state.chapters.clear();
-        state.chapter = None;
-        state.loop_a = None;
-        state.loop_b = None;
-        state.has_video = false;
-        state.has_cover = false;
-        state.audio_id = None;
-        state.subtitle_id = None;
+        self.paused = false;
         self.eof = false;
+        self.awaiting_start = 0;
         self.tracks_dirty = false;
         self.chapters_dirty = false;
+        self.media_info_dirty = false;
+        self.shader_height = None;
+        self.desired_crop = AspectMode::Auto;
+        self.applied_crop = AspectMode::Auto;
         self.last_time_poll = None;
         self.load_started = None;
     }
 
     pub fn seek_to(&mut self, seconds: f64) {
+        if !seconds.is_finite() {
+            return;
+        }
         let value = seconds.max(0.0).to_string();
-        let _ = self.mpv.command("seek", &[&value, "absolute"]);
+        if let Err(error) = self.mpv.command("seek", &[&value, "absolute"]) {
+            log::debug!("seek failed: {error}");
+        }
     }
 
     /// Jump to the previous or next chapter; mpv clamps at the ends.
@@ -303,28 +356,34 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, volume: f64, limit: VolumeLimit) {
+        if !volume.is_finite() {
+            return;
+        }
         let volume = limit.clamp(volume);
-        let _ = self.mpv.set_property("volume", volume);
+        self.set_logged("volume", self.mpv.set_property("volume", volume));
         // Turning the level up is an implicit unmute, like every desktop player.
         if volume > 0.0 {
-            let _ = self.mpv.set_property("mute", false);
+            self.set_logged("mute", self.mpv.set_property("mute", false));
         }
     }
 
     pub fn toggle_mute(&mut self) {
         let muted: bool = self.mpv.get_property("mute").unwrap_or(false);
-        let _ = self.mpv.set_property("mute", !muted);
+        self.set_logged("mute", self.mpv.set_property("mute", !muted));
     }
 
     pub fn set_speed(&mut self, speed: f64) {
         if speed.is_finite() {
-            let _ = self.mpv.set_property("speed", speed.clamp(0.25, 4.0));
+            self.set_logged(
+                "speed",
+                self.mpv.set_property("speed", speed.clamp(0.25, 4.0)),
+            );
         }
     }
 
     /// Step one frame and hold on it; frame stepping is a paused action.
     pub fn frame_step(&mut self, forward: bool) {
-        let _ = self.mpv.set_property("pause", true);
+        self.set_logged("pause", self.mpv.set_property("pause", true));
         let command = if forward {
             "frame-step"
         } else {
@@ -340,13 +399,17 @@ impl Player {
         if state.path.is_none() {
             return;
         }
-        let _ = self.mpv.command("seek", &["0", "absolute"]);
-        let _ = self.mpv.set_property("pause", true);
-        state.position = 0.0;
+        // With keep-open=no an ended file is already unloaded and the seek
+        // fails; claiming Ready then would strand the UI on an empty core.
+        let rewound = self.mpv.command("seek", &["0", "absolute"]).is_ok();
+        self.set_logged("pause", self.mpv.set_property("pause", true));
         state.playing = false;
-        self.eof = false;
-        if state.phase == Phase::Ended {
-            state.phase = Phase::Ready;
+        if rewound {
+            state.position = 0.0;
+            self.eof = false;
+            if state.phase == Phase::Ended {
+                state.phase = Phase::Ready;
+            }
         }
     }
 
@@ -354,22 +417,42 @@ impl Player {
         let (file, playlist) = match mode {
             LoopMode::Off => ("no", "no"),
             LoopMode::File => ("inf", "no"),
-            LoopMode::Playlist => ("no", "inf"),
+            // The app owns queue wrapping (mpv holds one entry), so
+            // Playlist also leaves both mpv loops off.
+            LoopMode::Playlist => ("no", "no"),
         };
-        let _ = self.mpv.set_property("loop-file", file);
-        let _ = self.mpv.set_property("loop-playlist", playlist);
+        self.set_logged("loop-file", self.mpv.set_property("loop-file", file));
+        self.set_logged(
+            "loop-playlist",
+            self.mpv.set_property("loop-playlist", playlist),
+        );
     }
 
-    /// `None` disables the corresponding A–B endpoint.
+    /// `None` disables the corresponding A–B endpoint. Non-finite or
+    /// negative points are dropped, as is a B that does not follow A.
     pub fn set_ab_loop(&mut self, a: Option<f64>, b: Option<f64>) {
+        let point =
+            |value: Option<f64>| value.filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+        let a = point(a);
+        let mut b = point(b);
+        if let (Some(start), Some(end)) = (a, b) {
+            if end <= start {
+                log::debug!("ignoring A-B loop end {end} at or before start {start}");
+                b = None;
+            }
+        }
         let a = a.map_or_else(|| "no".to_string(), |seconds| seconds.to_string());
         let b = b.map_or_else(|| "no".to_string(), |seconds| seconds.to_string());
-        let _ = self.mpv.set_property("ab-loop-a", a.as_str());
-        let _ = self.mpv.set_property("ab-loop-b", b.as_str());
+        self.set_logged("ab-loop-a", self.mpv.set_property("ab-loop-a", a.as_str()));
+        self.set_logged("ab-loop-b", self.mpv.set_property("ab-loop-b", b.as_str()));
     }
 
     pub fn set_rotation(&mut self, degrees: i32) {
-        let _ = self.mpv.set_property("video-rotate", degrees.to_string());
+        let degrees = degrees.rem_euclid(360);
+        self.set_logged(
+            "video-rotate",
+            self.mpv.set_property("video-rotate", degrees.to_string()),
+        );
     }
 
     /// Rebuilds the whole filter chain; Cerium adds no other video filters.
@@ -381,28 +464,48 @@ impl Player {
         if vertical {
             filters.push("vflip");
         }
-        let _ = self.mpv.set_property("vf", filters.join(",").as_str());
+        self.set_logged(
+            "vf",
+            self.mpv.set_property("vf", filters.join(",").as_str()),
+        );
     }
 
     pub fn set_aspect(&mut self, aspect: AspectMode) {
-        let _ = self
-            .mpv
-            .set_property("video-aspect-override", aspect.property());
+        self.set_logged(
+            "video-aspect-override",
+            self.mpv
+                .set_property("video-aspect-override", aspect.property()),
+        );
     }
 
     pub fn set_audio_delay(&mut self, seconds: f64) {
-        let _ = self.mpv.set_property("audio-delay", seconds);
+        if seconds.is_finite() {
+            self.set_logged(
+                "audio-delay",
+                self.mpv
+                    .set_property("audio-delay", seconds.clamp(-10.0, 10.0)),
+            );
+        }
     }
 
     pub fn set_sub_delay(&mut self, seconds: f64) {
-        let _ = self.mpv.set_property("sub-delay", seconds);
+        if seconds.is_finite() {
+            self.set_logged(
+                "sub-delay",
+                self.mpv
+                    .set_property("sub-delay", seconds.clamp(-10.0, 10.0)),
+            );
+        }
     }
 
     /// Crop the picture to a centred aspect preset. mpv clears the crop with
-    /// an empty value; `no` is rejected.
+    /// an empty value; `no` is rejected. A crop asked for before the video
+    /// size is known is remembered and applied by `sync_state` once it is.
     pub fn set_crop(&mut self, crop: AspectMode) -> Result<(), String> {
+        self.desired_crop = crop;
         let Some(ratio) = crop.ratio() else {
-            let _ = self.mpv.set_property("video-crop", "");
+            self.set_logged("video-crop", self.mpv.set_property("video-crop", ""));
+            self.applied_crop = crop;
             return Ok(());
         };
         let width: i64 = self.mpv.get_property("width").unwrap_or(0);
@@ -413,26 +516,40 @@ impl Player {
         let (x, y, w, h) = crop_rect(width, height, ratio);
         self.mpv
             .set_property("video-crop", format!("{w}x{h}+{x}+{y}").as_str())
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.applied_crop = crop;
+        Ok(())
     }
 
     pub fn apply_picture(&mut self, picture: Picture) {
         let picture = picture.clamped();
-        let _ = self.mpv.set_property("video-zoom", picture.zoom);
-        let _ = self.mpv.set_property("brightness", picture.brightness);
-        let _ = self.mpv.set_property("contrast", picture.contrast);
-        let _ = self.mpv.set_property("saturation", picture.saturation);
-        let _ = self.mpv.set_property("gamma", picture.gamma);
-        let _ = self.mpv.set_property("hue", picture.hue);
+        for (name, value) in [
+            ("video-zoom", picture.zoom),
+            ("brightness", picture.brightness),
+            ("contrast", picture.contrast),
+            ("saturation", picture.saturation),
+            ("gamma", picture.gamma),
+            ("hue", picture.hue),
+        ] {
+            self.set_logged(name, self.mpv.set_property(name, value));
+        }
     }
 
     pub fn set_screenshot_format(&mut self, format: ScreenshotFormat) {
-        let _ = self.mpv.set_property("screenshot-format", format.mpv());
+        self.set_logged(
+            "screenshot-format",
+            self.mpv.set_property("screenshot-format", format.mpv()),
+        );
     }
 
     /// Write the current frame, subtitles included, to `path`.
     pub fn screenshot(&mut self, path: &Path, format: ScreenshotFormat) -> Result<(), PlayerError> {
         self.set_screenshot_format(format);
+        if path.to_str().is_none() {
+            // PlayerError is libmpv's error type and cannot carry this;
+            // the lossy name will simply fail in mpv, so say why in the log.
+            log::warn!("screenshot path is not valid UTF-8: {}", path.display());
+        }
         let path = path.to_string_lossy();
         self.mpv
             .command("screenshot-to-file", &[path.as_ref(), "subtitles"])
@@ -442,13 +559,13 @@ impl Player {
         while let Some(event) = self.mpv.wait_event(0.0) {
             match event {
                 Err(error) => {
-                    log::warn!("mpv event error: {error}");
-                    let error = if state.phase == Phase::Loading {
-                        CeriumError::unsupported()
-                    } else {
-                        CeriumError::engine(error)
-                    };
-                    state.fail(error);
+                    // Property and command-reply errors ride this channel
+                    // too; they are not fatal. A file that truly fails
+                    // reports EndFile(Error), and a stuck load times out.
+                    log::warn!("mpv event error (ignored): {error}");
+                }
+                Ok(libmpv2::events::Event::StartFile) => {
+                    self.awaiting_start = self.awaiting_start.saturating_sub(1);
                 }
                 Ok(libmpv2::events::Event::PropertyChange { name, change, .. }) => {
                     let name = name.to_string();
@@ -456,16 +573,26 @@ impl Player {
                     self.apply_property(&name, change, state);
                 }
                 Ok(libmpv2::events::Event::FileLoaded) => {
+                    if self.awaiting_start > 0 {
+                        // The file being replaced finished loading after a
+                        // newer load was already issued.
+                        log::debug!("ignoring stale FileLoaded");
+                        continue;
+                    }
                     self.load_started = None;
                     self.eof = false;
                     state.phase = Phase::Ready;
                     state.pending_path = None;
                     state.error = None;
                     if let Ok(path) = self.mpv.get_property::<String>("path") {
-                        state.path = Some(path.into());
+                        if !path.is_empty() {
+                            state.path = Some(path.into());
+                        }
                     }
                     self.tracks_dirty = true;
                     self.chapters_dirty = true;
+                    // Built in sync_state, after tracks and has_video sync.
+                    self.media_info_dirty = true;
                     let hwdec = self
                         .mpv
                         .get_property::<String>("hwdec-current")
@@ -473,12 +600,18 @@ impl Player {
                     log::debug!("file loaded (hwdec {hwdec:?})");
                     if let Err(error) = self.refresh_shaders() {
                         log::warn!("shaders: {error}");
+                        state.notice = Some(format!("Video shaders could not be applied: {error}"));
                     }
                     self.refresh_playing(state);
                     self.refresh_tags(state);
-                    state.media_info = self.media_info(state);
                 }
                 Ok(libmpv2::events::Event::EndFile(reason)) => {
+                    if self.awaiting_start > 0 {
+                        // The replaced file ending; the new load has not
+                        // started yet, so its timeout and phase stay intact.
+                        log::debug!("ignoring stale EndFile");
+                        continue;
+                    }
                     self.load_started = None;
                     if reason == libmpv2::mpv_end_file_reason::Error {
                         let error = end_file_error(state.phase);
@@ -524,12 +657,20 @@ impl Player {
         }
         for (label, key) in [
             ("Title", "metadata/by-key/Title"),
-            ("Artist", "metadata/by-key/Artist"),
             ("Album", "metadata/by-key/Album"),
         ] {
             if let Some(value) = text(key).filter(|value| !value.trim().is_empty()) {
                 info.file.push((label.into(), value.trim().to_string()));
             }
+        }
+        // Same Album_Artist fallback as refresh_tags.
+        if let Some(artist) = text("metadata/by-key/Artist")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                text("metadata/by-key/Album_Artist").filter(|value| !value.trim().is_empty())
+            })
+        {
+            info.file.push(("Artist".into(), artist.trim().to_string()));
         }
         if let Some(format) = text("file-format").filter(|value| !value.is_empty()) {
             info.file.push(("Container".into(), format));
@@ -537,7 +678,7 @@ impl Player {
         if let Some(size) = text("file-size").filter(|value| !value.is_empty()) {
             info.file.push(("Size".into(), file_size(&size)));
         }
-        if state.duration > 0.0 {
+        if state.duration.is_finite() && state.duration > 0.0 {
             info.file.push(("Duration".into(), clock(state.duration)));
         }
 
@@ -557,12 +698,12 @@ impl Player {
                 .mpv
                 .get_property::<f64>("container-fps")
                 .ok()
-                .filter(|fps| *fps > 0.0)
+                .filter(|fps| fps.is_finite() && *fps > 0.0)
                 .or_else(|| {
                     self.mpv
                         .get_property::<f64>("estimated-vf-fps")
                         .ok()
-                        .filter(|fps| *fps > 0.0)
+                        .filter(|fps| fps.is_finite() && *fps > 0.0)
                 })
             {
                 info.video.push(("Frame rate".into(), frame_rate(fps)));
@@ -577,13 +718,16 @@ impl Player {
             }
         }
 
-        if let Some(track) = state
+        // Only the selected track is "the" track; a disabled selection
+        // must not silently report track 1.
+        let selected_audio = state
             .audio_tracks
             .iter()
-            .find(|track| Some(track.id) == state.audio_id)
-            .or_else(|| state.audio_tracks.first())
-        {
+            .find(|track| Some(track.id) == state.audio_id);
+        if let Some(track) = selected_audio {
             info.audio.push(("Track".into(), track.label()));
+        } else if !state.audio_tracks.is_empty() {
+            info.audio.push(("Track".into(), "Off".into()));
         }
         if let Some(codec) = text("audio-codec").filter(|value| !value.is_empty()) {
             info.audio.push(("Codec".into(), codec));
@@ -592,11 +736,7 @@ impl Player {
             info.audio
                 .push(("Sample rate".into(), format!("{rate} Hz")));
         }
-        if let Some(channels) = state
-            .audio_tracks
-            .iter()
-            .find(|track| Some(track.id) == state.audio_id)
-            .or_else(|| state.audio_tracks.first())
+        if let Some(channels) = selected_audio
             .map(|track| track.channels)
             .filter(|channels| *channels > 0)
         {
@@ -615,7 +755,11 @@ impl Player {
         let hwdec = state.hwdec.as_deref().unwrap_or("no");
         let decoding = if hwdec.is_empty() || hwdec == "no" {
             "software".to_string()
-        } else if let Some(interop) = state.hwdec_interop.as_deref() {
+        } else if let Some(interop) = state
+            .hwdec_interop
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
             format!("{hwdec} ({interop})")
         } else {
             hwdec.to_string()
@@ -641,43 +785,67 @@ impl Player {
                 self.eof = eof;
                 self.refresh_playing(state);
             }
-            ("volume", Value::Double(volume)) => state.volume = volume,
+            ("volume", Value::Double(volume)) => {
+                if volume.is_finite() {
+                    state.volume = volume.clamp(0.0, 130.0);
+                }
+            }
             ("mute", Value::Flag(muted)) => state.muted = muted,
-            ("path", Value::Str(path)) => state.path = Some(path.into()),
-            ("duration", Value::Double(duration)) => state.duration = duration,
-            ("speed", Value::Double(speed)) => state.speed = speed,
-            ("loop-file", Value::Flag(active)) => {
-                state.loop_mode = if active {
-                    LoopMode::File
-                } else if state.loop_mode == LoopMode::File {
-                    LoopMode::Off
+            ("path", Value::Str(path)) => {
+                if !path.is_empty() {
+                    state.path = Some(path.into());
+                }
+            }
+            ("duration", Value::Double(duration)) => {
+                state.duration = if duration.is_finite() && duration > 0.0 {
+                    duration
                 } else {
-                    state.loop_mode
+                    0.0
                 };
             }
-            ("loop-playlist", Value::Flag(active)) => {
-                state.loop_mode = if active {
-                    LoopMode::Playlist
-                } else if state.loop_mode == LoopMode::Playlist {
-                    LoopMode::Off
-                } else {
-                    state.loop_mode
-                };
+            ("speed", Value::Double(speed)) => {
+                if speed.is_finite() && speed > 0.0 {
+                    state.speed = speed.clamp(0.25, 4.0);
+                }
+            }
+            ("loop-file", Value::Str(value)) => {
+                state.loop_mode = loop_mode_after(state.loop_mode, LoopMode::File, &value);
+            }
+            ("loop-playlist", Value::Str(value)) => {
+                state.loop_mode = loop_mode_after(state.loop_mode, LoopMode::Playlist, &value);
+            }
+            ("video-params/h", Value::Int64(height)) => {
+                let height = height.clamp(0, u32::MAX as i64) as u32;
+                if height > 0
+                    && self.shader_preset != ShaderPreset::Off
+                    && self.shader_height != Some(height)
+                {
+                    // The height was unknown at FileLoaded, or the stream
+                    // changed tier; (re)build the chain for it now.
+                    if let Err(error) = self.refresh_shaders() {
+                        log::warn!("shaders: {error}");
+                        state.notice = Some(format!("Video shaders could not be applied: {error}"));
+                    }
+                }
             }
             ("track-list/count", Value::Int64(_)) => self.tracks_dirty = true,
             ("chapters", Value::Int64(_)) => self.chapters_dirty = true,
-            ("chapter", Value::Int64(index)) => state.chapter = Some(index.max(0) as usize),
+            // mpv reports -1 before the first chapter starts.
+            ("chapter", Value::Int64(index)) => {
+                state.chapter = (index >= 0).then_some(index as usize)
+            }
             ("chapter", Value::None) => state.chapter = None,
-            ("aid", Value::Int64(id)) => state.audio_id = Some(id),
+            ("aid", Value::Int64(id)) => state.audio_id = (id > 0).then_some(id),
             ("aid", Value::None) => state.audio_id = None,
-            ("sid", Value::Int64(id)) => state.subtitle_id = Some(id),
+            ("sid", Value::Int64(id)) => state.subtitle_id = (id > 0).then_some(id),
             ("sid", Value::None) => state.subtitle_id = None,
             ("sub-visibility", Value::Flag(visible)) => state.subtitles_visible = visible,
             ("hwdec-current", Value::Str(value)) => {
-                state.hwdec = Some(value);
+                state.hwdec = (!value.is_empty()).then_some(value);
+                self.media_info_dirty = true;
             }
             ("hwdec-interop", Value::Str(value)) => {
-                state.hwdec_interop = Some(value);
+                state.hwdec_interop = (!value.is_empty()).then_some(value);
             }
             _ => {}
         }
@@ -694,6 +862,12 @@ impl Player {
             if let Some(started) = self.load_started {
                 if started.elapsed() >= LOAD_TIMEOUT {
                     self.load_started = None;
+                    self.awaiting_start = 0;
+                    // Cancel the stuck load so it cannot revive the error
+                    // screen with a late FileLoaded.
+                    if let Err(error) = self.mpv.command("stop", &[]) {
+                        log::debug!("stopping timed-out load failed: {error}");
+                    }
                     let error = CeriumError::load_timeout();
                     log::warn!("{}", error.message);
                     state.fail(error);
@@ -711,6 +885,7 @@ impl Player {
                 state.subtitle_tracks = tracks.subtitles;
                 state.has_video = tracks.has_video;
                 state.has_cover = tracks.has_cover;
+                self.media_info_dirty = true;
                 log::debug!(
                     "tracks: video={} cover={} audio={} subtitles={}",
                     tracks.has_video,
@@ -722,18 +897,40 @@ impl Player {
         }
         if self.chapters_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
             self.chapters_dirty = false;
-            state.chapters = self.chapter_list();
-            state.chapter = self
-                .mpv
-                .get_property::<i64>("chapter")
-                .ok()
-                .filter(|index| *index >= 0)
-                .map(|index| index as usize);
-            log::debug!(
-                "chapters: {} current={:?}",
-                state.chapters.len(),
-                state.chapter
-            );
+            // Same keep-open=no guard as tracks: an unloaded ended file
+            // reports no chapters, which must not erase the known list.
+            let count: i64 = self.mpv.get_property("chapters").unwrap_or(0);
+            if state.phase != Phase::Ended || count > 0 {
+                state.chapters = self.chapter_list();
+                state.chapter = self
+                    .mpv
+                    .get_property::<i64>("chapter")
+                    .ok()
+                    .filter(|index| *index >= 0)
+                    .map(|index| index as usize);
+                log::debug!(
+                    "chapters: {} current={:?}",
+                    state.chapters.len(),
+                    state.chapter
+                );
+            }
+        }
+        if self.media_info_dirty && matches!(state.phase, Phase::Ready | Phase::Ended) {
+            self.media_info_dirty = false;
+            state.media_info = self.media_info(state);
+        }
+        if self.desired_crop != self.applied_crop
+            && matches!(state.phase, Phase::Ready | Phase::Ended)
+        {
+            // A crop requested during loading, now that the size is known.
+            let width: i64 = self.mpv.get_property("width").unwrap_or(0);
+            let height: i64 = self.mpv.get_property("height").unwrap_or(0);
+            if width > 0 && height > 0 {
+                if let Err(error) = self.set_crop(self.desired_crop) {
+                    log::debug!("deferred crop failed: {error}");
+                    self.applied_crop = self.desired_crop;
+                }
+            }
         }
         let now = Instant::now();
         let due = matches!(state.phase, Phase::Ready | Phase::Ended)
@@ -743,7 +940,9 @@ impl Player {
         if due {
             self.last_time_poll = Some(now);
             if let Ok(position) = self.mpv.get_property::<f64>("time-pos") {
-                state.position = position;
+                if position.is_finite() {
+                    state.position = position.max(0.0);
+                }
             }
         }
     }
@@ -759,7 +958,9 @@ impl Player {
                     .unwrap_or_default(),
                 time: self
                     .mpv
-                    .get_property(&format!("chapter-list/{index}/time"))
+                    .get_property::<f64>(&format!("chapter-list/{index}/time"))
+                    .ok()
+                    .filter(|time| time.is_finite() && *time >= 0.0)
                     .unwrap_or(0.0),
             })
             .collect()
@@ -846,20 +1047,29 @@ impl Player {
     /// Adds an external audio file and selects it. mpv drops external tracks
     /// when the next file loads.
     pub fn add_external_audio(&mut self, path: &Path) -> Result<(), String> {
-        let name = path.to_string_lossy();
+        let Some(name) = path.to_str() else {
+            return Err("Cerium can't add an audio file whose name isn't valid UTF-8.".to_string());
+        };
         self.mpv
-            .command("audio-add", &[&name, "select"])
+            .command("audio-add", &[name, "select"])
             .map_err(|error| error.to_string())
     }
 
     pub fn set_track(&mut self, kind: &str, id: i64) {
-        let property = if kind == "sub" { "sid" } else { "aid" };
-        let value = if id == 0 {
+        let property = match kind {
+            "sub" => "sid",
+            "audio" => "aid",
+            other => {
+                log::warn!("unknown track kind {other:?}; ignoring");
+                return;
+            }
+        };
+        let value = if id <= 0 {
             "no".to_string()
         } else {
             id.to_string()
         };
-        let _ = self.mpv.set_property(property, value);
+        self.set_logged(property, self.mpv.set_property(property, value));
     }
 
     pub fn audio_devices(&self) -> Vec<AudioDevice> {
@@ -908,7 +1118,10 @@ impl Player {
             }
         }
         log::warn!("audio device {name:?} unavailable; using auto");
-        let _ = self.mpv.set_property("audio-device", "auto");
+        self.set_logged(
+            "audio-device",
+            self.mpv.set_property("audio-device", "auto"),
+        );
         Err(format!(
             "The audio device “{name}” is unavailable. Using the system default."
         ))
@@ -916,8 +1129,8 @@ impl Player {
 
     /// Language preferences apply to the next file mpv loads.
     pub fn set_languages(&mut self, audio: &str, subtitles: &str) {
-        let _ = self.mpv.set_property("alang", audio);
-        let _ = self.mpv.set_property("slang", subtitles);
+        self.set_logged("alang", self.mpv.set_property("alang", audio));
+        self.set_logged("slang", self.mpv.set_property("slang", subtitles));
     }
 
     pub fn apply_video_shaders(&mut self, video: &VideoSettings) -> Result<(), String> {
@@ -931,6 +1144,16 @@ impl Player {
             .get_property::<i64>("video-params/h")
             .unwrap_or(0)
             .clamp(0, u32::MAX as i64) as u32;
+        if self.shader_preset != ShaderPreset::Off && height == 0 {
+            // At FileLoaded the first frame may not be decoded yet; clearing
+            // here would drop the preset for the whole file. The
+            // video-params/h observer re-runs this once the height is known.
+            log::debug!(
+                "shaders: deferring {} until video height is known",
+                self.shader_preset.label()
+            );
+            return Ok(());
+        }
         let paths = crate::shaders::paths(self.shader_preset, height)?;
         log::debug!(
             "shaders: {} for {}p ({} files)",
@@ -938,13 +1161,22 @@ impl Player {
             height,
             paths.len()
         );
+        // Append one path at a time: joining with ':' or ';' corrupts paths
+        // that contain the separator.
         self.mpv
-            .set_property("glsl-shaders", shader_list(&paths).as_str())
-            .map_err(|error| error.to_string())
+            .set_property("glsl-shaders", "")
+            .map_err(|error| error.to_string())?;
+        for path in &paths {
+            self.mpv
+                .command("change-list", &["glsl-shaders", "append", path.as_str()])
+                .map_err(|error| error.to_string())?;
+        }
+        self.shader_height = Some(height);
+        Ok(())
     }
 
     pub fn apply_subtitle_settings(&mut self, subtitles: &SubtitleSettings) {
-        let style = subtitles.style();
+        let style = subtitles.style().clamped();
         let font = style.font.trim();
         let font = if font.is_empty() { "sans-serif" } else { font };
         let text = subtitle_color(&style.text_color, style.text_opacity);
@@ -955,7 +1187,7 @@ impl Player {
             ("sub-ass-override", style.ass_override.as_str()),
             ("sub-align-x", style.align_x.as_str()),
         ] {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
         }
         for (name, value) in [
             ("sub-scale", style.scale),
@@ -963,42 +1195,77 @@ impl Player {
             ("sub-font-size", style.font_size),
             ("sub-line-spacing", style.line_spacing),
             ("sub-spacing", style.letter_spacing),
-            ("sub-outline-size", style.border_size),
             ("sub-shadow-offset", style.shadow_offset),
         ] {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
         }
         for (name, value) in [
             ("sub-margin-x", style.margin_x as i64),
             ("sub-margin-y", style.margin_y as i64),
         ] {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
         }
         for (name, value) in [
             ("sub-font", font),
             ("sub-color", text.as_str()),
-            ("sub-outline-color", outline.as_str()),
             ("sub-back-color", background.as_str()),
         ] {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
         }
-        let _ = self.mpv.set_property("sub-bold", style.bold);
-        let _ = self.mpv.set_property("sub-italic", style.italic);
+        self.set_logged("sub-bold", self.mpv.set_property("sub-bold", style.bold));
+        self.set_logged(
+            "sub-italic",
+            self.mpv.set_property("sub-italic", style.italic),
+        );
+        // sub-outline-* arrived in mpv 0.38; older libmpv only knows the
+        // sub-border-* names, so fall back instead of failing silently.
+        if self
+            .mpv
+            .set_property("sub-outline-size", style.border_size)
+            .is_err()
+        {
+            self.set_logged(
+                "sub-border-size",
+                self.mpv.set_property("sub-border-size", style.border_size),
+            );
+        }
+        if self
+            .mpv
+            .set_property("sub-outline-color", outline.as_str())
+            .is_err()
+        {
+            self.set_logged(
+                "sub-border-color",
+                self.mpv.set_property("sub-border-color", outline.as_str()),
+            );
+        }
 
         let behavior = [
             ("sub-auto", subtitles.auto.as_str()),
             ("subs-fallback", subtitles.fallback.as_str()),
             ("subs-fallback-forced", subtitles.fallback_forced.as_str()),
-            (
-                "subs-with-matching-audio",
-                subtitles.matching_audio.as_str(),
-            ),
             ("sub-shaper", subtitles.shaper.as_str()),
             ("sub-hinting", subtitles.hinting.as_str()),
             ("sub-codepage", subtitles.codepage.as_str()),
         ];
         for (name, value) in behavior {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
+        }
+        // "forced" arrived after libmpv 0.37, which only knows yes/no;
+        // fall back to yes instead of leaving the previous value.
+        if self
+            .mpv
+            .set_property(
+                "subs-with-matching-audio",
+                subtitles.matching_audio.as_str(),
+            )
+            .is_err()
+            && subtitles.matching_audio.as_str() == "forced"
+        {
+            self.set_logged(
+                "subs-with-matching-audio",
+                self.mpv.set_property("subs-with-matching-audio", "yes"),
+            );
         }
         for (name, value) in [
             ("subs-match-os-language", subtitles.match_os_language),
@@ -1012,14 +1279,20 @@ impl Player {
             ("sub-scale-with-window", subtitles.scale_with_window),
             ("sub-scale-by-window", subtitles.scale_by_window),
         ] {
-            let _ = self.mpv.set_property(name, value);
+            self.set_logged(name, self.mpv.set_property(name, value));
         }
 
         // List properties take a string; the separators differ in mpv.
         let paths = subtitles.file_paths.trim();
-        let _ = self.mpv.set_property("sub-file-paths", paths);
+        self.set_logged(
+            "sub-file-paths",
+            self.mpv.set_property("sub-file-paths", paths),
+        );
         let overrides = subtitles.ass_style_overrides.trim();
-        let _ = self.mpv.set_property("sub-ass-style-overrides", overrides);
+        self.set_logged(
+            "sub-ass-style-overrides",
+            self.mpv.set_property("sub-ass-style-overrides", overrides),
+        );
 
         log::debug!(
             "subtitles: scale {} position {} background {}x{} font {:?} {}px outline {} shadow {} margins {}x{} align {} ass {} fallback {} forced {} audio {}",
@@ -1043,7 +1316,35 @@ impl Player {
 
     pub fn toggle_subtitles(&mut self) {
         let visible: bool = self.mpv.get_property("sub-visibility").unwrap_or(true);
-        let _ = self.mpv.set_property("sub-visibility", !visible);
+        self.set_logged(
+            "sub-visibility",
+            self.mpv.set_property("sub-visibility", !visible),
+        );
+    }
+}
+
+/// Whether an mpv loop choice value ("no", "inf", "force", a repeat
+/// count) means looping is on.
+fn loop_value_active(value: &str) -> bool {
+    match value.trim() {
+        "inf" | "yes" | "force" => true,
+        other => other.parse::<i64>().is_ok_and(|count| count > 0),
+    }
+}
+
+/// Fold one loop property change into the combined mode: turning a loop
+/// on selects it, turning the selected one off returns to Off, and
+/// turning the other one off changes nothing.
+fn loop_mode_after(current: LoopMode, changed: LoopMode, value: &str) -> LoopMode {
+    if loop_value_active(value) {
+        changed
+    } else if changed == LoopMode::Playlist {
+        // Playlist looping is app-owned; mpv always reports it off.
+        current
+    } else if current == changed {
+        LoopMode::Off
+    } else {
+        current
     }
 }
 
@@ -1058,11 +1359,6 @@ fn open_error(error: std::io::Error) -> CeriumError {
     }
 }
 
-/// mpv separates list values with `;` on Windows and `:` elsewhere.
-fn shader_list(paths: &[String]) -> String {
-    paths.join(if cfg!(windows) { ";" } else { ":" })
-}
-
 fn end_file_error(phase: Phase) -> CeriumError {
     if phase == Phase::Loading {
         CeriumError::unsupported()
@@ -1075,16 +1371,30 @@ fn file_size(value: &str) -> String {
     let Ok(bytes) = value.parse::<f64>() else {
         return value.to_string();
     };
-    if bytes >= 1024.0 * 1024.0 {
-        format!("{:.1} MiB", bytes / (1024.0 * 1024.0))
-    } else if bytes >= 1024.0 {
-        format!("{:.1} KiB", bytes / 1024.0)
+    if !bytes.is_finite() || bytes < 0.0 {
+        return value.to_string();
+    }
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    if bytes >= TIB {
+        format!("{:.1} TiB", bytes / TIB)
+    } else if bytes >= GIB {
+        format!("{:.1} GiB", bytes / GIB)
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes / MIB)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes / KIB)
     } else {
         format!("{bytes:.0} B")
     }
 }
 
 fn frame_rate(fps: f64) -> String {
+    if !fps.is_finite() || fps <= 0.0 {
+        return "0 fps".to_string();
+    }
     let mut value = format!("{fps:.3}");
     while value.ends_with('0') {
         value.pop();
@@ -1096,14 +1406,30 @@ fn frame_rate(fps: f64) -> String {
 }
 
 /// Centre crop `(x, y, width, height)` for a target ratio. Dimensions stay
-/// even so chroma planes do not need rounding by the decoder.
+/// even (where the source allows) so chroma planes do not need rounding by
+/// the decoder, and never exceed the source.
 fn crop_rect(width: i64, height: i64, ratio: f64) -> (i64, i64, i64, i64) {
+    if width <= 0 || height <= 0 {
+        return (0, 0, width.max(0), height.max(0));
+    }
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return (0, 0, width, height);
+    }
     let source = width as f64 / height as f64;
-    let (w, h) = if source > ratio {
-        (((height as f64 * ratio) as i64).max(2) & !1, height)
+    let (mut w, mut h) = if source > ratio {
+        ((height as f64 * ratio) as i64, height)
     } else {
-        (width, ((width as f64 / ratio) as i64).max(2) & !1)
+        (width, (width as f64 / ratio) as i64)
     };
+    w = w.clamp(1, width);
+    h = h.clamp(1, height);
+    // Even dimensions where possible, without growing past the source.
+    if w >= 2 {
+        w &= !1;
+    }
+    if h >= 2 {
+        h &= !1;
+    }
     ((width - w) / 2, (height - h) / 2, w, h)
 }
 
@@ -1112,17 +1438,6 @@ mod tests {
     use super::*;
     use crate::state::ErrorKind;
     use std::io::Write;
-
-    #[test]
-    fn shader_paths_use_the_platform_separator() {
-        let paths = vec!["a.glsl".to_string(), "b.glsl".to_string()];
-        let expected = if cfg!(windows) {
-            "a.glsl;b.glsl"
-        } else {
-            "a.glsl:b.glsl"
-        };
-        assert_eq!(shader_list(&paths), expected);
-    }
 
     fn silent_wav() -> std::path::PathBuf {
         let rate = 8000u32;
@@ -1214,10 +1529,8 @@ mod tests {
         let mut player = Player::new().unwrap();
         player.set_audio_delay(-0.4);
         player.set_sub_delay(0.25);
-        assert_eq!(
-            player.handle().get_property::<f64>("audio-delay").unwrap(),
-            -0.4
-        );
+        let audio_delay = player.handle().get_property::<f64>("audio-delay").unwrap();
+        assert!((audio_delay + 0.4).abs() < 0.001, "{audio_delay}");
         assert_eq!(
             player.handle().get_property::<f64>("sub-delay").unwrap(),
             0.25
@@ -1230,6 +1543,33 @@ mod tests {
         assert_eq!(crop_rect(1920, 800, 16.0 / 9.0), (249, 0, 1422, 800));
         // Narrow sources are cropped vertically instead.
         assert_eq!(crop_rect(360, 640, 16.0 / 9.0), (0, 219, 360, 202));
+        // Odd sources stay inside the frame with even dimensions.
+        assert_eq!(crop_rect(641, 361, 1.0), (140, 0, 360, 360));
+        // Tiny sources are never grown past their bounds.
+        assert_eq!(crop_rect(1, 1, 16.0 / 9.0), (0, 0, 1, 1));
+        assert_eq!(crop_rect(3, 100, 16.0 / 9.0), (0, 49, 2, 1));
+    }
+
+    #[test]
+    fn loop_choice_values_parse() {
+        assert!(loop_value_active("inf"));
+        assert!(loop_value_active("force"));
+        assert!(loop_value_active("3"));
+        assert!(!loop_value_active("no"));
+        assert!(!loop_value_active("0"));
+        assert!(!loop_value_active(""));
+    }
+
+    #[test]
+    fn file_sizes_and_frame_rates_are_sane() {
+        assert_eq!(file_size("512"), "512 B");
+        assert_eq!(file_size("2048"), "2.0 KiB");
+        assert_eq!(file_size("5368709120"), "5.0 GiB");
+        assert_eq!(file_size("inf"), "inf");
+        assert_eq!(file_size("-5"), "-5");
+        assert_eq!(frame_rate(23.976), "23.976 fps");
+        assert_eq!(frame_rate(f64::INFINITY), "0 fps");
+        assert_eq!(frame_rate(f64::NAN), "0 fps");
     }
 
     #[test]
@@ -1319,20 +1659,36 @@ mod tests {
     #[test]
     fn stop_playback_rewinds_and_pauses_without_unloading() {
         let mut player = Player::new().unwrap();
-        let mut state = PlaybackState {
-            phase: Phase::Ready,
-            path: Some(std::path::PathBuf::from("/media/a.mkv")),
-            position: 42.0,
-            duration: 100.0,
-            playing: true,
-            ..Default::default()
-        };
+        let wav = silent_wav();
+        // The app applies keep-open from settings; without it the 0.2s
+        // fixture ends and unloads before the rewind can seek.
+        player.handle_mut().set_property("keep-open", true).unwrap();
+        // No audio device on the test machine; a failing AO ends the
+        // file before the rewind can seek.
+        player.handle_mut().set_property("ao", "null").unwrap();
+        let mut state = PlaybackState::default();
+        player.load(&wav, &mut state).unwrap();
+        // Pause at once: the 0.2s fixture would otherwise end and unload
+        // before the rewind seek.
+        player.handle_mut().set_property("pause", true).unwrap();
+        // Wait for the async load: seeking an unloaded core fails, which
+        // is exactly the keep-open=no case stop_playback must not fake.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.phase == Phase::Loading && Instant::now() < deadline {
+            player.drain_events(&mut state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(state.phase, Phase::Ready);
+        state.position = 42.0;
+        state.duration = 100.0;
+        state.playing = true;
         player.stop_playback(&mut state);
         assert_eq!(state.phase, Phase::Ready);
-        assert_eq!(state.path.as_deref(), Some(Path::new("/media/a.mkv")));
+        assert_eq!(state.path.as_deref(), Some(wav.as_path()));
         assert_eq!(state.position, 0.0);
         assert!(!state.playing);
         assert!(player.handle().get_property::<bool>("pause").unwrap());
+        let _ = std::fs::remove_file(&wav);
     }
 
     #[test]
@@ -1353,6 +1709,8 @@ mod tests {
             "no"
         );
 
+        // Playlist looping is app-owned: mpv holds a single entry, so
+        // both mpv loops stay off and the app wraps its own queue.
         player.set_loop(LoopMode::Playlist);
         assert_eq!(
             player.handle().get_property::<String>("loop-file").unwrap(),
@@ -1363,7 +1721,7 @@ mod tests {
                 .handle()
                 .get_property::<String>("loop-playlist")
                 .unwrap(),
-            "inf"
+            "no"
         );
 
         player.set_loop(LoopMode::Off);
@@ -1379,11 +1737,16 @@ mod tests {
             "no"
         );
 
-        player.apply_property("loop-file", Value::Flag(true), &mut state);
-        player.apply_property("loop-playlist", Value::Flag(false), &mut state);
+        // Observed as strings, the way mpv actually reports them.
+        player.apply_property("loop-file", Value::Str("inf".into()), &mut state);
+        player.apply_property("loop-playlist", Value::Str("no".into()), &mut state);
         assert_eq!(state.loop_mode, LoopMode::File);
-        player.apply_property("loop-file", Value::Flag(false), &mut state);
-        player.apply_property("loop-playlist", Value::Flag(true), &mut state);
+        player.apply_property("loop-file", Value::Str("no".into()), &mut state);
+        player.apply_property("loop-playlist", Value::Str("inf".into()), &mut state);
+        assert_eq!(state.loop_mode, LoopMode::Playlist);
+        // mpv reporting loop-playlist=no must not downgrade the
+        // app-owned Playlist mode.
+        player.apply_property("loop-playlist", Value::Str("no".into()), &mut state);
         assert_eq!(state.loop_mode, LoopMode::Playlist);
     }
 
@@ -1418,6 +1781,11 @@ mod tests {
                 default: false,
             }],
             has_video: true,
+            track_title: "title".into(),
+            hwdec: Some("vaapi".into()),
+            speed: 2.0,
+            rotation: 90,
+            audio_delay: 1.5,
             ..Default::default()
         };
         player.stop(&mut state);
@@ -1430,6 +1798,12 @@ mod tests {
         assert!(state.audio_tracks.is_empty());
         assert!(state.subtitle_tracks.is_empty());
         assert!(!state.has_video);
+        assert!(state.track_title.is_empty());
+        assert_eq!(state.hwdec, None);
+        assert_eq!(state.speed, 1.0);
+        assert_eq!(state.rotation, 0);
+        assert_eq!(state.audio_delay, 0.0);
+        assert_eq!(state.media_info, MediaInfo::default());
     }
 
     #[test]
@@ -1493,6 +1867,76 @@ mod tests {
     }
 
     #[test]
+    fn ended_with_unloaded_file_keeps_the_last_chapter_list() {
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState {
+            phase: Phase::Ended,
+            chapters: vec![Chapter {
+                index: 0,
+                title: "Opening".into(),
+                time: 0.0,
+            }],
+            chapter: Some(0),
+            ..Default::default()
+        };
+        player.chapters_dirty = true;
+        player.sync_state(&mut state);
+        assert_eq!(state.chapters.len(), 1);
+        assert_eq!(state.chapter, Some(0));
+    }
+
+    #[test]
+    fn media_info_reports_disabled_audio_as_off() {
+        let player = Player::new().unwrap();
+        let state = PlaybackState {
+            audio_tracks: vec![TrackInfo {
+                id: 1,
+                title: "audio".into(),
+                lang: String::new(),
+                codec: String::new(),
+                channels: 2,
+                external: false,
+                forced: false,
+                default: false,
+            }],
+            audio_id: None,
+            ..Default::default()
+        };
+        let info = player.media_info(&state);
+        assert!(info.audio.contains(&("Track".into(), "Off".into())));
+        assert!(!info.audio.iter().any(|(label, _)| label == "Channels"));
+    }
+
+    #[test]
+    fn subtitle_settings_apply_to_a_live_core() {
+        let mut player = Player::new().unwrap();
+        player.apply_subtitle_settings(&SubtitleSettings::default());
+        // Whatever name this libmpv uses, one of them must hold the value.
+        let size = player
+            .handle()
+            .get_property::<f64>("sub-outline-size")
+            .or_else(|_| player.handle().get_property::<f64>("sub-border-size"))
+            .unwrap();
+        assert!((size - 1.65).abs() < 0.001);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_path_is_rejected_with_a_clear_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut player = Player::new().unwrap();
+        let mut state = PlaybackState::default();
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/cerium-\xff.mkv"));
+        // The file does not exist, so this may fail as not-found first;
+        // create it to reach the UTF-8 check.
+        std::fs::write(path, b"x").unwrap();
+        let error = player.load(path, &mut state).unwrap_err();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert!(error.message.contains("UTF-8"));
+    }
+
+    #[test]
     fn paused_and_eof_properties_gate_playing() {
         let mut player = Player::new().unwrap();
         let mut state = PlaybackState {
@@ -1527,6 +1971,19 @@ mod tests {
         assert_eq!(state.audio_id, Some(2));
         assert_eq!(state.subtitle_id, None);
         assert!(player.tracks_dirty);
+
+        // Non-finite and out-of-range reports never reach state.
+        player.apply_property("volume", Value::Double(f64::NAN), &mut state);
+        assert_eq!(state.volume, 55.0);
+        player.apply_property("duration", Value::Double(f64::INFINITY), &mut state);
+        assert_eq!(state.duration, 0.0);
+        player.apply_property("speed", Value::Double(f64::NAN), &mut state);
+        assert_eq!(state.speed, 1.0);
+        // mpv reports chapter -1 before the first chapter starts.
+        player.apply_property("chapter", Value::Int64(-1), &mut state);
+        assert_eq!(state.chapter, None);
+        player.apply_property("chapter", Value::Int64(2), &mut state);
+        assert_eq!(state.chapter, Some(2));
     }
 
     #[test]
@@ -1570,9 +2027,10 @@ mod tests {
             .handle()
             .set_property("glsl-shaders", "/tmp/a.glsl:/tmp/b.glsl")
             .unwrap();
+        // mpv normalises the list separator to commas when reporting.
         assert_eq!(
             player.get_option("glsl-shaders").as_deref(),
-            Some("/tmp/a.glsl:/tmp/b.glsl")
+            Some("/tmp/a.glsl,/tmp/b.glsl")
         );
     }
 

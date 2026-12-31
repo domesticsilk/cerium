@@ -37,6 +37,7 @@ pub struct UiCallbacks {
     pub on_volume: Box<dyn FnMut(f64)>,
     pub on_mute: Box<dyn FnMut()>,
     pub on_speed: Box<dyn FnMut(f64)>,
+    pub on_custom_speed: Box<dyn FnMut(f64)>,
     pub on_loop: Box<dyn FnMut(LoopMode)>,
     pub on_shuffle: Box<dyn FnMut(bool)>,
     pub on_rotate: Box<dyn FnMut()>,
@@ -46,6 +47,8 @@ pub struct UiCallbacks {
     pub on_crop: Box<dyn FnMut(AspectMode)>,
     pub on_audio_delay: Box<dyn FnMut(f64)>,
     pub on_subtitle_delay: Box<dyn FnMut(f64)>,
+    pub on_audio_delay_reset: Box<dyn FnMut()>,
+    pub on_subtitle_delay_reset: Box<dyn FnMut()>,
     pub on_loop_ab_start: Box<dyn FnMut()>,
     pub on_loop_ab_end: Box<dyn FnMut()>,
     pub on_loop_ab_clear: Box<dyn FnMut()>,
@@ -209,24 +212,30 @@ fn resize_zones(area: Rect) -> [(egui::viewport::ResizeDirection, Rect); 8] {
     [
         (
             D::North,
-            Rect::from_min_size(egui::pos2(l + m, t), Vec2::new(area.width() - 2.0 * m, m)),
+            Rect::from_min_size(
+                egui::pos2(l + m, t),
+                Vec2::new((area.width() - 2.0 * m).max(0.0), m),
+            ),
         ),
         (
             D::South,
             Rect::from_min_size(
                 egui::pos2(l + m, b - m),
-                Vec2::new(area.width() - 2.0 * m, m),
+                Vec2::new((area.width() - 2.0 * m).max(0.0), m),
             ),
         ),
         (
             D::West,
-            Rect::from_min_size(egui::pos2(l, t + m), Vec2::new(m, area.height() - 2.0 * m)),
+            Rect::from_min_size(
+                egui::pos2(l, t + m),
+                Vec2::new(m, (area.height() - 2.0 * m).max(0.0)),
+            ),
         ),
         (
             D::East,
             Rect::from_min_size(
                 egui::pos2(r - m, t + m),
-                Vec2::new(m, area.height() - 2.0 * m),
+                Vec2::new(m, (area.height() - 2.0 * m).max(0.0)),
             ),
         ),
         (D::NorthWest, Rect::from_min_size(egui::pos2(l, t), corner)),
@@ -245,25 +254,66 @@ fn resize_zones(area: Rect) -> [(egui::viewport::ResizeDirection, Rect); 8] {
     ]
 }
 
-fn handle_resize(ui: &Ui, area: Rect, enabled: bool) {
+/// Edge/corner resize for the frameless window. `buttons` is how many
+/// window buttons occupy the top-right corner; their rects are carved out
+/// of the north/east zones so a click on Close never starts a resize.
+fn handle_resize(ui: &Ui, area: Rect, enabled: bool, buttons: usize) {
     if !enabled {
         return;
     }
+    // No resizing under a popup or modal: the edge click belongs to them.
+    if egui::Popup::is_any_open(ui.ctx())
+        || !ui
+            .ctx()
+            .memory(|memory| memory.allows_interaction(ui.layer_id()))
+    {
+        return;
+    }
+    let buttons_left = if buttons > 0 {
+        window_button_rect(area, 0, buttons).left()
+    } else {
+        area.right()
+    };
     for (direction, zone) in resize_zones(area) {
+        use egui::viewport::ResizeDirection as D;
+        let zone = match direction {
+            // The north strip stops where the window buttons start.
+            D::North => Rect::from_min_max(
+                zone.min,
+                egui::pos2(zone.right().min(buttons_left), zone.bottom()),
+            ),
+            // The east strip starts below the title bar.
+            D::East if buttons > 0 => Rect::from_min_max(
+                egui::pos2(zone.left(), zone.top().max(area.top() + TITLE_BAR)),
+                zone.max,
+            ),
+            // The north-east corner is the Close button when buttons show.
+            D::NorthEast if buttons > 0 => continue,
+            _ => zone,
+        };
+        if zone.width() <= 0.0 || zone.height() <= 0.0 {
+            continue;
+        }
         let response = ui.interact(
             zone,
             ui.scope_id().with(("resize", direction as u8)),
             Sense::click(),
         );
-        let pressed = ui.input(|input| input.pointer.any_pressed());
+        // Primary button only: right/middle clicks on an edge are not a
+        // resize (right-click opens the surface menu).
+        let pressed = ui.input(|input| input.pointer.primary_pressed());
         if response.is_pointer_button_down_on() && pressed {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
         }
     }
     if let Some(pointer) = ui.ctx().pointer_latest_pos() {
-        if let Some(direction) = resize_direction(pointer, area) {
-            ui.ctx().set_cursor_icon(resize_cursor(direction));
+        let over_buttons =
+            buttons > 0 && pointer.x >= buttons_left && pointer.y < area.top() + TITLE_BAR;
+        if !over_buttons {
+            if let Some(direction) = resize_direction(pointer, area) {
+                ui.ctx().set_cursor_icon(resize_cursor(direction));
+            }
         }
     }
 }
@@ -407,14 +457,12 @@ fn window_buttons(
     }
 }
 
-#[allow(deprecated)]
 fn last_input_id() -> Id {
-    Id::new("cerium_last_input")
+    Id::unique("cerium_last_input")
 }
 
-#[allow(deprecated)]
 fn opacity_id() -> Id {
-    Id::new("cerium_opacity")
+    Id::unique("cerium_opacity")
 }
 
 /// True when the playback chrome has faded out completely. The player can then
@@ -428,6 +476,16 @@ fn lerp_opacity(current: f32, target: f32, dt: f32) -> f32 {
     current + (target - current) * step.clamp(0.0, 1.0)
 }
 
+/// Real input wakes the chrome; focus/modifier churn and the pointer
+/// leaving the window must not, or a background window would keep
+/// animating and the controls would flash back as the mouse leaves.
+fn event_wakes_chrome(event: &egui::Event) -> bool {
+    !matches!(
+        event,
+        egui::Event::WindowFocused(_) | egui::Event::ModifiersChanged(_) | egui::Event::PointerGone
+    )
+}
+
 fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, reduced_motion: bool) -> f32 {
     // The audio deck is the whole interface, not chrome over a picture; it
     // never fades out.
@@ -438,15 +496,8 @@ fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, reduced_motion: bo
     let now = Instant::now();
     // Real input wakes the chrome; focus and modifier churn must not, or a
     // window playing in the background would keep animating.
-    let waking = ctx.input(|input| {
-        input.pointer.any_down()
-            || input.events.iter().any(|event| {
-                !matches!(
-                    event,
-                    egui::Event::WindowFocused(_) | egui::Event::ModifiersChanged(_)
-                )
-            })
-    });
+    let waking =
+        ctx.input(|input| input.pointer.any_down() || input.events.iter().any(event_wakes_chrome));
     if waking {
         ctx.data_mut(|data| data.insert_temp(last_input_id(), now));
     }
@@ -460,6 +511,14 @@ fn chrome_opacity(ctx: &egui::Context, state: &PlaybackState, reduced_motion: bo
         || state.error.is_some()
         || egui::Popup::is_any_open(ctx)
         || !idle;
+    if keep && !idle && state.playing && state.error.is_none() {
+        // Wake up when the idle countdown elapses so the fade actually
+        // starts even if nothing else repaints (static frame, low fps).
+        let elapsed = now.duration_since(last);
+        if elapsed < FADE_AFTER {
+            ctx.request_repaint_after(FADE_AFTER - elapsed + Duration::from_millis(10));
+        }
+    }
 
     let current = ctx
         .data(|data| data.get_temp::<f32>(opacity_id()))
@@ -575,9 +634,9 @@ pub fn root_ui(
     let button_count = window_buttons_for(pin_supported).len();
     let title_room =
         (window_button_rect(area, 0, button_count).left() - area.left() - 36.0).max(48.0);
-    let title = controls::fit_text(
+    let title = controls::fit_display_text(
         ui.painter(),
-        short(&title(state), 64),
+        &short(&title(state), 64),
         title_font.clone(),
         theme::tertiary(),
         title_room,
@@ -626,6 +685,8 @@ pub fn root_ui(
             fullscreen,
             pinned,
             pin_supported,
+            playlist.is_empty(),
+            update_version,
             callbacks,
         );
     } else if view == View::AudioOnly {
@@ -649,6 +710,7 @@ pub fn root_ui(
             callbacks,
             thumbnails,
             audio_backdrop,
+            update_version,
         );
         surface_menu(
             &background,
@@ -657,6 +719,8 @@ pub fn root_ui(
             fullscreen,
             pinned,
             pin_supported,
+            playlist.is_empty(),
+            update_version,
             callbacks,
         );
     } else if view == View::Loading {
@@ -729,10 +793,19 @@ pub fn root_ui(
     }
 
     let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-    handle_resize(ui, area, !maximized);
+    // When the chrome has faded the buttons are not clickable, so the
+    // whole edge is resize again.
+    let buttons = if opacity >= 0.05 { button_count } else { 0 };
+    handle_resize(ui, area, !maximized, buttons);
 }
 
-fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)) {
+fn delay_menu(
+    ui: &mut Ui,
+    name: &str,
+    value: f64,
+    callback: &mut dyn FnMut(f64),
+    reset: &mut dyn FnMut(),
+) {
     controls::submenu_row(
         ui,
         &format!("{name} {}", crate::session::format_delay(value)),
@@ -745,8 +818,8 @@ fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)
                     ui.close();
                 }
             }
-            if controls::menu_row(ui, "Reset", value.abs() < 0.05) {
-                callback(-value);
+            if controls::menu_row(ui, "Reset", value.abs() < 0.001) {
+                reset();
                 ui.close();
             }
             for (text, delta) in [("+0.1 s", 0.1), ("+0.5 s", 0.5)] {
@@ -760,6 +833,7 @@ fn delay_menu(ui: &mut Ui, name: &str, value: f64, callback: &mut dyn FnMut(f64)
 }
 
 /// Right-click on the picture: the actions a viewer reaches for, flat and real.
+#[allow(clippy::too_many_arguments)]
 fn surface_menu(
     response: &egui::Response,
     state: &PlaybackState,
@@ -767,6 +841,8 @@ fn surface_menu(
     fullscreen: bool,
     pinned: bool,
     pin_supported: bool,
+    playlist_empty: bool,
+    update_version: Option<&str>,
     callbacks: &mut UiCallbacks,
 ) {
     egui::Popup::context_menu(response).show(|ui| {
@@ -874,12 +950,14 @@ fn surface_menu(
                         "Audio delay",
                         state.audio_delay,
                         &mut *callbacks.on_audio_delay,
+                        &mut *callbacks.on_audio_delay_reset,
                     );
                     delay_menu(
                         ui,
                         "Subtitle delay",
                         state.sub_delay,
                         &mut *callbacks.on_subtitle_delay,
+                        &mut *callbacks.on_subtitle_delay_reset,
                     );
                 }
                 ui.separator();
@@ -898,6 +976,35 @@ fn surface_menu(
                 if pin_supported && controls::menu_row(ui, "Always on top", pinned) {
                     (callbacks.on_pin)();
                     ui.close();
+                }
+                ui.separator();
+                // These live in the video footer playlist popup; mirror
+                // them here so audio-only mode can reach them too.
+                if !playlist_empty && controls::menu_row(ui, "Export playlist…", false) {
+                    (callbacks.on_playlist_export)();
+                    ui.close();
+                }
+                if controls::menu_row(ui, "Playback profiles…", false) {
+                    (callbacks.on_profiles)();
+                    ui.close();
+                }
+                if controls::menu_row(
+                    ui,
+                    if cfg!(windows) {
+                        "Choose default apps…"
+                    } else {
+                        "Set as default player…"
+                    },
+                    false,
+                ) {
+                    (callbacks.on_set_default)();
+                    ui.close();
+                }
+                if let Some(version) = update_version {
+                    if controls::menu_row(ui, &format!("Update to v{version}…"), false) {
+                        (callbacks.on_install_update)();
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 if controls::menu_row(ui, "Settings…", false) {
@@ -980,7 +1087,7 @@ pub fn settings_page(
         );
     }
     let maximized = fullscreen || ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-    handle_resize(ui, area, !maximized);
+    handle_resize(ui, area, !maximized, PLAIN_BUTTONS.len());
     response
 }
 
@@ -1042,7 +1149,11 @@ pub fn about_panel(
             });
             ui.add_space(8.0);
             ui.label(
-                RichText::new("A quiet, reliable media player for Linux.")
+                RichText::new(if cfg!(windows) {
+                    "A quiet, reliable media player for Linux and Windows."
+                } else {
+                    "A quiet, reliable media player for Linux."
+                })
                     .font(theme::sans(12.0))
                     .color(theme::secondary()),
             );
@@ -1104,9 +1215,11 @@ pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
             );
             ui.add_space(8.0);
             ui.label(
-                RichText::new(
-                    "Cerium will become the default handler for the video and audio types listed in its desktop entry. This changes your file associations.",
-                )
+                RichText::new(if cfg!(windows) {
+                    "Windows does not let apps claim file types silently. This opens Default Apps in Settings, where you can choose Cerium."
+                } else {
+                    "Cerium will become the default handler for the video and audio types listed in its desktop entry. This changes your file associations."
+                })
                 .font(theme::sans(12.0))
                 .color(theme::secondary()),
             );
@@ -1116,7 +1229,11 @@ pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
                     *open = false;
                 }
                 let confirm = egui::Button::new(
-                    RichText::new("Set as default")
+                    RichText::new(if cfg!(windows) {
+                        "Open Settings"
+                    } else {
+                        "Set as default"
+                    })
                         .font(theme::semibold(12.0))
                         .color(theme::foreground()),
                 )
@@ -1134,15 +1251,16 @@ pub fn default_player_panel(ctx: &egui::Context, open: &mut bool) -> bool {
     confirmed
 }
 
+/// Logical (not yet bidi-reordered) title text; callers truncate first
+/// and reorder after, so RTL titles keep their beginning.
 fn title(state: &PlaybackState) -> String {
-    let name = state
+    state
         .pending_path
         .as_ref()
         .or(state.path.as_ref())
         .and_then(|p| p.file_stem())
-        .and_then(|n| n.to_str())
-        .unwrap_or("cerium");
-    display_text(name).into_owned()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cerium".to_string())
 }
 
 /// epaint has no bidi pass: it splits text at font changes and shapes each
@@ -1203,22 +1321,32 @@ fn shadowed_text(
 ) {
     painter.text(
         pos + Vec2::new(0.0, 1.0),
-        Align2::LEFT_TOP,
+        Align2::LEFT_CENTER,
         text,
         font.clone(),
         fade(Color32::from_black_alpha(110), opacity),
     );
-    painter.text(pos, Align2::LEFT_TOP, text, font, color);
+    painter.text(pos, Align2::LEFT_CENTER, text, font, color);
+}
+
+/// How far the empty-state block lifts to make room for recents, clamped
+/// so the brand mark never slides into or above the title bar.
+fn empty_lift(area: Rect, has_recents: bool, compact: bool) -> f32 {
+    if !has_recents || compact {
+        return 0.0;
+    }
+    // Mark centre sits at centre.y - 120 - lift; keep it below the title
+    // bar with its radius to spare.
+    let headroom = area.center().y - 120.0 - (area.top() + TITLE_BAR + 22.0);
+    // Slightly negative at the shortest non-compact height, where the
+    // mark would otherwise sit inside the title bar.
+    headroom.clamp(-40.0, 70.0)
 }
 
 fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[RecentFile]) {
     let center = area.center();
     let compact = area.width() < 440.0 || area.height() < 360.0;
-    let lift = if recents.is_empty() || compact {
-        0.0
-    } else {
-        70.0
-    };
+    let lift = empty_lift(area, !recents.is_empty(), compact);
     let painter = ui.painter();
     if !compact {
         crate::brand::mark(
@@ -1270,54 +1398,75 @@ fn empty_state(ui: &mut Ui, area: Rect, callbacks: &mut UiCallbacks, recents: &[
         (callbacks.on_open_file)();
     }
 
-    if compact {
+    if compact || recents.is_empty() {
         return;
     }
 
-    for (index, recent) in recents.iter().take(5).enumerate() {
-        let name = display_text(
-            Path::new(&recent.path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&recent.path),
-        );
-        let label = match recent.duration {
-            Some(duration) if duration > 0.0 => {
-                format!("{}   {}", short(&name, 42), clock(duration))
-            }
-            _ => short(&name, 48),
-        };
-        let rect = Rect::from_center_size(
-            egui::pos2(center.x, center.y + 42.0 - lift + index as f32 * 22.0),
-            Vec2::new(380.0, 20.0),
-        );
-        let row = egui::Button::new(
-            egui::RichText::new(label)
-                .font(theme::sans(12.0))
-                .color(theme::secondary()),
-        )
-        .frame(false);
-        if ui.put(rect, row).clicked() {
-            (callbacks.on_recent)(index);
-        }
+    // Every recent the history setting keeps, scrollable when the list is
+    // longer than the space under the button.
+    let list_top = center.y + 31.0 - lift;
+    let list_rect = Rect::from_min_max(
+        egui::pos2(center.x - 190.0, list_top),
+        egui::pos2(center.x + 190.0, (area.bottom() - 16.0).max(list_top)),
+    );
+    if list_rect.height() < 22.0 {
+        return;
     }
-    if !recents.is_empty() {
-        let rect = Rect::from_center_size(
-            egui::pos2(
-                center.x,
-                center.y + 42.0 - lift + recents.len().min(5) as f32 * 22.0 + 8.0,
-            ),
-            Vec2::new(96.0, 18.0),
-        );
-        let clear = egui::Button::new(
-            egui::RichText::new("Clear history")
-                .font(theme::sans(11.0))
-                .color(theme::tertiary()),
-        )
-        .frame(false);
-        if ui.put(rect, clear).clicked() {
-            (callbacks.on_clear_history)();
-        }
+    let mut chosen = None;
+    let mut clear = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (index, recent) in recents.iter().enumerate() {
+                    let name = Path::new(&recent.path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| recent.path.clone());
+                    let label = match recent.duration {
+                        Some(duration) if duration.is_finite() && duration > 0.0 => {
+                            format!(
+                                "{}   {}",
+                                controls::short_display(&name, 42),
+                                clock(duration)
+                            )
+                        }
+                        _ => controls::short_display(&name, 48),
+                    };
+                    let row = egui::Button::new(
+                        egui::RichText::new(label)
+                            .font(theme::sans(12.0))
+                            .color(theme::secondary()),
+                    )
+                    .frame(false);
+                    let response = ui.add_sized(Vec2::new(380.0, 20.0), row);
+                    let response = if name.chars().count() > 42 {
+                        response.on_hover_text(display_text(&name).into_owned())
+                    } else {
+                        response
+                    };
+                    if response.clicked() {
+                        chosen = Some(index);
+                    }
+                }
+                ui.add_space(4.0);
+                let clear_button = egui::Button::new(
+                    egui::RichText::new("Clear history")
+                        .font(theme::sans(11.0))
+                        .color(theme::tertiary()),
+                )
+                .frame(false);
+                if ui.add_sized(Vec2::new(380.0, 18.0), clear_button).clicked() {
+                    clear = true;
+                }
+            });
+    });
+    if let Some(index) = chosen {
+        (callbacks.on_recent)(index);
+    }
+    if clear {
+        (callbacks.on_clear_history)();
     }
 }
 
@@ -1341,7 +1490,7 @@ fn loading_state(ui: &Ui, area: Rect, state: &PlaybackState) {
     painter.text(
         egui::pos2(center.x, center.y + 16.0),
         Align2::CENTER_CENTER,
-        short(&display_text(name), 48),
+        controls::short_display(name, 48),
         theme::sans(12.0),
         theme::secondary(),
     );
@@ -1403,6 +1552,35 @@ fn keeps_last_frame(state: &PlaybackState) -> bool {
             .error
             .as_ref()
             .is_some_and(|error| error.kind == ErrorKind::Decode)
+}
+
+/// Greedy row packing for fixed-width buttons.
+fn button_rows<'a>(
+    buttons: &[(&'a str, f32)],
+    max_width: f32,
+    gap: f32,
+) -> Vec<Vec<(&'a str, f32)>> {
+    let mut rows: Vec<Vec<(&str, f32)>> = Vec::new();
+    let mut row: Vec<(&str, f32)> = Vec::new();
+    let mut row_width = 0.0;
+    for button in buttons {
+        let needed = if row.is_empty() {
+            button.1
+        } else {
+            row_width + gap + button.1
+        };
+        if !row.is_empty() && needed > max_width {
+            rows.push(std::mem::take(&mut row));
+            row_width = button.1;
+        } else {
+            row_width = needed;
+        }
+        row.push(*button);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
 }
 
 fn error_state(
@@ -1473,53 +1651,70 @@ fn error_state(
         buttons.push(("Copy details", 112.0));
         buttons
     };
-    let total: f32 = buttons.iter().map(|(_, width)| width).sum::<f32>()
-        + gap * (buttons.len().saturating_sub(1)) as f32;
-    let mut x = center.x - total / 2.0;
+    // Wrap the buttons into centred rows that fit the window instead of
+    // running off both edges on narrow widths.
+    let rows = button_rows(&buttons, (area.width() - 32.0).max(140.0), gap);
     let details_key = ui.scope_id().with("cerium-error-details");
     let mut details_open = ui
         .ctx()
         .data(|data| data.get_temp::<bool>(details_key).unwrap_or(false));
 
-    for (label, width) in &buttons {
-        let rect = Rect::from_min_size(egui::pos2(x, buttons_y), Vec2::new(*width, button_height));
-        let clicked = ui.put(rect, egui::Button::new(*label)).clicked();
-        if clicked {
-            match *label {
-                "Open another file" => (callbacks.on_open_file)(),
-                "Try again" | "Replay" => (callbacks.on_retry)(),
-                "Copy details" => (callbacks.on_copy_details)(),
-                "Quit" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                "Details" => {
-                    details_open = !details_open;
-                    ui.ctx()
-                        .data_mut(|data| data.insert_temp(details_key, details_open));
+    let mut row_y = buttons_y;
+    for row in &rows {
+        let total: f32 = row.iter().map(|(_, width)| width).sum::<f32>()
+            + gap * (row.len().saturating_sub(1)) as f32;
+        let mut x = center.x - total / 2.0;
+        for (label, width) in row {
+            let rect = Rect::from_min_size(egui::pos2(x, row_y), Vec2::new(*width, button_height));
+            let clicked = ui.put(rect, egui::Button::new(*label)).clicked();
+            if clicked {
+                match *label {
+                    "Open another file" => (callbacks.on_open_file)(),
+                    "Try again" | "Replay" => (callbacks.on_retry)(),
+                    "Copy details" => (callbacks.on_copy_details)(),
+                    "Quit" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    "Details" => {
+                        details_open = !details_open;
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(details_key, details_open));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            x += width + gap;
         }
-        x += width + gap;
+        row_y += button_height + gap;
     }
+    let buttons_bottom = row_y - gap;
     let open = details_open;
 
     let panel_width = width.min(560.0);
+    let panel_top = buttons_bottom + 18.0;
+    let panel_height = (area.bottom() - 48.0 - panel_top).clamp(0.0, 112.0);
     let panel_rect = Rect::from_min_size(
-        egui::pos2(
-            center.x - panel_width / 2.0,
-            buttons_y + button_height + 18.0,
-        ),
-        Vec2::new(panel_width, 112.0),
+        egui::pos2(center.x - panel_width / 2.0, panel_top),
+        Vec2::new(panel_width, panel_height),
     );
-    if open {
+    if open && panel_height > 24.0 {
         ui.painter().rect_filled(panel_rect, 8.0, theme::surface());
-        ui.put(
-            panel_rect.shrink(10.0),
-            egui::Label::new(
-                egui::RichText::new(error_details(state))
-                    .font(theme::mono(10.5))
-                    .color(theme::secondary()),
-            )
-            .wrap(),
+        // Long paths/engine strings scroll inside the panel instead of
+        // painting over the hint and past the window edge.
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(panel_rect.shrink(10.0)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error_details(state))
+                                    .font(theme::mono(10.5))
+                                    .color(theme::secondary()),
+                            )
+                            .wrap(),
+                        );
+                    });
+            },
         );
     }
 
@@ -1527,7 +1722,7 @@ fn error_state(
         let hint_y = if open {
             panel_rect.bottom() + 16.0
         } else {
-            buttons_y + button_height + 22.0
+            buttons_bottom + 22.0
         };
         painter.text(
             egui::pos2(center.x, hint_y),
@@ -1601,37 +1796,30 @@ fn mask_corners(ui: &Ui, area: Rect) {
             egui::vec2(radius, -radius),
         ),
     ];
+    // One mesh for all four fans instead of 48 tiny draw calls a frame.
+    let mut mesh = egui::Mesh::default();
     for (corner, start, towards) in corners {
         let center = corner + towards;
-        let mut previous = center + Vec2::new(start.cos() * radius, start.sin() * radius);
-        for step in 1..=12 {
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: corner,
+            uv: egui::epaint::WHITE_UV,
+            color: theme::background(),
+        });
+        for step in 0..=12 {
             let angle = start + (std::f32::consts::FRAC_PI_2) * step as f32 / 12.0;
-            let point = center + Vec2::new(angle.cos() * radius, angle.sin() * radius);
-            let mesh = egui::Mesh {
-                indices: vec![0, 1, 2],
-                vertices: vec![
-                    egui::epaint::Vertex {
-                        pos: corner,
-                        uv: egui::epaint::WHITE_UV,
-                        color: theme::background(),
-                    },
-                    egui::epaint::Vertex {
-                        pos: previous,
-                        uv: egui::epaint::WHITE_UV,
-                        color: theme::background(),
-                    },
-                    egui::epaint::Vertex {
-                        pos: point,
-                        uv: egui::epaint::WHITE_UV,
-                        color: theme::background(),
-                    },
-                ],
-                texture_id: Default::default(),
-            };
-            ui.painter().add(Shape::mesh(mesh));
-            previous = point;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: center + Vec2::new(angle.cos() * radius, angle.sin() * radius),
+                uv: egui::epaint::WHITE_UV,
+                color: theme::background(),
+            });
+        }
+        for step in 1..=12u32 {
+            mesh.indices
+                .extend_from_slice(&[base, base + step, base + step + 1]);
         }
     }
+    ui.painter().add(Shape::mesh(mesh));
 }
 
 fn film(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
@@ -1672,6 +1860,9 @@ fn alert(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 
 /// Read-only media information modal; Copy writes the same text the panel shows.
 pub fn media_info_panel(ctx: &egui::Context, info: &MediaInfo, open: &mut bool) {
+    if !*open {
+        return;
+    }
     let frame = egui::Frame::new()
         .fill(theme::surface())
         .stroke(Stroke::new(1.0, theme::hairline()))
@@ -1756,6 +1947,9 @@ pub fn picture_panel(
     open: &mut bool,
     on_change: &mut dyn FnMut(Picture),
 ) {
+    if !*open {
+        return;
+    }
     let mut next = picture;
     let frame = egui::Frame::new()
         .fill(theme::surface())
@@ -1882,27 +2076,48 @@ pub fn profiles_panel(
                     .max_height(180.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        let pending_id = Id::unique("cerium-profile-delete-pending");
+                        let mut pending = ui
+                            .data(|data| data.get_temp::<usize>(pending_id))
+                            .filter(|index| *index < profiles.len());
                         for (index, profile) in profiles.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(&profile.name)
+                                    RichText::new(controls::short_display(&profile.name, 40))
                                         .font(theme::sans(12.0))
                                         .color(theme::foreground()),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.button("Delete").clicked() {
-                                            action = Some(ProfileAction::Delete(index));
-                                        }
-                                        if ui.button("Apply").clicked() {
-                                            action = Some(ProfileAction::Apply(index));
-                                            ui.close();
+                                        if pending == Some(index) {
+                                            if ui.button("Confirm delete").clicked() {
+                                                action = Some(ProfileAction::Delete(index));
+                                                pending = None;
+                                            }
+                                            if ui.button("Keep").clicked() {
+                                                pending = None;
+                                            }
+                                        } else {
+                                            if ui.button("Delete").clicked() {
+                                                pending = Some(index);
+                                            }
+                                            if ui.button("Apply").clicked() {
+                                                action = Some(ProfileAction::Apply(index));
+                                                pending = None;
+                                                ui.close();
+                                            }
                                         }
                                     },
                                 );
                             });
                         }
+                        ui.data_mut(|data| match pending {
+                            Some(index) => {
+                                data.insert_temp(pending_id, index);
+                            }
+                            None => data.remove::<usize>(pending_id),
+                        });
                     });
             }
             ui.add_space(8.0);
@@ -1915,7 +2130,11 @@ pub fn profiles_panel(
                         .desired_width(220.0)
                         .char_limit(crate::settings::schema::PROFILE_NAME_MAX),
                 );
-                let can_save = !name.trim().is_empty();
+                let at_limit = profiles.len() >= crate::settings::schema::PROFILE_LIMIT
+                    && !profiles
+                        .iter()
+                        .any(|profile| profile.name.eq_ignore_ascii_case(name.trim()));
+                let can_save = !name.trim().is_empty() && !at_limit;
                 if ui
                     .add_enabled(can_save, egui::Button::new("Save current"))
                     .clicked()
@@ -1925,13 +2144,20 @@ pub fn profiles_panel(
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Saving with an existing name updates it.")
-                    .font(theme::sans(11.0))
-                    .color(theme::tertiary()),
+                RichText::new(
+                    if profiles.len() >= crate::settings::schema::PROFILE_LIMIT {
+                        "Profile limit reached; saving with an existing name updates it, or delete one first."
+                    } else {
+                        "Saving with an existing name updates it."
+                    },
+                )
+                .font(theme::sans(11.0))
+                .color(theme::tertiary()),
             );
         });
     if modal.should_close() {
         *open = false;
+        ctx.data_mut(|data| data.remove::<usize>(Id::unique("cerium-profile-delete-pending")));
     }
     action
 }
@@ -1940,9 +2166,10 @@ pub fn profiles_panel(
 mod tests {
     use super::theme::accent;
     use super::{
-        chrome_opacity, display_text, error_details, error_title, keeps_last_frame, lerp_opacity,
-        resize_direction, title_drag_rect, video_click_rect, window_button_rect, PIN_BUTTONS,
-        PLAIN_BUTTONS, TITLE_BAR,
+        button_rows, chrome_opacity, display_text, empty_lift, error_details, error_title,
+        event_wakes_chrome, keeps_last_frame, lerp_opacity, resize_direction, resize_zones,
+        title_drag_rect, video_click_rect, window_button_rect, PIN_BUTTONS, PLAIN_BUTTONS,
+        TITLE_BAR,
     };
     use crate::settings::{AudioBackdrop, ShaderPreset};
     use crate::state::{view_for_state, ErrorKind, Phase, PlaybackState, View};
@@ -2276,6 +2503,7 @@ mod tests {
             on_volume: Box::new(|_| {}),
             on_mute: Box::new(|| {}),
             on_speed: Box::new(|_| {}),
+            on_custom_speed: Box::new(|_| {}),
             on_loop: Box::new(|_| {}),
             on_shuffle: Box::new(|_| {}),
             on_rotate: Box::new(|| {}),
@@ -2285,6 +2513,8 @@ mod tests {
             on_crop: Box::new(|_| {}),
             on_audio_delay: Box::new(|_| {}),
             on_subtitle_delay: Box::new(|_| {}),
+            on_audio_delay_reset: Box::new(|| {}),
+            on_subtitle_delay_reset: Box::new(|| {}),
             on_loop_ab_start: Box::new(|| {}),
             on_loop_ab_end: Box::new(|| {}),
             on_loop_ab_clear: Box::new(|| {}),
@@ -3004,5 +3234,51 @@ mod tests {
         let labels = accesskit_labels(&accesskit_nodes(output));
         assert!(labels.iter().any(|label| label == "Close queue"));
         assert!(!labels.iter().any(|label| label == "Play"));
+    }
+
+    #[test]
+    fn empty_state_lift_keeps_the_mark_below_the_title_bar() {
+        // 360px tall with recents used to push the mark off-screen.
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 360.0));
+        let lift = empty_lift(area, true, false);
+        assert!(area.center().y - 120.0 - lift >= TITLE_BAR + 22.0 - 0.01);
+        assert_eq!(empty_lift(area, false, false), 0.0);
+        assert_eq!(empty_lift(area, true, true), 0.0);
+        let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 720.0));
+        assert_eq!(empty_lift(tall, true, false), 70.0);
+    }
+
+    #[test]
+    fn error_buttons_wrap_inside_narrow_windows() {
+        let buttons = [
+            ("Open another file", 136.0),
+            ("Replay", 84.0),
+            ("Details", 84.0),
+            ("Copy details", 112.0),
+        ];
+        let rows = button_rows(&buttons, 328.0, 8.0);
+        assert!(rows.len() > 1);
+        for row in &rows {
+            let width: f32 = row.iter().map(|(_, w)| w).sum::<f32>() + 8.0 * (row.len() - 1) as f32;
+            assert!(width <= 328.0, "row too wide: {width}");
+        }
+        assert_eq!(button_rows(&buttons, 1000.0, 8.0).len(), 1);
+    }
+
+    #[test]
+    fn resize_zones_never_have_negative_size() {
+        let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        for (_, zone) in resize_zones(tiny) {
+            assert!(zone.width() >= 0.0 && zone.height() >= 0.0);
+        }
+    }
+
+    #[test]
+    fn pointer_leaving_does_not_wake_the_chrome() {
+        assert!(!event_wakes_chrome(&egui::Event::PointerGone));
+        assert!(!event_wakes_chrome(&egui::Event::WindowFocused(true)));
+        assert!(event_wakes_chrome(&egui::Event::PointerMoved(egui::pos2(
+            1.0, 1.0
+        ))));
     }
 }

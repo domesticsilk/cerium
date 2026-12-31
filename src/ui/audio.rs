@@ -6,7 +6,9 @@
 use egui::epaint::Mesh;
 use egui::{Align, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::controls::{self, fit_text, short};
+use std::hash::{Hash, Hasher};
+
+use super::controls::{self, fit_text};
 use super::{display_text, theme, UiCallbacks};
 use crate::playlist::Playlist;
 use crate::probe::{Artwork, Media, TrackMeta};
@@ -27,17 +29,24 @@ fn with_alpha(color: Color32, alpha: f32) -> Color32 {
     )
 }
 
+fn entrance_key(parts: impl Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// 0 to 1 ease-out for the first frames of a new key, and 1.0 as soon as the
 /// motion is off. Track changes and late artwork both arrive through here.
-fn entrance(ui: &Ui, id: Id, key: &str, duration: f32) -> f32 {
-    if super::reduced_motion(ui.ctx()) {
+/// The key is a hash, not a formatted string: this runs every frame.
+fn entrance(ui: &Ui, id: Id, key: u64, duration: f32) -> f32 {
+    if super::reduced_motion(ui.ctx()) || duration.is_nan() || duration <= 0.0 {
         return 1.0;
     }
     let now = ui.input(|input| input.time);
-    let start = ui.data_mut(|data| match data.get_temp::<(String, f64)>(id) {
+    let start = ui.data_mut(|data| match data.get_temp::<(u64, f64)>(id) {
         Some((stored, at)) if stored == key => at,
         _ => {
-            data.insert_temp(id, (key.to_owned(), now));
+            data.insert_temp(id, (key, now));
             now
         }
     });
@@ -71,8 +80,8 @@ pub(crate) fn backdrop(
     let Some((blur, tint)) = media.backdrop(state.path.as_deref()) else {
         return;
     };
-    let key = format!("{:?}|{mode:?}|{:?}", state.path, blur.id());
-    let intro = entrance(ui, Id::unique("cerium-audio-backdrop-intro"), &key, 0.34);
+    let key = entrance_key((state.path.as_deref(), mode.label(), blur.id()));
+    let intro = entrance(ui, Id::unique("cerium-audio-backdrop-intro"), key, 0.34);
     let painter = ui.painter();
     match mode {
         AudioBackdrop::Blur => {
@@ -88,8 +97,8 @@ pub(crate) fn backdrop(
             painter.rect_filled(area, 0.0, with_alpha(theme::background(), 0.76));
         }
         AudioBackdrop::Color => {
-            let top = mix(tint, theme::background(), 0.82);
-            let top = mix(theme::background(), top, intro);
+            let top = theme::mix(tint, theme::background(), 0.82);
+            let top = theme::mix(theme::background(), top, intro);
             paint_gradient(painter, area, top, theme::background());
         }
         AudioBackdrop::Plain => {}
@@ -107,6 +116,13 @@ fn paint_gradient(painter: &egui::Painter, area: Rect, top: Color32, bottom: Col
 }
 
 fn cover_uv(texture: Vec2, area: Vec2) -> Rect {
+    // A zero or non-finite dimension would poison the UVs with inf/NaN.
+    if [texture.x, texture.y, area.x, area.y]
+        .iter()
+        .any(|value| !value.is_finite() || *value <= 0.0)
+    {
+        return Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    }
     let scale = (area.x / texture.x).max(area.y / texture.y);
     let visible = area / scale;
     let u = (visible.x / texture.x).clamp(0.0, 1.0);
@@ -117,14 +133,22 @@ fn cover_uv(texture: Vec2, area: Vec2) -> Rect {
     )
 }
 
-fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-    Color32::from_rgb(
-        channel(from.r(), to.r()),
-        channel(from.g(), to.g()),
-        channel(from.b(), to.b()),
-    )
+/// Fit logical text to `max_width`, then reorder it for display. Truncating
+/// after `display_text` would cut the visual right end, which for RTL text
+/// is its beginning; truncating the logical string drops its true end and
+/// the ellipsis lands on the correct side after reordering.
+fn fit_display(
+    painter: &egui::Painter,
+    logical: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> String {
+    if max_width.is_nan() || max_width <= 0.0 {
+        return String::new();
+    }
+    let fitted = fit_text(painter, logical.to_string(), font, color, max_width);
+    display_text(&fitted).into_owned()
 }
 
 /// The quietest step from `role` toward the foreground that still clears
@@ -136,7 +160,7 @@ fn readable_ink(role: Color32, surface: Color32) -> Color32 {
         if theme::contrast(ink, surface) >= 4.5 {
             break;
         }
-        ink = mix(role, theme::foreground(), step as f32 / 20.0);
+        ink = theme::mix(role, theme::foreground(), step as f32 / 20.0);
     }
     ink
 }
@@ -152,6 +176,7 @@ pub fn audio_view(
     callbacks: &mut UiCallbacks,
     thumbnails: &mut Thumbnailer,
     backdrop: &mut AudioBackdrop,
+    update_version: Option<&str>,
 ) {
     if state.path.is_none() {
         return;
@@ -178,6 +203,13 @@ pub fn audio_view(
         open,
         if compact { 0.26 } else { 0.22 },
     );
+    if !open && appear <= 0.001 {
+        // Fully closed: no stale filter or half-finished drag next time.
+        ui.data_mut(|data| {
+            data.remove::<String>(queue_filter_id());
+            data.remove::<(usize, Option<usize>)>(queue_drag_id());
+        });
+    }
     // A compact queue is a full sheet under the title bar: one row above the
     // transport would be useless at 260 px tall, and insets would let the
     // sleeve peek around the edge.
@@ -207,7 +239,7 @@ pub fn audio_view(
             entrance(
                 ui,
                 Id::unique("cerium-audio-track-intro"),
-                &path.to_string_lossy(),
+                entrance_key(path),
                 0.34,
             )
         })
@@ -216,7 +248,7 @@ pub fn audio_view(
     // only as much brightness as the worst-case sleeve needs to stay legible.
     let lit = *backdrop != AudioBackdrop::Plain && media.backdrop(state.path.as_deref()).is_some();
     let (secondary_ink, tertiary_ink) = if lit {
-        let surface = mix(theme::background(), Color32::WHITE, 0.24);
+        let surface = theme::mix(theme::background(), Color32::WHITE, 0.24);
         (
             readable_ink(theme::secondary(), surface),
             readable_ink(theme::tertiary(), surface),
@@ -232,7 +264,6 @@ pub fn audio_view(
         compact || (panel.is_some() && notes.width() < 460.0),
         media,
         playlist,
-        callbacks,
         secondary_ink,
         tertiary_ink,
     );
@@ -272,6 +303,7 @@ pub fn audio_view(
             playlist,
             media,
             callbacks,
+            update_version,
         );
         ui.set_opacity(1.0);
     }
@@ -285,13 +317,15 @@ fn artwork_block(
     compact: bool,
     media: &mut Media,
     playlist: &Playlist,
-    callbacks: &mut UiCallbacks,
     secondary_ink: Color32,
     tertiary_ink: Color32,
 ) {
     let Some(path) = state.path.as_deref() else {
         return;
     };
+    if !(stage.width() > 0.0 && stage.height() > 0.0) {
+        return;
+    }
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
@@ -323,17 +357,17 @@ fn artwork_block(
     let cover = media.artwork(Some(path), state.has_cover);
     cover_tile(ui, art_rect, cover, &extension);
 
+    // Logical order throughout; `fit_display` reorders only at paint time,
+    // so truncation and the screen-reader label see the real text.
     let title = if state.track_title.trim().is_empty() {
         path.file_stem()
-            .and_then(|name| name.to_str())
-            .map(display_text)
-            .map(|text| text.into_owned())
+            .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
     } else {
-        display_text(&state.track_title).into_owned()
+        state.track_title.clone()
     };
-    let artist = display_text(&state.track_artist).into_owned();
-    let album = display_text(&state.track_album).into_owned();
+    let artist = state.track_artist.clone();
+    let album = state.track_album.clone();
     let technical = technical_line(state, &extension);
     // The metadata is painted, so without this node a screen reader would
     // never announce what is playing.
@@ -373,9 +407,9 @@ fn artwork_block(
             painter.text(
                 egui::pos2(text_x, y),
                 Align2::LEFT_TOP,
-                fit_text(
+                fit_display(
                     painter,
-                    eyebrow,
+                    &eyebrow,
                     theme::mono(10.0),
                     tertiary_ink,
                     text_width,
@@ -389,9 +423,9 @@ fn artwork_block(
         painter.text(
             egui::pos2(text_x, y),
             Align2::LEFT_TOP,
-            fit_text(
+            fit_display(
                 painter,
-                title,
+                &title,
                 font.clone(),
                 theme::foreground(),
                 text_width,
@@ -404,9 +438,9 @@ fn artwork_block(
             painter.text(
                 egui::pos2(text_x, y),
                 Align2::LEFT_TOP,
-                fit_text(
+                fit_display(
                     painter,
-                    artist,
+                    &artist,
                     theme::sans(12.5),
                     secondary_ink,
                     text_width,
@@ -415,7 +449,6 @@ fn artwork_block(
                 secondary_ink,
             );
         }
-        let _ = callbacks;
         return;
     }
 
@@ -426,9 +459,9 @@ fn artwork_block(
         painter.text(
             egui::pos2(text_x, y),
             Align2::LEFT_TOP,
-            fit_text(
+            fit_display(
                 painter,
-                eyebrow,
+                &eyebrow,
                 theme::mono(11.0),
                 tertiary_ink,
                 text_width,
@@ -439,9 +472,9 @@ fn artwork_block(
         y += 24.0;
     }
     let font = theme::display(34.0);
-    let fitted = fit_text(
+    let fitted = fit_display(
         painter,
-        title,
+        &title,
         font.clone(),
         theme::foreground(),
         text_width,
@@ -458,9 +491,9 @@ fn artwork_block(
         painter.text(
             egui::pos2(text_x, y),
             Align2::LEFT_TOP,
-            fit_text(
+            fit_display(
                 painter,
-                artist,
+                &artist,
                 theme::sans(15.0),
                 secondary_ink,
                 text_width,
@@ -480,9 +513,9 @@ fn artwork_block(
     painter.text(
         egui::pos2(text_x, y),
         Align2::LEFT_TOP,
-        fit_text(
+        fit_display(
             painter,
-            technical,
+            &technical,
             theme::mono(10.5),
             tertiary_ink,
             text_width,
@@ -507,20 +540,15 @@ fn artwork_block(
     media.request_meta(next_path);
     let name = next_path
         .file_stem()
-        .and_then(|value| value.to_str())
-        .map(display_text)
-        .map(|text| text.into_owned())
+        .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_default();
     let meta = media.meta(next_path);
     let next_title = meta
         .map(|meta| meta.title.as_str())
         .filter(|title| !title.is_empty())
-        .map(display_text)
-        .map(|text| text.into_owned())
+        .map(str::to_string)
         .unwrap_or(name);
-    let next_artist = meta
-        .map(|meta| display_text(&meta.artist).into_owned())
-        .unwrap_or_default();
+    let next_artist = meta.map(|meta| meta.artist.clone()).unwrap_or_default();
     y += 30.0;
     painter.text(
         egui::pos2(text_x, y),
@@ -537,9 +565,9 @@ fn artwork_block(
     painter.text(
         egui::pos2(text_x + 44.0, y - 1.0),
         Align2::LEFT_TOP,
-        fit_text(
+        fit_display(
             painter,
-            label,
+            &label,
             theme::sans(11.5),
             secondary_ink,
             text_width - 44.0,
@@ -547,23 +575,20 @@ fn artwork_block(
         theme::sans(11.5),
         secondary_ink,
     );
-    let _ = callbacks;
 }
 
 fn technical_line(state: &PlaybackState, extension: &str) -> String {
-    let codec = state
+    // Only the selected track: falling back to the first would describe a
+    // track that is not playing when audio is disabled or not yet synced.
+    let track = state
         .audio_tracks
         .iter()
-        .find(|track| Some(track.id) == state.audio_id)
-        .or_else(|| state.audio_tracks.first())
+        .find(|track| Some(track.id) == state.audio_id);
+    let codec = track
         .map(|track| track.codec.trim().to_ascii_uppercase())
         .filter(|codec| !codec.is_empty())
         .unwrap_or_else(|| extension.to_string());
-    let channels = state
-        .audio_tracks
-        .iter()
-        .find(|track| Some(track.id) == state.audio_id)
-        .or_else(|| state.audio_tracks.first())
+    let channels = track
         .map(|track| track.channels)
         .filter(|channels| *channels > 0);
     match channels {
@@ -578,7 +603,7 @@ fn cover_tile(ui: &mut Ui, rect: Rect, cover: Artwork<'_>, extension: &str) {
         Artwork::Ready(texture) => entrance(
             ui,
             Id::unique("cerium-audio-cover-intro"),
-            &format!("{:?}", texture.id()),
+            entrance_key(texture.id()),
             0.3,
         ),
         _ => 1.0,
@@ -593,18 +618,21 @@ fn cover_tile(ui: &mut Ui, rect: Rect, cover: Artwork<'_>, extension: &str) {
     );
     match cover {
         Artwork::Ready(texture) => {
-            let mut painter = painter.clone();
-            painter.multiply_opacity(appear);
             let size = texture.size_vec2();
-            let settle = 1.0 + (1.0 - appear) * 0.02;
-            let scale = (rect.width() / size.x).min(rect.height() / size.y) * settle;
-            let fitted = Rect::from_center_size(rect.center(), size * scale);
-            painter.image(
-                texture.id(),
-                fitted,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            // A zero-sized texture or tile would make the scale inf/NaN.
+            if size.x > 0.0 && size.y > 0.0 && rect.width() > 0.0 && rect.height() > 0.0 {
+                let mut painter = painter.clone();
+                painter.multiply_opacity(appear);
+                let settle = 1.0 + (1.0 - appear) * 0.02;
+                let scale = (rect.width() / size.x).min(rect.height() / size.y) * settle;
+                let fitted = Rect::from_center_size(rect.center(), size * scale);
+                painter.image(
+                    texture.id(),
+                    fitted,
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         }
         Artwork::Loading => {
             painter.text(
@@ -662,14 +690,18 @@ fn transport(
     painter.text(
         egui::pos2(left, bottom - 47.0),
         Align2::LEFT_CENTER,
-        clock(state.position),
+        clock(if state.position.is_finite() {
+            state.position.max(0.0)
+        } else {
+            0.0
+        }),
         theme::mono(11.0),
         tertiary_ink,
     );
     painter.text(
         egui::pos2(right, bottom - 47.0),
         Align2::RIGHT_CENTER,
-        if state.duration > 0.0 {
+        if state.duration.is_finite() && state.duration > 0.0 {
             clock(state.duration)
         } else {
             "--:--".to_string()
@@ -918,6 +950,49 @@ fn draw_backdrop(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.rect_filled(front, 2.0, color);
 }
 
+fn queue_filter_id() -> Id {
+    Id::unique("cerium-audio-queue-filter")
+}
+
+fn queue_drag_id() -> Id {
+    Id::unique("cerium-audio-queue-drag")
+}
+
+/// One footer action row in the queue panel, in the panel's own grammar.
+/// These are the actions audio mode could not reach at all before: they
+/// existed only in the video playlist popup.
+fn queue_action(ui: &mut Ui, rect: Rect, label: &str) -> bool {
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("queue-action", label)),
+        Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hover = super::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        0.12,
+    );
+    if hover > 0.001 {
+        ui.painter()
+            .rect_filled(rect, 6.0, with_alpha(theme::raised(), hover));
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    controls::focus_ring(ui, &response, 6.0, 1.0);
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::sans(12.0),
+        theme::secondary(),
+    );
+    response.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn queue_panel(
     ui: &mut Ui,
     panel: Rect,
@@ -926,6 +1001,7 @@ fn queue_panel(
     playlist: &Playlist,
     media: &mut Media,
     callbacks: &mut UiCallbacks,
+    update_version: Option<&str>,
 ) {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -981,46 +1057,181 @@ fn queue_panel(
     controls::draw_close(child.painter(), close_rect.center(), theme::secondary());
     controls::focus_ring(&child, &close, 7.0, 1.0);
     if close.clicked() {
-        child.data_mut(|data| data.insert_temp(queue_open_id(), false));
+        child.data_mut(|data| {
+            data.insert_temp(queue_open_id(), false);
+            data.remove::<String>(queue_filter_id());
+            data.remove::<(usize, Option<usize>)>(queue_drag_id());
+        });
         return;
     }
 
-    let list = Rect::from_min_max(
-        egui::pos2(panel.left() + 6.0, panel.top() + 44.0),
-        egui::pos2(panel.right() - 6.0, panel.bottom() - 6.0),
-    );
-    let fresh = child.data(|data| data.get_temp::<bool>(queue_fresh_id()).unwrap_or(false));
-    let mut current_rect: Option<Rect> = None;
-    child.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("audio-queue-list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if playlist.is_empty() {
-                    ui.add_space(18.0);
-                    ui.label(
-                        egui::RichText::new("The queue is empty.")
-                            .font(theme::sans(12.0))
-                            .color(theme::tertiary()),
+    // Filter, in the same frame grammar as the video playlist popup.
+    let mut filter = child
+        .data(|data| data.get_temp::<String>(queue_filter_id()))
+        .unwrap_or_default();
+    let mut list_top = panel.top() + 44.0;
+    if !playlist.is_empty() {
+        let filter_rect = Rect::from_min_max(
+            egui::pos2(panel.left() + 12.0, panel.top() + 40.0),
+            egui::pos2(panel.right() - 12.0, panel.top() + 68.0),
+        );
+        child.scope_builder(egui::UiBuilder::new().max_rect(filter_rect), |ui| {
+            egui::Frame::new()
+                .fill(theme::sunken())
+                .stroke(Stroke::new(1.0, theme::hairline()))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut filter)
+                            .hint_text("Filter queue…")
+                            .frame(egui::Frame::NONE)
+                            .desired_width(f32::INFINITY),
                     );
-                    return;
+                });
+        });
+        child.data_mut(|data| data.insert_temp(queue_filter_id(), filter.clone()));
+        list_top = panel.top() + 76.0;
+    }
+    let query = filter.trim().to_lowercase();
+    let indices: Vec<usize> = playlist
+        .entries()
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| {
+            query.is_empty()
+                || path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_lowercase().contains(&query))
+                    .unwrap_or(false)
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    // Footer actions audio mode previously could not reach.
+    let mut actions: Vec<String> = Vec::new();
+    if !playlist.is_empty() {
+        actions.push("Export playlist…".to_string());
+    }
+    actions.push("Playback profiles…".to_string());
+    actions.push(
+        if cfg!(windows) {
+            "Choose default apps…"
+        } else {
+            "Set as default player…"
+        }
+        .to_string(),
+    );
+    if let Some(version) = update_version {
+        actions.push(format!("Update to v{version}…"));
+    }
+    let footer_height = actions.len() as f32 * 30.0 + 14.0;
+    let footer_top = panel.bottom() - footer_height;
+
+    let list = Rect::from_min_max(
+        egui::pos2(panel.left() + 6.0, list_top),
+        egui::pos2(panel.right() - 6.0, footer_top - 4.0),
+    );
+    if list.height() > 0.0 && list.width() > 0.0 {
+        if playlist.is_empty() || indices.is_empty() {
+            painter.text(
+                egui::pos2(list.left() + 10.0, list.top() + 18.0),
+                Align2::LEFT_CENTER,
+                if playlist.is_empty() {
+                    "The queue is empty."
+                } else {
+                    "No matches."
+                },
+                theme::sans(12.0),
+                theme::tertiary(),
+            );
+        } else {
+            let fresh = child.data(|data| data.get_temp::<bool>(queue_fresh_id()).unwrap_or(false));
+            let mut drag =
+                child.data(|data| data.get_temp::<(usize, Option<usize>)>(queue_drag_id()));
+            let mut drag_stopped = false;
+            let spacing = child.spacing().item_spacing.y;
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("audio-queue-list")
+                .auto_shrink([false, false]);
+            if fresh {
+                // Virtualised rows are not all laid out, so centre the
+                // current track by offset instead of scrolling to its rect.
+                if let Some(position) = indices.iter().position(|index| *index == playlist.index())
+                {
+                    let offset = position as f32 * (QUEUE_ROW + spacing) + QUEUE_ROW / 2.0
+                        - list.height() / 2.0;
+                    scroll = scroll.vertical_scroll_offset(offset.max(0.0));
                 }
-                for (index, path) in playlist.entries().iter().enumerate() {
-                    let row = queue_row(ui, index, path, state, playlist, media, callbacks);
-                    if index == playlist.index() {
-                        current_rect = Some(row);
+                child.data_mut(|data| data.insert_temp(queue_fresh_id(), false));
+            }
+            child.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                scroll.show_rows(ui, QUEUE_ROW, indices.len(), |ui, range| {
+                    for position in range {
+                        let index = indices[position];
+                        let path = playlist.entries()[index].as_path();
+                        queue_row(
+                            ui,
+                            index,
+                            path,
+                            state,
+                            playlist,
+                            media,
+                            callbacks,
+                            &mut drag,
+                            &mut drag_stopped,
+                        );
                     }
+                });
+            });
+            let released = child.input(|input| input.pointer.any_released());
+            if let Some((from, to)) = drag {
+                if drag_stopped || released {
+                    if let Some(to) = to {
+                        if from != to {
+                            (callbacks.on_playlist_move)(from, to);
+                        }
+                    }
+                    drag = None;
+                }
+            }
+            child.data_mut(|data| {
+                if let Some(value) = drag {
+                    data.insert_temp(queue_drag_id(), value);
+                } else {
+                    data.remove::<(usize, Option<usize>)>(queue_drag_id());
                 }
             });
-    });
-    if fresh {
-        if let Some(rect) = current_rect {
-            child.scroll_to_rect(rect, Some(Align::Center));
-            child.data_mut(|data| data.insert_temp(queue_fresh_id(), false));
+        }
+    }
+
+    painter.hline(
+        (panel.left() + 12.0)..=(panel.right() - 12.0),
+        footer_top,
+        Stroke::new(1.0, theme::hairline()),
+    );
+    for (row, label) in actions.iter().enumerate() {
+        let rect = Rect::from_min_max(
+            egui::pos2(panel.left() + 6.0, footer_top + 7.0 + row as f32 * 30.0),
+            egui::pos2(
+                panel.right() - 6.0,
+                footer_top + 7.0 + (row + 1) as f32 * 30.0,
+            ),
+        );
+        if queue_action(&mut child, rect, label) {
+            match label.as_str() {
+                "Export playlist…" => (callbacks.on_playlist_export)(),
+                "Playback profiles…" => (callbacks.on_profiles)(),
+                "Set as default player…" | "Choose default apps…" => {
+                    (callbacks.on_set_default)()
+                }
+                _ => (callbacks.on_install_update)(),
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn queue_row(
     ui: &mut Ui,
     index: usize,
@@ -1029,7 +1240,9 @@ fn queue_row(
     playlist: &Playlist,
     media: &mut Media,
     callbacks: &mut UiCallbacks,
-) -> Rect {
+    drag: &mut Option<(usize, Option<usize>)>,
+    drag_stopped: &mut bool,
+) {
     let current = index == playlist.index();
     if !current {
         media.request_meta(path);
@@ -1044,26 +1257,25 @@ fn queue_row(
     } else {
         media.meta(path).cloned()
     };
+    // Logical order; fit_display reorders at paint time so RTL titles
+    // truncate from their true end.
     let fallback = path
         .file_stem()
-        .and_then(|value| value.to_str())
-        .map(display_text)
-        .map(|text| text.into_owned())
+        .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_default();
     let title = meta
         .as_ref()
         .map(|meta| meta.title.as_str())
         .filter(|title| !title.is_empty())
-        .map(display_text)
-        .map(|text| text.into_owned())
+        .map(str::to_string)
         .unwrap_or(fallback);
     let artist = meta
         .as_ref()
-        .map(|meta| display_text(&meta.artist).into_owned())
+        .map(|meta| meta.artist.clone())
         .unwrap_or_default();
     let album = meta
         .as_ref()
-        .map(|meta| display_text(&meta.album).into_owned())
+        .map(|meta| meta.album.clone())
         .unwrap_or_default();
     let subtitle = if artist.is_empty() {
         album
@@ -1075,30 +1287,59 @@ fn queue_row(
     let duration = meta
         .as_ref()
         .map(|meta| meta.duration)
-        .filter(|duration| *duration > 0.0);
+        .filter(|duration| duration.is_finite() && *duration > 0.0);
 
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), QUEUE_ROW), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), QUEUE_ROW),
+        Sense::click_and_drag(),
+    );
+    let remove_rect = Rect::from_center_size(
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        Vec2::splat(24.0),
+    );
+    let remove = ui.interact(
+        remove_rect,
+        ui.scope_id().with(("queue-remove", index)),
+        Sense::click(),
+    );
     let label = if subtitle.is_empty() {
         title.clone()
     } else {
         format!("{title} · {subtitle}")
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    remove.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {title}"))
+    });
+    if response.drag_started() {
+        *drag = Some((index, Some(index)));
+    }
+    if let Some((from, _)) = *drag {
+        if ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| rect.contains(pos))
+        {
+            *drag = Some((from, Some(index)));
+        }
+    }
+    *drag_stopped |= response.drag_stopped();
+    let dragging = drag.is_some_and(|(from, _)| from == index);
     let hover = super::motion(
         ui.ctx(),
         response.id.with("hover"),
-        response.hovered(),
+        response.hovered() || remove.hovered(),
         0.12,
     );
     if hover > 0.001 {
         ui.painter()
             .rect_filled(rect, 6.0, with_alpha(theme::raised(), hover));
     }
-    if response.hovered() {
+    if response.hovered() || remove.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     controls::focus_ring(ui, &response, 6.0, 1.0);
+    controls::focus_ring(ui, &remove, 6.0, 1.0);
     let marker = super::motion(ui.ctx(), response.id.with("current"), current, 0.2);
     let painter = ui.painter();
     if marker > 0.001 {
@@ -1111,39 +1352,56 @@ fn queue_row(
             with_alpha(theme::accent(), marker),
         );
     }
+    if let Some((from, Some(to))) = *drag {
+        if to == index && from != index {
+            let y = if from > index {
+                rect.top()
+            } else {
+                rect.bottom()
+            };
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + 4.0, y),
+                    egui::pos2(rect.right() - 32.0, y),
+                ],
+                Stroke::new(2.0, theme::accent()),
+            );
+        }
+    }
     let text_left = rect.left() + 14.0;
     let duration_width = 48.0;
-    let text_right = rect.right() - 12.0 - duration_width;
+    let text_right = rect.right() - 32.0 - duration_width;
     let title_font = theme::sans(13.0);
+    let title_color = if dragging {
+        theme::tertiary()
+    } else if current {
+        theme::accent()
+    } else {
+        theme::foreground()
+    };
+    let fitted_title = fit_display(
+        painter,
+        &title,
+        title_font.clone(),
+        title_color,
+        text_right - text_left,
+    );
+    let truncated = fitted_title != display_text(&title).as_ref();
     painter.text(
         egui::pos2(text_left, rect.center().y - 9.0),
         Align2::LEFT_CENTER,
-        fit_text(
-            painter,
-            title,
-            title_font.clone(),
-            if current {
-                theme::accent()
-            } else {
-                theme::foreground()
-            },
-            text_right - text_left,
-        ),
+        fitted_title,
         title_font,
-        if current {
-            theme::accent()
-        } else {
-            theme::foreground()
-        },
+        title_color,
     );
     if !subtitle.is_empty() {
         let font = theme::sans(10.5);
         painter.text(
             egui::pos2(text_left, rect.center().y + 9.0),
             Align2::LEFT_CENTER,
-            fit_text(
+            fit_display(
                 painter,
-                short(&subtitle, 64),
+                &subtitle,
                 font.clone(),
                 theme::tertiary(),
                 text_right - text_left,
@@ -1154,17 +1412,27 @@ fn queue_row(
     }
     if let Some(duration) = duration {
         painter.text(
-            egui::pos2(rect.right() - 12.0, rect.center().y),
+            egui::pos2(rect.right() - 32.0, rect.center().y),
             Align2::RIGHT_CENTER,
             clock(duration),
             theme::mono(10.5),
             theme::tertiary(),
         );
     }
-    if response.clicked() {
+    // Always painted (quietly), so the click target is never invisible.
+    controls::draw_close(
+        painter,
+        remove_rect.center(),
+        with_alpha(theme::secondary(), 0.35 + 0.65 * hover),
+    );
+    if remove.clicked() {
+        (callbacks.on_playlist_remove)(index);
+    } else if response.clicked() {
         (callbacks.on_playlist_select)(index);
     }
-    rect
+    if truncated {
+        response.on_hover_text(label);
+    }
 }
 
 #[cfg(test)]
@@ -1190,18 +1458,46 @@ mod tests {
     }
 
     #[test]
+    fn cover_uv_survives_zero_and_non_finite_dimensions() {
+        let unit = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        for (texture, area) in [
+            (Vec2::ZERO, Vec2::splat(300.0)),
+            (Vec2::new(100.0, 0.0), Vec2::splat(300.0)),
+            (Vec2::splat(300.0), Vec2::ZERO),
+            (Vec2::new(f32::NAN, 100.0), Vec2::splat(300.0)),
+            (Vec2::splat(300.0), Vec2::new(f32::INFINITY, 300.0)),
+        ] {
+            assert_eq!(cover_uv(texture, area), unit, "{texture:?} into {area:?}");
+        }
+    }
+
+    #[test]
+    fn entrance_keys_are_stable_and_distinct() {
+        let path = std::path::Path::new("/music/song.flac");
+        assert_eq!(entrance_key(path), entrance_key(path));
+        assert_ne!(
+            entrance_key(path),
+            entrance_key(std::path::Path::new("/music/other.flac"))
+        );
+        assert_ne!(
+            entrance_key((Some(path), "Cover blur")),
+            entrance_key((Some(path), "Plain"))
+        );
+    }
+
+    #[test]
     fn mix_hits_both_ends() {
         let a = Color32::from_rgb(10, 20, 30);
         let b = Color32::from_rgb(200, 210, 220);
-        assert_eq!(mix(a, b, 0.0), a);
-        assert_eq!(mix(a, b, 1.0), b);
+        assert_eq!(theme::mix(a, b, 0.0), a);
+        assert_eq!(theme::mix(a, b, 1.0), b);
     }
 
     #[test]
     fn backdrop_ink_stays_readable_over_a_white_sleeve() {
         // The lightest backdrop the veil can produce: a white cover under it.
         for palette in &theme::PALETTES {
-            let surface = mix(palette.background, Color32::WHITE, 0.24);
+            let surface = theme::mix(palette.background, Color32::WHITE, 0.24);
             for role in [palette.secondary, palette.tertiary] {
                 let ink = readable_ink(role, surface);
                 let ratio = theme::contrast(ink, surface);

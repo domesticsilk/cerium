@@ -26,11 +26,15 @@ impl ShortcutEditor {
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if !self.open {
-            self.capturing = None;
-            self.error = None;
-            self.confirm_reset = false;
-            self.search.clear();
+            self.reset_on_close();
         }
+    }
+
+    fn reset_on_close(&mut self) {
+        self.capturing = None;
+        self.error = None;
+        self.confirm_reset = false;
+        self.search.clear();
     }
 
     pub fn reject(&mut self, message: String) {
@@ -59,6 +63,17 @@ impl ShortcutEditor {
             return None;
         }
         let mut edit = None;
+
+        // Clicking into the search field abandons capture instead of
+        // swallowing the keys typed into the search.
+        if self.capturing.is_some()
+            && self
+                .search_id
+                .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+        {
+            self.capturing = None;
+            self.error = None;
+        }
 
         if let Some(action) = self.capturing {
             enum Capture {
@@ -99,7 +114,19 @@ impl ShortcutEditor {
                     self.error = None;
                 }
                 Some(Capture::Clear) => edit = Some(ShortcutEdit::Clear(action)),
-                Some(Capture::Chord(chord)) => edit = Some(ShortcutEdit::Set(action, vec![chord])),
+                Some(Capture::Chord(chord)) => {
+                    // Keep existing chords; capturing adds one more binding
+                    // instead of silently replacing the rest.
+                    let mut chords = bindings
+                        .iter()
+                        .find(|(candidate, _)| *candidate == action)
+                        .map(|(_, chords)| chords.clone())
+                        .unwrap_or_default();
+                    if !chords.contains(&chord) {
+                        chords.push(chord);
+                    }
+                    edit = Some(ShortcutEdit::Set(action, chords));
+                }
                 None => {}
             }
         }
@@ -147,6 +174,7 @@ impl ShortcutEditor {
                     .max_height((ui.ctx().content_rect().height() - 170.0).clamp(120.0, 430.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        let mut any_shown = false;
                         for action in Action::ALL {
                             let chords = bindings
                                 .iter()
@@ -167,13 +195,15 @@ impl ShortcutEditor {
                             if !query.is_empty() && !text.contains(&query) {
                                 continue;
                             }
+                            any_shown = true;
                             ui.add_space(3.0);
                             ui.horizontal(|ui| {
+                                let label_width = (ui.available_width() * 0.42).clamp(110.0, 210.0);
                                 ui.allocate_ui_with_layout(
-                                    egui::Vec2::new(210.0, 24.0),
+                                    egui::Vec2::new(label_width, 24.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        ui.set_min_width(210.0);
+                                        ui.set_min_width(label_width);
                                         ui.label(
                                             RichText::new(action.label())
                                                 .font(theme::sans(12.0))
@@ -183,12 +213,14 @@ impl ShortcutEditor {
                                 );
                                 if self.capturing == Some(*action) {
                                     ui.label(
-                                        RichText::new(
-                                            "Press a key…  (Esc cancels, Backspace clears)",
-                                        )
-                                        .font(theme::sans(11.5))
-                                        .color(theme::accent()),
+                                        RichText::new("Press a key…")
+                                            .font(theme::sans(11.5))
+                                            .color(theme::accent()),
                                     );
+                                    if ui.small_button("Cancel").clicked() {
+                                        self.capturing = None;
+                                        self.error = None;
+                                    }
                                 } else {
                                     let label = if chords.is_empty() {
                                         "Unbound".to_string()
@@ -247,11 +279,22 @@ impl ShortcutEditor {
                                 }
                             });
                         }
+                        if !any_shown {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "No actions match “{}”.",
+                                    self.search.trim()
+                                ))
+                                .font(theme::sans(12.0))
+                                .color(theme::secondary()),
+                            );
+                        }
                     });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Esc always dismisses the current layer and cannot be reassigned.",
+                        "Esc always dismisses the current layer and cannot be reassigned. While capturing, Backspace clears the binding.",
                     )
                     .font(theme::sans(11.0))
                     .color(theme::tertiary()),
@@ -277,9 +320,7 @@ impl ShortcutEditor {
             });
         if modal.should_close() {
             self.open = false;
-            self.capturing = None;
-            self.confirm_reset = false;
-            self.search.clear();
+            self.reset_on_close();
         }
         edit
     }

@@ -153,7 +153,24 @@ pub const PALETTES: [Palette; 6] = [
 ];
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-static CUSTOM_ACCENT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The resolved accent colours, packed as RGB. A custom accent is lightened
+/// until readable in `set_theme` (an iterative contrast search), so the
+/// per-frame getters below only unpack; they must never recompute it.
+/// Initialised to the Cerium palette so the getters are correct before the
+/// first `set_theme` call.
+static ACCENT: AtomicU32 = AtomicU32::new(0xD9_A4_41);
+static ACCENT_HOVER: AtomicU32 = AtomicU32::new(0xE4_B4_5C);
+static ACCENT_PRESSED: AtomicU32 = AtomicU32::new(0x00C4_9132);
+static ACCENT_SOFT: AtomicU32 = AtomicU32::new(0x2A_21_13);
+
+fn pack(color: Color32) -> u32 {
+    (color.r() as u32) << 16 | (color.g() as u32) << 8 | color.b() as u32
+}
+
+fn unpack(packed: u32) -> Color32 {
+    Color32::from_rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8)
+}
 
 fn active() -> &'static Palette {
     &PALETTES[ACTIVE.load(Ordering::Relaxed).min(PALETTES.len() - 1)]
@@ -165,19 +182,21 @@ pub fn set_theme(theme: Theme, custom_accent: Option<&str>) {
         .iter()
         .position(|palette| palette.theme == theme)
         .unwrap_or(0);
+    let palette = &PALETTES[index];
+    let (accent, hover, pressed, soft) =
+        resolve_accents(palette, custom_accent.and_then(parse_hex));
+    ACCENT.store(pack(accent), Ordering::Relaxed);
+    ACCENT_HOVER.store(pack(hover), Ordering::Relaxed);
+    ACCENT_PRESSED.store(pack(pressed), Ordering::Relaxed);
+    ACCENT_SOFT.store(pack(soft), Ordering::Relaxed);
     ACTIVE.store(index, Ordering::Relaxed);
-    let packed = custom_accent
-        .and_then(parse_hex)
-        .map(|color| (color.r() as u32) << 16 | (color.g() as u32) << 8 | color.b() as u32)
-        .unwrap_or(u32::MAX);
-    CUSTOM_ACCENT.store(packed, Ordering::Relaxed);
 }
 
 pub fn parse_hex(value: &str) -> Option<Color32> {
     Color32::from_hex(value.trim()).ok()
 }
 
-fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+pub(crate) fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
     let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
     Color32::from_rgb(
         blend(from.r(), to.r()),
@@ -198,10 +217,30 @@ fn readable_on(palette: &Palette, color: Color32) -> Color32 {
     color
 }
 
-fn custom_accent() -> Option<Color32> {
-    let packed = CUSTOM_ACCENT.load(Ordering::Relaxed);
-    (packed != u32::MAX)
-        .then(|| Color32::from_rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8))
+/// Accent, hover, pressed and soft for a palette, deriving all four from a
+/// custom accent when one is set. Pure, so it is testable without the
+/// global theme state the getters read.
+fn resolve_accents(
+    palette: &Palette,
+    custom: Option<Color32>,
+) -> (Color32, Color32, Color32, Color32) {
+    match custom {
+        Some(color) => {
+            let accent = readable_on(palette, color);
+            (
+                accent,
+                mix(accent, Color32::WHITE, 0.12),
+                mix(accent, Color32::BLACK, 0.12),
+                mix(accent, palette.background, 0.85),
+            )
+        }
+        None => (
+            palette.accent,
+            palette.accent_hover,
+            palette.accent_pressed,
+            palette.accent_soft,
+        ),
+    }
 }
 
 /// Window background and default letterbox.
@@ -243,32 +282,21 @@ pub fn hairline_strong() -> Color32 {
 }
 
 /// The only chromatic colour in the interface: state, playhead, focus.
+/// Resolved (including custom-accent lightening) in `set_theme`.
 pub fn accent() -> Color32 {
-    match custom_accent() {
-        Some(color) => readable_on(active(), color),
-        None => active().accent,
-    }
+    unpack(ACCENT.load(Ordering::Relaxed))
 }
 
 pub fn accent_hover() -> Color32 {
-    match custom_accent() {
-        Some(color) => mix(readable_on(active(), color), Color32::WHITE, 0.12),
-        None => active().accent_hover,
-    }
+    unpack(ACCENT_HOVER.load(Ordering::Relaxed))
 }
 
 pub fn accent_pressed() -> Color32 {
-    match custom_accent() {
-        Some(color) => mix(readable_on(active(), color), Color32::BLACK, 0.12),
-        None => active().accent_pressed,
-    }
+    unpack(ACCENT_PRESSED.load(Ordering::Relaxed))
 }
 
 pub fn accent_soft() -> Color32 {
-    match custom_accent() {
-        Some(color) => mix(readable_on(active(), color), active().background, 0.85),
-        None => active().accent_soft,
-    }
+    unpack(ACCENT_SOFT.load(Ordering::Relaxed))
 }
 
 /// Errors and destructive actions only.
@@ -349,35 +377,35 @@ fn font_definitions() -> FontDefinitions {
         .insert(PERSIAN_SEMIBOLD.into(), font(PERSIAN_SEMIBOLD_BYTES));
     fonts.font_data.insert(MONO.into(), font(MONO_REGULAR));
 
-    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
-    proportional.insert(0, SANS.into());
-    proportional.insert(1, PERSIAN.into());
-
-    let fallback: Vec<String> = fonts
+    // egui's bundled faces stay as the tail fallback for missing glyphs;
+    // every family is built explicitly rather than by index assignment, so
+    // a change in egui's defaults cannot panic or silently reorder ours.
+    let bundled = fonts
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
+    let chain = |head: &[&str]| -> Vec<String> {
+        head.iter()
+            .map(|name| name.to_string())
+            .chain(bundled.iter().cloned())
+            .collect()
+    };
+    fonts
+        .families
+        .insert(FontFamily::Proportional, chain(&[SANS, PERSIAN]));
     for family in [SEMIBOLD, DISPLAY] {
-        fonts
-            .families
-            .insert(FontFamily::Name(family.into()), fallback.clone());
+        fonts.families.insert(
+            FontFamily::Name(family.into()),
+            chain(&["cerium-sans-semibold", PERSIAN_SEMIBOLD, SANS, PERSIAN]),
+        );
     }
-    if let Some(family) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
-        family[0] = "cerium-sans-semibold".to_string();
-        family[1] = PERSIAN_SEMIBOLD.to_string();
-    }
-    if let Some(family) = fonts.families.get_mut(&FontFamily::Name(DISPLAY.into())) {
-        family[0] = "cerium-sans-semibold".to_string();
-        family[1] = PERSIAN_SEMIBOLD.to_string();
-    }
-    let mut mono = fallback;
-    mono.insert(0, MONO.to_string());
-    fonts.families.insert(FontFamily::Name(MONO.into()), mono);
-    if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
-        family.insert(0, MONO.into());
-        family.insert(1, PERSIAN.into());
-    }
+    fonts
+        .families
+        .insert(FontFamily::Name(MONO.into()), chain(&[MONO, SANS, PERSIAN]));
+    fonts
+        .families
+        .insert(FontFamily::Monospace, chain(&[MONO, PERSIAN]));
     fonts
 }
 
@@ -506,6 +534,51 @@ mod tests {
                 palette.name,
                 contrast(adjusted, palette.surface)
             );
+        }
+    }
+
+    #[test]
+    fn accent_packing_round_trips() {
+        for color in [
+            Color32::from_rgb(0, 0, 0),
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(217, 164, 65),
+        ] {
+            assert_eq!(unpack(pack(color)), color);
+        }
+    }
+
+    #[test]
+    fn resolved_accents_match_the_palette_without_a_custom_accent() {
+        for palette in PALETTES {
+            assert_eq!(
+                resolve_accents(&palette, None),
+                (
+                    palette.accent,
+                    palette.accent_hover,
+                    palette.accent_pressed,
+                    palette.accent_soft
+                ),
+                "{}",
+                palette.name
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_custom_accent_is_readable_and_derives_its_states() {
+        for palette in PALETTES {
+            let (accent, hover, pressed, soft) =
+                resolve_accents(&palette, Some(Color32::from_rgb(20, 20, 120)));
+            assert!(
+                contrast(accent, palette.background) >= 4.5,
+                "{}",
+                palette.name
+            );
+            assert!(contrast(accent, palette.surface) >= 4.5, "{}", palette.name);
+            assert_ne!(hover, accent, "{}", palette.name);
+            assert_ne!(pressed, accent, "{}", palette.name);
+            assert_ne!(soft, accent, "{}", palette.name);
         }
     }
 

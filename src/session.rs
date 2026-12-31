@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -10,6 +10,9 @@ use crate::settings::store::write_atomic;
 pub const SESSION_SCHEMA_VERSION: u32 = 1;
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const SESSION_MAX_BYTES: usize = 1024 * 1024;
+const MAX_RESUME_ENTRIES: usize = 500;
+const MAX_SYNC_ENTRIES: usize = 500;
+const MAX_RECENT_ENTRIES: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -51,12 +54,33 @@ pub struct RecentFile {
     pub duration: Option<f64>,
 }
 
+/// Canonical path as stored in the session. On Windows `canonicalize`
+/// returns a `\\?\` verbatim path; strip it so recents, resume keys and the
+/// player all see the ordinary `C:\...` spelling.
+fn path_key(canonical: &Path) -> String {
+    let text = canonical.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.into_owned()
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
 impl RecentFile {
     pub fn from_path(path: &Path) -> io::Result<Self> {
         let canonical = std::fs::canonicalize(path)?;
         let metadata = std::fs::metadata(&canonical)?;
         Ok(Self {
-            path: canonical.to_string_lossy().into_owned(),
+            path: path_key(&canonical),
             size: metadata.len(),
             modified: modified_secs(&metadata),
             duration: None,
@@ -71,6 +95,10 @@ pub struct ResumeEntry {
     pub modified: Option<u64>,
     #[serde(default)]
     pub duration: Option<f64>,
+    /// When this entry was last written; the oldest entries are evicted
+    /// first once the map hits its cap. Zero for pre-cap session files.
+    #[serde(default)]
+    pub last_used: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +107,8 @@ pub struct SyncEntry {
     pub sub_delay: f64,
     pub size: u64,
     pub modified: Option<u64>,
+    #[serde(default)]
+    pub last_used: u64,
 }
 
 fn modified_secs(metadata: &std::fs::Metadata) -> Option<u64> {
@@ -126,7 +156,7 @@ pub const MAX_SYNC_DELAY: f64 = 10.0;
 
 /// `+0.2 s`, `-0.1 s`, or `0.0 s`.
 pub fn format_delay(seconds: f64) -> String {
-    if seconds.abs() < 0.05 {
+    if !seconds.is_finite() || seconds.abs() < 0.05 {
         "0.0 s".to_string()
     } else {
         format!("{seconds:+.1} s")
@@ -158,19 +188,121 @@ pub fn geometry_from(
     }
 }
 
+fn read_capped(path: &Path) -> Result<Option<String>, String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(SESSION_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() > SESSION_MAX_BYTES {
+        return Err(format!("{} is larger than 1 MiB", path.display()));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| format!("{} is not valid UTF-8", path.display()))
+}
+
+/// Keep the first unusable session file as `<name>.corrupt`; never overwrite
+/// an earlier preserved copy.
+fn preserve_corrupt(path: &Path) {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".corrupt");
+    let backup = PathBuf::from(backup);
+    if backup.exists() {
+        return;
+    }
+    match std::fs::copy(path, &backup) {
+        Ok(_) => log::warn!(
+            "session: preserved the unusable file as {}",
+            backup.display()
+        ),
+        Err(error) => log::warn!("session: could not preserve {}: {error}", path.display()),
+    }
+}
+
+fn evict_oldest<T>(map: &mut BTreeMap<String, T>, cap: usize, last_used: impl Fn(&T) -> u64) {
+    while map.len() > cap {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, entry)| last_used(entry))
+            .map(|(key, _)| key.clone());
+        match oldest {
+            Some(key) => {
+                map.remove(&key);
+            }
+            None => break,
+        }
+    }
+}
+
 impl Session {
-    /// Missing or corrupt session state starts empty; it is not an error.
+    /// Missing session state starts empty. A corrupt, oversized or
+    /// newer-version file also starts empty, but the original is preserved
+    /// beside it as `.corrupt` first so the next save cannot destroy it.
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let text = match read_capped(path) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Self::default(),
+            Err(reason) => {
+                log::warn!("session: {reason}; starting empty");
+                preserve_corrupt(path);
+                return Self::default();
+            }
         };
-        if text.len() > SESSION_MAX_BYTES {
-            return Self::default();
-        }
         match toml::from_str::<Session>(&text) {
-            Ok(session) if session.schema_version <= SESSION_SCHEMA_VERSION => session,
-            _ => Self::default(),
+            Ok(mut session) if session.schema_version <= SESSION_SCHEMA_VERSION => {
+                session.sanitize();
+                session
+            }
+            Ok(session) => {
+                log::warn!(
+                    "session: version {} is newer than supported {SESSION_SCHEMA_VERSION}; starting empty",
+                    session.schema_version
+                );
+                preserve_corrupt(path);
+                Self::default()
+            }
+            Err(error) => {
+                log::warn!(
+                    "session: could not parse {}: {error}; starting empty",
+                    path.display()
+                );
+                preserve_corrupt(path);
+                Self::default()
+            }
         }
+    }
+
+    /// Bound every collection and drop non-finite numbers, so a hand-edited
+    /// or long-lived session can never grow past the load cap and wipe
+    /// itself on the next start.
+    fn sanitize(&mut self) {
+        for entry in &mut self.recent {
+            entry.duration = entry
+                .duration
+                .filter(|duration| duration.is_finite() && *duration > 0.0);
+        }
+        self.recent.truncate(MAX_RECENT_ENTRIES);
+        self.resume.retain(|_, entry| {
+            entry.position.is_finite()
+                && entry.position > 0.0
+                && entry
+                    .duration
+                    .is_none_or(|duration| duration.is_finite() && duration > 0.0)
+        });
+        evict_oldest(&mut self.resume, MAX_RESUME_ENTRIES, |entry| {
+            entry.last_used
+        });
+        for entry in self.sync.values_mut() {
+            entry.audio_delay = clamp_delay(entry.audio_delay);
+            entry.sub_delay = clamp_delay(entry.sub_delay);
+        }
+        evict_oldest(&mut self.sync, MAX_SYNC_ENTRIES, |entry| entry.last_used);
     }
 
     pub fn set_playlist(&mut self, paths: &[PathBuf], index: usize) {
@@ -187,6 +319,7 @@ impl Session {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let mut session = self.clone();
+        session.sanitize();
         session.schema_version = SESSION_SCHEMA_VERSION;
         let text = toml::to_string_pretty(&session).map_err(io::Error::other)?;
         write_atomic(path, text.as_bytes())
@@ -199,7 +332,7 @@ impl Session {
         limit: usize,
     ) -> io::Result<()> {
         let mut recent = RecentFile::from_path(path)?;
-        recent.duration = duration;
+        recent.duration = duration.filter(|value| value.is_finite() && *value > 0.0);
         self.recent.retain(|entry| entry.path != recent.path);
         self.recent.insert(0, recent);
         self.recent.truncate(limit);
@@ -212,14 +345,18 @@ impl Session {
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return;
         };
-        let key = canonical.to_string_lossy().into_owned();
+        let key = path_key(&canonical);
         let Ok(metadata) = std::fs::metadata(&canonical) else {
             self.resume.remove(&key);
             return;
         };
         let long_enough = min_seconds == 0 || duration >= f64::from(min_seconds);
-        let worth_resuming =
-            duration > 0.0 && position > 0.0 && long_enough && position < duration - 5.0;
+        let worth_resuming = duration.is_finite()
+            && position.is_finite()
+            && duration > 0.0
+            && position > 0.0
+            && long_enough
+            && position < duration - 5.0;
         if !worth_resuming {
             self.resume.remove(&key);
             return;
@@ -231,22 +368,29 @@ impl Session {
                 size: metadata.len(),
                 modified: modified_secs(&metadata),
                 duration: Some(duration),
+                last_used: now_secs(),
             },
         );
+        evict_oldest(&mut self.resume, MAX_RESUME_ENTRIES, |entry| {
+            entry.last_used
+        });
     }
 
     /// The saved position, only when the file still has the same size and
     /// modification time.
     pub fn resume_position(&self, path: &Path) -> Option<f64> {
         let canonical = std::fs::canonicalize(path).ok()?;
-        let entry = self.resume.get(canonical.to_string_lossy().as_ref())?;
+        let entry = self.resume.get(&path_key(&canonical))?;
         let metadata = std::fs::metadata(&canonical).ok()?;
         if entry.size != metadata.len() || entry.modified != modified_secs(&metadata) {
             return None;
         }
+        if !entry.position.is_finite() || entry.position <= 0.0 {
+            return None;
+        }
         if entry
             .duration
-            .is_some_and(|duration| entry.position >= duration - 5.0)
+            .is_some_and(|duration| !duration.is_finite() || entry.position >= duration - 5.0)
         {
             return None;
         }
@@ -258,8 +402,9 @@ impl Session {
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return;
         };
-        let key = canonical.to_string_lossy().into_owned();
-        if audio_delay.abs() < 0.001 && sub_delay.abs() < 0.001 {
+        let key = path_key(&canonical);
+        // Non-finite delays clamp to zero below, so they count as "no delay".
+        if clamp_delay(audio_delay).abs() < 0.001 && clamp_delay(sub_delay).abs() < 0.001 {
             self.sync.remove(&key);
             return;
         }
@@ -267,10 +412,6 @@ impl Session {
             self.sync.remove(&key);
             return;
         };
-        const MAX_ENTRIES: usize = 500;
-        if self.sync.len() >= MAX_ENTRIES && !self.sync.contains_key(&key) {
-            self.sync.pop_first();
-        }
         self.sync.insert(
             key,
             SyncEntry {
@@ -278,15 +419,17 @@ impl Session {
                 sub_delay: clamp_delay(sub_delay),
                 size: metadata.len(),
                 modified: modified_secs(&metadata),
+                last_used: now_secs(),
             },
         );
+        evict_oldest(&mut self.sync, MAX_SYNC_ENTRIES, |entry| entry.last_used);
     }
 
     pub fn sync_for(&self, path: &Path) -> (f64, f64) {
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return (0.0, 0.0);
         };
-        let Some(entry) = self.sync.get(canonical.to_string_lossy().as_ref()) else {
+        let Some(entry) = self.sync.get(&path_key(&canonical)) else {
             return (0.0, 0.0);
         };
         let Ok(metadata) = std::fs::metadata(&canonical) else {
@@ -364,6 +507,7 @@ mod tests {
                 size: 1234,
                 modified: Some(99),
                 duration: Some(90.0),
+                last_used: 7,
             },
         );
         session.playlist = vec!["/media/clip.mkv".to_string()];
@@ -420,13 +564,7 @@ mod tests {
         let path = dir.path().join("clip.mkv");
         std::fs::write(&path, b"0123456789").unwrap();
         let recent = RecentFile::from_path(&path).unwrap();
-        assert_eq!(
-            recent.path,
-            std::fs::canonicalize(&path)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        );
+        assert_eq!(recent.path, canonical(&path));
         assert_eq!(recent.size, 10);
         assert!(recent.modified.is_some());
     }
@@ -438,10 +576,7 @@ mod tests {
     }
 
     fn canonical(path: &Path) -> String {
-        std::fs::canonicalize(path)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
+        path_key(&std::fs::canonicalize(path).unwrap())
     }
 
     #[test]
@@ -627,6 +762,67 @@ mod tests {
         let geometry = geometry_from((1000.0, 700.0), None, false);
         assert_eq!((geometry.x, geometry.y), (0, 0));
         assert!(!geometry.maximized);
+    }
+
+    #[test]
+    fn resume_rejects_non_finite_values() {
+        let dir = tempdir().unwrap();
+        let path = file(dir.path(), "clip.mkv", b"0123456789");
+        let mut session = Session::default();
+        session.update_resume(&path, 20.0, f64::INFINITY, 0);
+        assert_eq!(session.resume_position(&path), None);
+        session.update_resume(&path, f64::NAN, 90.0, 0);
+        assert_eq!(session.resume_position(&path), None);
+        session.update_resume(&path, -5.0, 90.0, 0);
+        assert_eq!(session.resume_position(&path), None);
+        assert_eq!(format_delay(f64::NAN), "0.0 s");
+    }
+
+    #[test]
+    fn corrupt_session_is_preserved_beside_the_original() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        std::fs::write(&path, "not toml [[[\n").unwrap();
+        assert_eq!(Session::load(&path), Session::default());
+        let backup = dir.path().join("session.toml.corrupt");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "not toml [[[\n");
+        // A second corrupt file does not overwrite the first preserved copy.
+        std::fs::write(&path, "still bad [[[").unwrap();
+        assert_eq!(Session::load(&path), Session::default());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "not toml [[[\n");
+    }
+
+    #[test]
+    fn oversized_session_is_rejected_without_reading_it_all() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.toml");
+        std::fs::write(&path, vec![b'a'; SESSION_MAX_BYTES + 1]).unwrap();
+        assert_eq!(Session::load(&path), Session::default());
+        assert!(dir.path().join("session.toml.corrupt").exists());
+    }
+
+    #[test]
+    fn eviction_drops_the_oldest_entries_not_the_first_paths() {
+        let mut session = Session::default();
+        for index in 0..(MAX_SYNC_ENTRIES + 2) {
+            session.sync.insert(
+                format!("/media/{index:04}.mkv"),
+                SyncEntry {
+                    audio_delay: 0.1,
+                    sub_delay: 0.0,
+                    size: 1,
+                    modified: None,
+                    // The lexicographically last paths are the oldest.
+                    last_used: (MAX_SYNC_ENTRIES + 2 - index) as u64,
+                },
+            );
+        }
+        session.sanitize();
+        assert_eq!(session.sync.len(), MAX_SYNC_ENTRIES);
+        assert!(session.sync.contains_key("/media/0000.mkv"));
+        assert!(!session
+            .sync
+            .contains_key(&format!("/media/{:04}.mkv", MAX_SYNC_ENTRIES + 1)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,24 @@ pub struct RenderSession {
     stats: Mutex<RenderStats>,
     thread: ThreadId,
     last_render_log: Mutex<Option<Instant>>,
+    /// Consecutive render failures and when the next retry is allowed;
+    /// a persistent error must not spin render() on every repaint.
+    render_failure_streak: Mutex<u32>,
+    render_retry_after: Mutex<Option<Instant>>,
+    /// Size whose framebuffer creation last failed, with the same backoff.
+    target_failed_size: Mutex<Option<(i32, i32)>>,
+}
+
+/// Lock, recovering from poisoning: a panic elsewhere must not strand the
+/// render context and player in the wrong drop order.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Retry delay after `streak` consecutive render failures.
+fn render_backoff(streak: u32) -> Duration {
+    let shift = streak.saturating_sub(1).min(5);
+    Duration::from_millis((100u64 << shift).min(2_000))
 }
 
 // SAFETY: the only non-Send/Sync field is the libmpv render context. This type
@@ -164,6 +182,9 @@ impl RenderSession {
             stats: Mutex::new(RenderStats::default()),
             thread: std::thread::current().id(),
             last_render_log: Mutex::new(None),
+            render_failure_streak: Mutex::new(0),
+            render_retry_after: Mutex::new(None),
+            target_failed_size: Mutex::new(None),
         }))
     }
 
@@ -176,15 +197,12 @@ impl RenderSession {
     }
 
     pub fn stats(&self) -> RenderStats {
-        self.stats
-            .lock()
-            .map(|stats| stats.clone())
-            .unwrap_or_default()
+        lock(&self.stats).clone()
     }
 
     /// Run a command on the player. Returns `None` after shutdown.
     pub fn with_player<R>(&self, f: impl FnOnce(&mut Player) -> R) -> Option<R> {
-        let mut guard = self.player.lock().ok()?;
+        let mut guard = lock(&self.player);
         guard.as_mut().map(f)
     }
 
@@ -246,24 +264,48 @@ impl RenderSession {
         };
 
         let gl = painter.gl();
+        let backed_off =
+            lock(&self.render_retry_after).is_some_and(|retry_after| Instant::now() < retry_after);
         if self.take_render_request(recreated) {
-            unsafe {
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-                gl.viewport(0, 0, width, height);
-                // mpv leaves alpha undefined outside the video; start opaque.
-                gl.clear_color(0.0, 0.0, 0.0, 1.0);
-                gl.clear(glow::COLOR_BUFFER_BIT);
-            }
-            let result = context.render::<ProcAddress>(native, width, height, true);
-            match result {
-                Ok(()) => {
-                    if let Ok(mut stats) = self.stats.lock() {
-                        stats.frames += 1;
+            if backed_off && !recreated {
+                // Persistent failure: keep the last frame and retry after
+                // the backoff instead of clearing to black and spinning.
+                self.frame_pending.store(true, Ordering::Release);
+            } else {
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                    gl.viewport(0, 0, width, height);
+                    // The clear must cover the whole offscreen target, not
+                    // just egui's clip rect.
+                    let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+                    if scissor {
+                        gl.disable(glow::SCISSOR_TEST);
+                    }
+                    // mpv leaves alpha undefined outside the video; start opaque.
+                    gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                    gl.clear(glow::COLOR_BUFFER_BIT);
+                    if scissor {
+                        gl.enable(glow::SCISSOR_TEST);
                     }
                 }
-                Err(error) => {
-                    self.frame_pending.store(true, Ordering::Release);
-                    self.record_render_error(error.to_string());
+                let result = context.render::<ProcAddress>(native, width, height, true);
+                match result {
+                    Ok(()) => {
+                        *lock(&self.render_failure_streak) = 0;
+                        *lock(&self.render_retry_after) = None;
+                        lock(&self.stats).frames += 1;
+                    }
+                    Err(error) => {
+                        self.frame_pending.store(true, Ordering::Release);
+                        let streak = {
+                            let mut streak = lock(&self.render_failure_streak);
+                            *streak = streak.saturating_add(1);
+                            *streak
+                        };
+                        *lock(&self.render_retry_after) =
+                            Some(Instant::now() + render_backoff(streak));
+                        self.record_render_error(error.to_string());
+                    }
                 }
             }
         }
@@ -290,9 +332,7 @@ impl RenderSession {
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.color_mask(true, true, true, true);
         }
-        if let Ok(mut stats) = self.stats.lock() {
-            stats.paint_micros += paint_start.elapsed().as_micros() as u64;
-        }
+        lock(&self.stats).paint_micros += paint_start.elapsed().as_micros() as u64;
     }
 
     fn record_render_error(&self, message: String) {
@@ -303,7 +343,8 @@ impl RenderSession {
                 *last = Some(Instant::now());
             }
         }
-        if let Ok(mut stats) = self.stats.lock() {
+        {
+            let mut stats = lock(&self.stats);
             stats.failures += 1;
             stats.last_error = Some(message.clone());
         }
@@ -318,6 +359,12 @@ impl RenderSession {
         width: i32,
         height: i32,
     ) -> Option<(glow::Framebuffer, i32, bool)> {
+        if *lock(&self.target_failed_size) == Some((width, height))
+            && lock(&self.render_retry_after)
+                .is_some_and(|retry_after| Instant::now() < retry_after)
+        {
+            return None;
+        }
         let mut slot = self.target.lock().ok()?;
         if let Some(target) = slot.as_ref() {
             if target.size == (width, height) {
@@ -356,7 +403,17 @@ impl RenderSession {
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            let framebuffer = gl.create_framebuffer().ok()?;
+            let framebuffer = match gl.create_framebuffer() {
+                Ok(framebuffer) => framebuffer,
+                Err(_) => {
+                    // Do not leak the texture allocated above.
+                    gl.bind_texture(glow::TEXTURE_2D, None);
+                    gl.delete_texture(texture);
+                    drop(slot);
+                    self.note_target_failure(width, height);
+                    return None;
+                }
+            };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -365,10 +422,22 @@ impl RenderSession {
                 Some(texture),
                 0,
             );
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                log::error!("offscreen framebuffer incomplete at {width}x{height}");
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.delete_framebuffer(framebuffer);
+                gl.delete_texture(texture);
+                drop(slot);
+                self.note_target_failure(width, height);
+                return None;
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
             (framebuffer, texture)
         };
 
+        *lock(&self.target_failed_size) = None;
         *slot = Some(Target {
             framebuffer,
             native: framebuffer.0.get() as i32,
@@ -376,6 +445,11 @@ impl RenderSession {
             size: (width, height),
         });
         Some((framebuffer, framebuffer.0.get() as i32, true))
+    }
+
+    fn note_target_failure(&self, width: i32, height: i32) {
+        *lock(&self.target_failed_size) = Some((width, height));
+        *lock(&self.render_retry_after) = Some(Instant::now() + Duration::from_secs(2));
     }
 
     /// Free the render context and the player, on the GL thread.
@@ -396,59 +470,59 @@ impl RenderSession {
             return;
         };
 
-        // 1. Render context before the core.
-        let context = self.context.lock().ok().and_then(|mut slot| slot.take());
+        // 1. Render context before the core. Poisoned mutexes are
+        // recovered: dropping the player first would free the mpv handle
+        // under a live render context.
+        let context = lock(&self.context).take();
         drop(context);
 
         // 2. GL target.
-        if let Ok(mut target) = self.target.lock() {
-            if let Some(target) = target.take() {
-                unsafe {
-                    gl.delete_framebuffer(target.framebuffer);
-                    gl.delete_texture(target.texture);
-                }
+        if let Some(target) = lock(&self.target).take() {
+            unsafe {
+                gl.delete_framebuffer(target.framebuffer);
+                gl.delete_texture(target.texture);
             }
         }
 
         // 3. Core.
-        if let Ok(mut player) = self.player.lock() {
-            player.take();
-        }
+        let _player = lock(&self.player).take();
         log::debug!("render session shut down");
     }
 
     fn leak_context_and_player(&self) {
-        if let Ok(mut context) = self.context.lock() {
-            if let Some(context) = context.take() {
-                std::mem::forget(context);
-            }
+        if let Some(context) = lock(&self.context).take() {
+            std::mem::forget(context);
         }
-        if let Ok(mut target) = self.target.lock() {
-            target.take();
-        }
-        if let Ok(mut player) = self.player.lock() {
-            if let Some(player) = player.take() {
-                std::mem::forget(player);
-            }
+        let _target = lock(&self.target).take();
+        if let Some(player) = lock(&self.player).take() {
+            std::mem::forget(player);
         }
     }
 }
 
 impl Drop for RenderSession {
     fn drop(&mut self) {
-        if self.shutdown.load(Ordering::Acquire) {
-            return;
+        // Even after shutdown, anything still held (a poisoned mutex once
+        // stranded the context here) leaks rather than dropping the player
+        // before the render context.
+        let context = self
+            .context
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        let player = self
+            .player
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if context.is_some() || player.is_some() {
+            log::warn!("render session dropped with live resources; leaking");
         }
-        log::warn!("render session dropped without shutdown; leaking");
-        if let Ok(context) = self.context.get_mut() {
-            if let Some(context) = context.take() {
-                std::mem::forget(context);
-            }
+        if let Some(context) = context {
+            std::mem::forget(context);
         }
-        if let Ok(player) = self.player.get_mut() {
-            if let Some(player) = player.take() {
-                std::mem::forget(player);
-            }
+        if let Some(player) = player {
+            std::mem::forget(player);
         }
     }
 }
@@ -476,6 +550,9 @@ impl RenderSession {
             stats: Mutex::new(RenderStats::default()),
             thread: std::thread::current().id(),
             last_render_log: Mutex::new(None),
+            render_failure_streak: Mutex::new(0),
+            render_retry_after: Mutex::new(None),
+            target_failed_size: Mutex::new(None),
         })
     }
 }
@@ -522,6 +599,29 @@ mod tests {
         session.shutdown(None);
         assert!(!session.is_live());
         session.shutdown(None);
+        assert!(session.with_player(|_| ()).is_none());
+    }
+
+    #[test]
+    fn render_backoff_grows_and_caps() {
+        assert_eq!(render_backoff(1), Duration::from_millis(100));
+        assert_eq!(render_backoff(2), Duration::from_millis(200));
+        assert_eq!(render_backoff(5), Duration::from_millis(1600));
+        assert_eq!(render_backoff(50), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn shutdown_recovers_from_a_poisoned_context_mutex() {
+        let session = RenderSession::test_stub();
+        let poisoner = Arc::clone(&session);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.context.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(session.context.is_poisoned());
+        session.shutdown(None);
+        assert!(!session.is_live());
         assert!(session.with_player(|_| ()).is_none());
     }
 

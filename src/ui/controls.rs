@@ -112,6 +112,7 @@ pub fn center_transport(
             if playing { "Pause" } else { "Play" },
         )
     });
+    focus_ring(ui, &response, 16.0, opacity);
     let clicked = response.clicked();
     response.on_hover_text(if playing { "Pause" } else { "Play" });
     if clicked {
@@ -149,7 +150,29 @@ pub fn bottom_bar(
     );
     seek_bar(ui, track, state, opacity, callbacks, thumbnails);
 
-    let current = clock(state.position);
+    // Reserve the right-hand controls first so the time readout and chapter
+    // title can shrink or drop pieces instead of painting under them.
+    let show_audio = !state.audio_tracks.is_empty() && area.width() >= 560.0;
+    let show_subtitles = !state.subtitle_tracks.is_empty() && area.width() >= 560.0;
+    let volume_width = (if compact { 36.0 } else { 70.0 }) + 35.0;
+    let mut controls_width = 32.0 + gap + 40.0 + gap + 32.0 + gap + 32.0 + gap + volume_width;
+    if !playlist.is_empty() {
+        controls_width += 32.0 + gap;
+    }
+    if show_audio {
+        controls_width += 32.0 + gap;
+    }
+    if show_subtitles {
+        controls_width += 32.0 + gap;
+    }
+    let text_bound = right - controls_width - 12.0;
+
+    let position = if state.position.is_finite() {
+        state.position.max(0.0)
+    } else {
+        0.0
+    };
+    let current = clock(position);
     let time_font = theme::mono(12.0);
     let shadow = fade(Color32::from_black_alpha(130), opacity);
     painter.text(
@@ -169,35 +192,43 @@ pub fn bottom_bar(
         )
         .right();
     let mut text_edge = offset;
-    if state.duration > 0.0 && !compact {
+    if state.duration.is_finite() && state.duration > 0.0 && !compact {
         let total = format!("/ {}", clock(state.duration));
-        let total_left = offset + 8.0;
-        painter.text(
-            egui::pos2(total_left, row_y + 1.0),
-            Align2::LEFT_CENTER,
-            &total,
-            time_font.clone(),
-            shadow,
-        );
-        text_edge = painter
-            .text(
-                egui::pos2(total_left, row_y),
+        let total_width = painter
+            .layout_no_wrap(total.clone(), time_font.clone(), theme::tertiary())
+            .size()
+            .x;
+        // The total is the first piece to go when the row is tight; the
+        // controls on the right are never painted over.
+        if offset + 8.0 + total_width <= text_bound {
+            let total_left = offset + 8.0;
+            painter.text(
+                egui::pos2(total_left, row_y + 1.0),
                 Align2::LEFT_CENTER,
-                total,
-                time_font,
-                fade(theme::tertiary(), opacity),
-            )
-            .right();
+                &total,
+                time_font.clone(),
+                shadow,
+            );
+            text_edge = painter
+                .text(
+                    egui::pos2(total_left, row_y),
+                    Align2::LEFT_CENTER,
+                    total,
+                    time_font,
+                    fade(theme::tertiary(), opacity),
+                )
+                .right();
+        }
     }
     if let Some(chapter) = state.current_chapter().filter(|_| !compact) {
         let x = text_edge + 12.0;
-        let max_width = right - 350.0 - x;
+        let max_width = text_bound - x;
         if max_width > 24.0 {
             let color = fade(theme::secondary(), opacity);
             let font = theme::sans(12.0);
-            let label = fit_text(
+            let label = fit_display_text(
                 &painter,
-                format!("· {}", chapter.label()),
+                &format!("· {}", chapter.label()),
                 font.clone(),
                 color,
                 max_width,
@@ -274,6 +305,7 @@ pub fn bottom_bar(
         theme::mono(11.5),
         fade(theme::foreground(), opacity),
     );
+    focus_ring(ui, &speed, 7.0, opacity);
     speed_popup(ui, &speed, state, custom_speed, callbacks);
     speed.on_hover_text("Playback speed");
     edge -= 40.0;
@@ -337,7 +369,7 @@ pub fn bottom_bar(
     });
     edge -= gap;
 
-    if !state.audio_tracks.is_empty() && area.width() >= 560.0 {
+    if show_audio {
         let audio = slot(
             ui,
             "audio-track",
@@ -359,7 +391,7 @@ pub fn bottom_bar(
         edge -= gap;
     }
 
-    if !state.subtitle_tracks.is_empty() && area.width() >= 560.0 {
+    if show_subtitles {
         let subtitles = slot(ui, "subtitles", "Subtitles", egui::pos2(edge - 16.0, row_y));
         edge -= 32.0;
         draw_slot(ui, &subtitles, opacity);
@@ -384,6 +416,7 @@ pub fn bottom_bar(
 }
 
 pub fn format_speed(speed: f64) -> String {
+    let speed = if speed.is_finite() { speed } else { 1.0 };
     let mut text = format!("{speed:.2}");
     while text.ends_with('0') {
         text.pop();
@@ -419,7 +452,11 @@ fn speed_popup(
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Custom");
-                let mut value = custom_speed;
+                let mut value = if custom_speed.is_finite() {
+                    custom_speed.clamp(0.25, 4.0)
+                } else {
+                    1.0
+                };
                 if ui
                     .add(
                         egui::DragValue::new(&mut value)
@@ -429,8 +466,9 @@ fn speed_popup(
                             .suffix("×"),
                     )
                     .changed()
+                    && value.is_finite()
                 {
-                    (callbacks.on_speed)(value);
+                    (callbacks.on_custom_speed)(value.clamp(0.25, 4.0));
                 }
             });
             ui.separator();
@@ -462,6 +500,76 @@ fn loop_popup(
     });
 }
 
+/// Centre of a hover bubble, clamped inside the seek line. When the bubble
+/// is wider than the line itself there is no valid clamp range, so it
+/// centres on the line instead of panicking in `f32::clamp`.
+fn bubble_center_x(x: f32, line: Rect, width: f32) -> f32 {
+    let lo = line.left() + width / 2.0;
+    let hi = line.right() - width / 2.0;
+    if lo <= hi && x.is_finite() {
+        x.clamp(lo, hi)
+    } else {
+        line.center().x
+    }
+}
+
+/// Keyboard and AccessKit control for the custom sliders. Arrow keys are
+/// left to the global shortcuts (they already seek / change volume), so
+/// this only claims Home/End/PageUp/PageDown and screen-reader actions.
+fn slider_keyboard(
+    ui: &Ui,
+    response: &Response,
+    current: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    big_step: f64,
+) -> Option<f64> {
+    if !current.is_finite() || !min.is_finite() || !max.is_finite() || max <= min {
+        return None;
+    }
+    let mut value = None;
+    ui.input(|input| {
+        for request in
+            input.accesskit_action_requests(response.id, egui::accesskit::Action::Increment)
+        {
+            let _ = request;
+            value = Some(current + step);
+        }
+        for request in
+            input.accesskit_action_requests(response.id, egui::accesskit::Action::Decrement)
+        {
+            let _ = request;
+            value = Some(current - step);
+        }
+        for request in
+            input.accesskit_action_requests(response.id, egui::accesskit::Action::SetValue)
+        {
+            if let Some(egui::accesskit::ActionData::NumericValue(v)) = &request.data {
+                value = Some(*v);
+            }
+        }
+    });
+    if response.has_focus() {
+        let mut key_value = None;
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                key_value = Some(min);
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                key_value = Some(max);
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::PageUp) {
+                key_value = Some(current + big_step);
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::PageDown) {
+                key_value = Some(current - big_step);
+            }
+        });
+        if key_value.is_some() {
+            value = key_value;
+        }
+    }
+    value.filter(|v| v.is_finite()).map(|v| v.clamp(min, max))
+}
+
 pub(crate) fn seek_bar(
     ui: &mut Ui,
     rect: Rect,
@@ -472,9 +580,20 @@ pub(crate) fn seek_bar(
 ) {
     let id = ui.scope_id().with("seek");
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::slider(true, state.position, "Seek"));
     let pointer = ui.input(|input| input.pointer.interact_pos());
-    let duration = state.duration;
+    // A stream or broken container can report NaN/inf; treat that as
+    // "no seekable duration" rather than poisoning every computation.
+    let duration = if state.duration.is_finite() && state.duration > 0.0 {
+        state.duration
+    } else {
+        0.0
+    };
+    let position = if state.position.is_finite() {
+        state.position.max(0.0)
+    } else {
+        0.0
+    };
+    response.widget_info(|| egui::WidgetInfo::slider(true, position, "Seek"));
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 3.0));
     let active = response.hovered() || response.dragged();
     let grow = super::motion(ui.ctx(), id.with("grow"), active, 0.1);
@@ -486,11 +605,11 @@ pub(crate) fn seek_bar(
     let progress = if scrubbing {
         pointer
             .map(|p| preview_time(p.x, track, duration))
-            .unwrap_or(state.position)
+            .unwrap_or(position)
     } else {
-        state.position
+        position
     };
-    let fraction = if duration > 0.0 {
+    let fraction = if duration > 0.0 && progress.is_finite() {
         (progress / duration).clamp(0.0, 1.0) as f32
     } else {
         0.0
@@ -511,7 +630,7 @@ pub(crate) fn seek_bar(
 
     if duration > 0.0 {
         for chapter in &state.chapters {
-            if chapter.time <= 0.0 {
+            if !chapter.time.is_finite() || chapter.time <= 0.0 {
                 continue;
             }
             let fraction = (chapter.time / duration).clamp(0.0, 1.0) as f32;
@@ -529,7 +648,11 @@ pub(crate) fn seek_bar(
                 fade(color, opacity),
             );
         }
-        for point in [state.loop_a, state.loop_b].into_iter().flatten() {
+        for point in [state.loop_a, state.loop_b]
+            .into_iter()
+            .flatten()
+            .filter(|point| point.is_finite())
+        {
             let fraction = (point / duration).clamp(0.0, 1.0) as f32;
             painter.rect_filled(
                 Rect::from_center_size(
@@ -565,33 +688,29 @@ pub(crate) fn seek_bar(
                 } else {
                     None
                 };
+                let texture = texture.filter(|view| {
+                    let size = view.blurred.size_vec2();
+                    size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()
+                });
                 if let Some(view) = texture {
                     let size = view.blurred.size_vec2();
                     let scale = (192.0 / size.x).min(128.0 / size.y);
                     let image_size = size * scale;
                     let font = theme::mono(11.0);
-                    let label = fit_text(painter, text, font.clone(), color, image_size.x);
+                    let label = fit_display_text(painter, &text, font.clone(), color, image_size.x);
                     let galley = painter.layout_no_wrap(label, font, color);
                     let width = image_size.x + 10.0;
                     let height = image_size.y + 28.0;
                     let screen = ui.ctx().content_rect();
                     // One stable id: moving across seconds keeps the bubble in.
-                    let bubble_in = ui
-                        .ctx()
-                        .animate_bool_with_time(id.with("bubble"), true, 0.15);
-                    let sharp_in = ui.ctx().animate_bool_with_time(
-                        id.with("sharp"),
-                        view.sharp.is_some(),
-                        0.12,
-                    );
+                    let bubble_in = super::motion(ui.ctx(), id.with("bubble"), true, 0.15);
+                    let sharp_in =
+                        super::motion(ui.ctx(), id.with("sharp"), view.sharp.is_some(), 0.12);
                     let center_y = (line.center().y - 12.0 - height / 2.0)
                         .max(screen.top() + height / 2.0 + 4.0)
                         + (1.0 - bubble_in) * 6.0;
                     let bubble = Rect::from_center_size(
-                        egui::pos2(
-                            x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
-                            center_y,
-                        ),
+                        egui::pos2(bubble_center_x(x, line, width), center_y),
                         Vec2::new(width, height),
                     );
                     let shown = opacity * bubble_in;
@@ -626,14 +745,11 @@ pub(crate) fn seek_bar(
                     );
                 } else {
                     let font = theme::mono(11.0);
-                    let label = fit_text(painter, text, font.clone(), color, 240.0);
+                    let label = fit_display_text(painter, &text, font.clone(), color, 240.0);
                     let galley = painter.layout_no_wrap(label, font, color);
                     let width = (galley.size().x + 16.0).max(58.0);
                     let bubble = Rect::from_center_size(
-                        egui::pos2(
-                            x.clamp(line.left() + width / 2.0, line.right() - width / 2.0),
-                            line.center().y - 26.0,
-                        ),
+                        egui::pos2(bubble_center_x(x, line, width), line.center().y - 26.0),
                         Vec2::new(width, 22.0),
                     );
                     painter.rect_filled(bubble, 7.0, fade(theme::surface(), opacity));
@@ -653,16 +769,38 @@ pub(crate) fn seek_bar(
         }
     }
 
+    if !active {
+        // Let the hover bubble fade state reset so the next hover animates
+        // in again (and reduced motion snaps it).
+        let _ = super::motion(ui.ctx(), id.with("bubble"), false, 0.15);
+        let _ = super::motion(ui.ctx(), id.with("sharp"), false, 0.12);
+    }
+
     if duration > 0.0 {
+        // Remember the last drag position: releasing outside the window
+        // can leave `interact_pos` empty on the drag-stopped frame.
+        let last_drag_id = id.with("last-drag-x");
+        if response.dragged() {
+            if let Some(p) = pointer {
+                ui.data_mut(|data| data.insert_temp(last_drag_id, p.x));
+            }
+        }
         if response.clicked() {
             if let Some(p) = pointer {
                 (callbacks.on_seek)(preview_time(p.x, track, duration));
             }
         }
         if response.drag_stopped() {
-            if let Some(p) = pointer {
-                (callbacks.on_seek)(preview_time(p.x, track, duration));
+            let x = pointer
+                .map(|p| p.x)
+                .or_else(|| ui.data(|data| data.get_temp::<f32>(last_drag_id)));
+            if let Some(x) = x {
+                (callbacks.on_seek)(preview_time(x, track, duration));
             }
+            ui.data_mut(|data| data.remove::<f32>(last_drag_id));
+        }
+        if let Some(value) = slider_keyboard(ui, &response, position, 0.0, duration, 5.0, 60.0) {
+            (callbacks.on_seek)(value);
         }
     }
     focus_ring(ui, &response, 4.0, opacity);
@@ -678,7 +816,16 @@ pub(crate) fn volume(
     callbacks: &mut UiCallbacks,
     compact: bool,
 ) {
-    let volume_max = state.volume_max.max(1.0);
+    let volume_max = if state.volume_max.is_finite() {
+        state.volume_max.max(1.0)
+    } else {
+        100.0
+    };
+    let volume = if state.volume.is_finite() {
+        state.volume.clamp(0.0, volume_max)
+    } else {
+        0.0
+    };
     // Group width: 30 for the mute slot, 4 gap, then the level.
     let width = if compact { 36.0 } else { 70.0 };
     let bar = Rect::from_min_size(
@@ -699,7 +846,7 @@ pub(crate) fn volume(
     draw_speaker(
         &painter,
         mute.rect.center(),
-        state.muted || state.volume <= 0.0,
+        state.muted || volume <= 0.0,
         fade(theme::foreground(), opacity),
     );
     if mute.clicked() {
@@ -709,11 +856,11 @@ pub(crate) fn volume(
 
     let id = ui.scope_id().with("volume");
     let response = ui.interact(bar, id, Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::slider(true, state.volume, "Volume"));
+    response.widget_info(|| egui::WidgetInfo::slider(true, volume, "Volume"));
     if response.hovered() {
         let scroll = ui.input(|input| input.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
-            (callbacks.on_volume)((state.volume + scroll as f64 / 10.0).clamp(0.0, volume_max));
+            (callbacks.on_volume)((volume + scroll as f64 / 10.0).clamp(0.0, volume_max));
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -737,7 +884,7 @@ pub(crate) fn volume(
         height / 2.0,
         fade(Color32::from_white_alpha(60), opacity),
     );
-    let fraction = (state.volume / volume_max).clamp(0.0, 1.0) as f32;
+    let fraction = (volume / volume_max).clamp(0.0, 1.0) as f32;
     if fraction > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(line.min, Vec2::new(line.width() * fraction, line.height())),
@@ -753,15 +900,45 @@ pub(crate) fn volume(
             fade(Color32::WHITE, opacity * grow),
         );
     }
+    if let Some(value) = slider_keyboard(ui, &response, volume, 0.0, volume_max, 5.0, 25.0) {
+        (callbacks.on_volume)(value);
+    }
     focus_ring(ui, &response, 4.0, opacity);
 }
 
+/// The device list comes from mpv; querying it every frame while a popup
+/// is open is wasted work. Cache it for a couple of seconds in temp data,
+/// keyed by the popup that asked, and drop it when that popup closes.
+fn cached_audio_devices(
+    ui: &Ui,
+    cache_id: egui::Id,
+    callbacks: &mut UiCallbacks,
+) -> Vec<crate::state::AudioDevice> {
+    let cached = ui.data(|data| {
+        data.get_temp::<(std::time::Instant, Vec<crate::state::AudioDevice>)>(cache_id)
+    });
+    if let Some((fetched, devices)) = cached {
+        if fetched.elapsed() < std::time::Duration::from_secs(2) {
+            return devices;
+        }
+    }
+    let devices = (callbacks.on_audio_devices)();
+    ui.data_mut(|data| data.insert_temp(cache_id, (std::time::Instant::now(), devices.clone())));
+    devices
+}
+
 fn audio_popup(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     response: &Response,
     state: &PlaybackState,
     callbacks: &mut UiCallbacks,
 ) {
+    let cache_id = egui::Popup::default_response_id(response).with("audio-devices");
+    if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(response)) {
+        ui.data_mut(|data| {
+            data.remove::<(std::time::Instant, Vec<crate::state::AudioDevice>)>(cache_id)
+        });
+    }
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -784,7 +961,7 @@ fn audio_popup(
             }
             ui.separator();
             section(ui, "Output device");
-            let devices = (callbacks.on_audio_devices)();
+            let devices = cached_audio_devices(ui, cache_id, callbacks);
             egui::ScrollArea::vertical()
                 .max_height(280.0)
                 .auto_shrink([false, true])
@@ -846,6 +1023,7 @@ fn subtitle_popup(
 /// Audio and subtitle choices for the surface menu; the footer buttons hide
 /// on narrow windows.
 pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbacks) {
+    let devices = cached_audio_devices(ui, ui.scope_id().with("surface-audio-devices"), callbacks);
     submenu_row(ui, "Audio track", false, |ui| {
         ui.set_width(240.0);
         if menu_row(ui, "No audio", state.audio_id.is_none()) {
@@ -863,6 +1041,22 @@ pub fn track_menus(ui: &mut Ui, state: &PlaybackState, callbacks: &mut UiCallbac
             (callbacks.on_external_audio)();
             ui.close();
         }
+        ui.separator();
+        let devices = devices.clone();
+        submenu_row(ui, "Output device", false, |ui| {
+            ui.set_width(260.0);
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for device in devices {
+                        if menu_row(ui, device.label(), state.audio_device == device.name) {
+                            (callbacks.on_audio_device)(device.name);
+                            ui.close();
+                        }
+                    }
+                });
+        });
     });
     submenu_row(ui, "Subtitles", false, |ui| {
         ui.set_width(240.0);
@@ -915,9 +1109,22 @@ pub(crate) fn draw_slot(ui: &Ui, response: &Response, opacity: f32) {
     focus_ring(ui, response, 8.0, opacity);
 }
 
-/// Case-insensitive file-name match for the playlist filter.
+/// Case-insensitive file-name match for the playlist filter. `query` is
+/// already lowercased. The ASCII fast path avoids lowercasing every row
+/// name on every frame; non-ASCII names fall back to Unicode lowering.
 fn matches_query(name: &str, query: &str) -> bool {
-    query.is_empty() || name.to_lowercase().contains(query)
+    if query.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && query.is_ascii() {
+        let (name, query) = (name.as_bytes(), query.as_bytes());
+        query.len() <= name.len()
+            && name
+                .windows(query.len())
+                .any(|window| window.eq_ignore_ascii_case(query))
+    } else {
+        name.to_lowercase().contains(query)
+    }
 }
 
 fn playlist_popup(
@@ -930,8 +1137,14 @@ fn playlist_popup(
 ) {
     let popup_id = egui::Popup::default_response_id(response);
     let filter_id = popup_id.with("filter");
+    let drag_id = popup_id.with("drag");
     if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
-        ui.data_mut(|data| data.remove::<String>(filter_id));
+        ui.data_mut(|data| {
+            data.remove::<String>(filter_id);
+            // A popup closed mid-drag must not resurrect the drag (and its
+            // stale indices) on the next open.
+            data.remove::<(usize, Option<usize>)>(drag_id);
+        });
     }
     egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -973,17 +1186,23 @@ fn playlist_popup(
             }
             let query = filter.trim().to_lowercase();
             let mut shown = 0;
-            let drag_id = popup_id.with("drag");
-            let mut drag = ui.data(|data| data.get_temp::<(usize, Option<usize>)>(drag_id));
+            let mut drag = ui
+                .data(|data| data.get_temp::<(usize, Option<usize>)>(drag_id))
+                .filter(|(from, _)| *from < playlist.len());
             let pointer = ui.ctx().pointer_interact_pos();
             let mut stopped = false;
             egui::ScrollArea::vertical()
-                .max_height(300.0)
+                // Leave room for the filter field and the menu rows below
+                // the list so the popup stays inside short windows.
+                .max_height((ui.ctx().content_rect().height() - 300.0).clamp(90.0, 300.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (index, path) in playlist.entries().iter().enumerate() {
-                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-                        if !matches_query(name, &query) {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy())
+                            .unwrap_or_else(|| "?".into());
+                        if !matches_query(&name, &query) {
                             continue;
                         }
                         shown += 1;
@@ -1000,7 +1219,7 @@ fn playlist_popup(
                             Sense::click(),
                         );
                         row.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &*name)
                         });
                         remove.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -1036,7 +1255,7 @@ fn playlist_popup(
                         ui.painter().text(
                             egui::pos2(rect.left() + 22.0, rect.center().y),
                             Align2::LEFT_CENTER,
-                            short(&display_text(name), 36),
+                            short_display(&name, 36),
                             theme::sans(12.0),
                             if dragging {
                                 theme::tertiary()
@@ -1062,17 +1281,27 @@ fn playlist_popup(
                                 );
                             }
                         }
-                        if hovered {
-                            draw_close(
-                                ui.painter(),
-                                remove_rect.center(),
-                                if selected {
-                                    theme::background()
-                                } else {
-                                    theme::secondary()
-                                },
-                            );
+                        // Always paint the remove affordance (faint when
+                        // idle) so its click target is never invisible.
+                        draw_close(
+                            ui.painter(),
+                            remove_rect.center(),
+                            if selected {
+                                fade(theme::background(), if hovered { 1.0 } else { 0.45 })
+                            } else if hovered {
+                                theme::secondary()
+                            } else {
+                                fade(theme::tertiary(), 0.55)
+                            },
+                        );
+                        if remove.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
+                        let row = if name.chars().count() > 36 {
+                            row.on_hover_text(display_text(&name).into_owned())
+                        } else {
+                            row
+                        };
                         if remove.clicked() {
                             (callbacks.on_playlist_remove)(index);
                         } else if row.clicked() {
@@ -1121,8 +1350,15 @@ fn playlist_popup(
                 (callbacks.on_profiles)();
                 ui.close();
             }
-            #[cfg(not(windows))]
-            if menu_row(ui, "Set as default player…", false) {
+            if menu_row(
+                ui,
+                if cfg!(windows) {
+                    "Choose default apps…"
+                } else {
+                    "Set as default player…"
+                },
+                false,
+            ) {
                 (callbacks.on_set_default)();
                 ui.close();
             }
@@ -1166,7 +1402,7 @@ pub fn shader_menu(ui: &mut Ui, current: ShaderPreset, callback: &mut dyn FnMut(
 }
 
 fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Response {
-    let (rect, response) =
+    let (rect, mut response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
@@ -1193,10 +1429,14 @@ fn menu_row_at(ui: &mut Ui, label: &str, selected: bool, submenu: bool) -> Respo
     ui.painter().text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
-        short(label, 38),
+        short_display(label, 38),
         theme::sans(12.0),
         color,
     );
+    focus_ring(ui, &response, 6.0, 1.0);
+    if label.chars().count() > 38 {
+        response = response.on_hover_text(display_text(label).into_owned());
+    }
     if submenu {
         let center = egui::pos2(rect.right() - 20.0, rect.center().y);
         let stroke = Stroke::new(1.3, color);
@@ -1230,6 +1470,13 @@ pub fn short(text: &str, max: usize) -> String {
     value
 }
 
+/// Truncate logical text first, then reorder for display. Truncating after
+/// `display_text` would cut the *start* of an RTL string (it sits on the
+/// right in visual order) and put the ellipsis on the wrong side.
+pub fn short_display(text: &str, max: usize) -> String {
+    display_text(&short(text, max)).into_owned()
+}
+
 /// Shorten to the width the chrome can actually give it.
 pub fn fit_text(
     painter: &Painter,
@@ -1246,27 +1493,92 @@ pub fn fit_text(
     {
         return text;
     }
+    if !max_width.is_finite() || max_width <= 0.0 {
+        return String::new();
+    }
     let chars: Vec<char> = text.chars().collect();
-    for end in (0..chars.len()).rev() {
+    let fits = |end: usize| {
         let mut candidate: String = chars[..end].iter().collect();
         candidate.push('…');
-        if painter
-            .layout_no_wrap(candidate.clone(), font.clone(), color)
+        painter
+            .layout_no_wrap(candidate, font.clone(), color)
             .size()
             .x
             <= max_width
-        {
-            return candidate;
+    };
+    // Binary search the longest prefix that fits instead of laying out
+    // every prefix length on every frame.
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    String::new()
+    if lo == 0 && !fits(0) {
+        return String::new();
+    }
+    let mut value: String = chars[..lo].iter().collect();
+    value.push('…');
+    value
+}
+
+/// Like `fit_text`, but the input is logical text: truncation happens
+/// before RTL reordering so the beginning of the string survives.
+pub fn fit_display_text(
+    painter: &Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> String {
+    if !max_width.is_finite() || max_width <= 0.0 {
+        return String::new();
+    }
+    let full = display_text(text);
+    if painter
+        .layout_no_wrap(full.clone().into_owned(), font.clone(), color)
+        .size()
+        .x
+        <= max_width
+    {
+        return full.into_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let candidate = |end: usize| {
+        let mut logical: String = chars[..end].iter().collect();
+        logical.push('…');
+        display_text(&logical).into_owned()
+    };
+    let fits = |end: usize| {
+        painter
+            .layout_no_wrap(candidate(end), font.clone(), color)
+            .size()
+            .x
+            <= max_width
+    };
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 && !fits(0) {
+        return String::new();
+    }
+    candidate(lo)
 }
 
 fn preview_time(x: f32, rect: Rect, duration: f64) -> f64 {
-    if rect.width() <= 1.0 {
+    if rect.width() <= 1.0 || !x.is_finite() || !duration.is_finite() || duration <= 0.0 {
         return 0.0;
     }
-    ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * duration
+    (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * duration).clamp(0.0, duration)
 }
 
 pub(crate) fn draw_play(painter: &Painter, center: Pos2, height: f32, color: Color32) {
@@ -1484,10 +1796,44 @@ mod tests {
     }
 
     #[test]
+    fn preview_time_rejects_non_finite_input() {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 10.0));
+        assert_eq!(preview_time(60.0, rect, f64::INFINITY), 0.0);
+        assert_eq!(preview_time(60.0, rect, f64::NAN), 0.0);
+        assert_eq!(preview_time(f32::NAN, rect, 120.0), 0.0);
+        assert_eq!(preview_time(10.0, rect, 120.0), 0.0);
+        assert_eq!(preview_time(110.0, rect, 120.0), 120.0);
+    }
+
+    #[test]
+    fn bubble_centre_never_panics_on_narrow_lines() {
+        let line = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(120.0, 3.0));
+        // Bubble wider than the line: centre instead of clamping.
+        assert_eq!(bubble_center_x(10.0, line, 256.0), 60.0);
+        assert_eq!(bubble_center_x(f32::NAN, line, 60.0), 60.0);
+        let wide = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 3.0));
+        assert_eq!(bubble_center_x(10.0, wide, 100.0), 50.0);
+        assert_eq!(bubble_center_x(390.0, wide, 100.0), 350.0);
+        assert_eq!(bubble_center_x(200.0, wide, 100.0), 200.0);
+    }
+
+    #[test]
+    fn rtl_truncation_keeps_the_start_of_the_text() {
+        // Logical truncation keeps the first words; the ellipsis ends up
+        // on the left in visual order.
+        let shown = short_display("فیلم آزمایشی خیلی طولانی", 8);
+        assert!(shown.contains('…'), "got {shown}");
+        assert!(shown.contains("فیلم"), "start of text lost: {shown}");
+        assert_eq!(short_display("clip.mp4", 36), "clip.mp4");
+    }
+
+    #[test]
     fn playlist_filter_matches_case_insensitively() {
         assert!(matches_query("Clip.MP4", ""));
         assert!(matches_query("Clip.MP4", "clip"));
         assert!(matches_query("Clip.MP4", "p.m"));
         assert!(!matches_query("Clip.MP4", "other"));
+        assert!(matches_query("فیلم.MP4", "فیلم"));
+        assert!(!matches_query("ab", "abc"));
     }
 }

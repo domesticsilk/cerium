@@ -1,10 +1,12 @@
 use std::cmp::Ordering;
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "mp3", "flac", "ogg", "opus",
-    "wav", "m4a", "aac",
+    "mp4", "mkv", "webm", "avi", "mov", "m4v", "mpg", "mpeg", "ts", "m2ts", "mts", "flv", "wmv",
+    "ogv", "3gp", "vob", "asf", "mp3", "flac", "ogg", "opus", "wav", "m4a", "m4b", "aac", "mka",
+    "ac3", "dts", "wma", "ape", "wv", "alac", "aiff", "aif",
 ];
 pub const PLAYLIST_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
 
@@ -22,18 +24,33 @@ pub fn is_playlist_file(path: &Path) -> bool {
     has_extension(path, PLAYLIST_EXTENSIONS)
 }
 
+const MAX_PLAYLIST_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Read an M3U/M3U8 file; relative entries resolve against its directory.
+/// `file://` entries are percent-decoded; on Unix non-UTF-8 entry bytes are
+/// preserved instead of being mangled by a lossy conversion.
 pub fn read_m3u(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    let text = String::from_utf8_lossy(&bytes);
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_PLAYLIST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_PLAYLIST_BYTES {
+        return Err(format!(
+            "{} is larger than {} MiB and is not a playlist.",
+            path.display(),
+            MAX_PLAYLIST_BYTES / (1024 * 1024)
+        ));
+    }
     let base = path.parent().unwrap_or_else(|| Path::new(""));
     let mut entries = Vec::new();
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let line = trim_ascii(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line));
+        if line.is_empty() || line.starts_with(b"#") {
             continue;
         }
-        let entry = PathBuf::from(line);
+        let entry = m3u_entry_path(line);
         entries.push(if entry.is_absolute() {
             entry
         } else {
@@ -43,13 +60,131 @@ pub fn read_m3u(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(entries)
 }
 
+fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn m3u_entry_path(line: &[u8]) -> PathBuf {
+    if let Some(rest) = strip_prefix_ignore_case(line, b"file://") {
+        // `file:///path`, `file://localhost/path`; other hosts are not local
+        // files, but keep the path part rather than failing the whole list.
+        let path = match rest.iter().position(|byte| *byte == b'/') {
+            Some(index) => &rest[index..],
+            None => rest,
+        };
+        let decoded = percent_decode(path);
+        // `file:///C:/...` on Windows names `C:\...`.
+        #[cfg(windows)]
+        let decoded = match decoded.as_slice() {
+            [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => decoded[1..].to_vec(),
+            _ => decoded,
+        };
+        return path_from_bytes(decoded);
+    }
+    path_from_bytes(line.to_vec())
+}
+
+fn strip_prefix_ignore_case<'a>(bytes: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    bytes
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &bytes[prefix.len()..])
+}
+
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = if bytes[index] == b'%' && index + 2 < bytes.len() {
+            match (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            ) {
+                (Some(high), Some(low)) => Some((high * 16 + low) as u8),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(byte) = hex {
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    decoded
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(not(unix))]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Write an M3U/M3U8 playlist atomically (temp file in the same folder, then
+/// rename). Entries whose names contain a newline cannot be represented and
+/// are skipped rather than corrupting the list.
 pub fn write_m3u(path: &Path, entries: &[PathBuf]) -> Result<(), String> {
+    use std::io::Write;
     let mut text = String::from("#EXTM3U\n");
     for entry in entries {
-        text.push_str(&entry.to_string_lossy());
+        let name = entry.to_string_lossy();
+        if name.contains(['\n', '\r']) {
+            log::warn!("playlist export: skipping entry with a newline in its name");
+            continue;
+        }
+        text.push_str(&name);
         text.push('\n');
     }
-    std::fs::write(path, text).map_err(|error| error.to_string())
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(
+        ".cerium-playlist-{}-{stamp}.tmp",
+        std::process::id()
+    ));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|error| error.to_string())?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|error| error.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Replace M3U/M3U8 paths with their entries; other paths pass through.
@@ -176,7 +311,13 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
             j += 1;
         }
     }
-    a.len().cmp(&b.len())
+    // Compare what is left, not the total lengths: digit runs that compared
+    // equal may have consumed different counts ("001" vs "1"), and total
+    // length would call "001" equal to both "1aa" and "1ab" while those two
+    // differ, breaking the strict weak ordering `sort_by` relies on.
+    (a.len() - i)
+        .cmp(&(b.len() - j))
+        .then_with(|| a.len().cmp(&b.len()))
 }
 
 #[derive(Default)]
@@ -228,8 +369,8 @@ impl Playlist {
             Some(c) if c > index => Some(c - 1),
             Some(c) if c == index && index < self.files.len() => Some(index),
             Some(c) if c < index => Some(c),
-            Some(_) if self.files.is_empty() => None,
-            Some(_) => self.current.and_then(|c| c.checked_sub(1)),
+            // Removed the selected last entry: select the new last one.
+            Some(_) => self.files.len().checked_sub(1),
             None => None,
         };
         Some(removed)
@@ -301,11 +442,46 @@ impl Playlist {
         self.current?.checked_sub(1)
     }
 
+    /// The next entry, wrapping to the first at the end (Loop Playlist).
+    /// `None` only when the queue is empty.
+    pub fn next_index_wrapping(&self) -> Option<usize> {
+        let current = self.current?;
+        if self.files.is_empty() {
+            return None;
+        }
+        Some(if current + 1 < self.files.len() {
+            current + 1
+        } else {
+            0
+        })
+    }
+
+    /// The previous entry, wrapping to the last at the start.
+    pub fn previous_index_wrapping(&self) -> Option<usize> {
+        let current = self.current?;
+        if self.files.is_empty() {
+            return None;
+        }
+        Some(if current > 0 {
+            current - 1
+        } else {
+            self.files.len() - 1
+        })
+    }
+
     pub fn advance(&mut self) -> Option<PathBuf> {
         let next = self.current.and_then(|c| c.checked_add(1))?;
         let path = self.files.get(next)?.clone();
         self.current = Some(next);
         Some(path)
+    }
+
+    /// Advance like [`Playlist::advance`], wrapping to the first entry at
+    /// the end of the queue (Loop Playlist).
+    pub fn advance_wrapping(&mut self) -> Option<PathBuf> {
+        let next = self.next_index_wrapping()?;
+        self.current = Some(next);
+        self.files.get(next).cloned()
     }
 
     /// A random index other than the current one; `random` is caller-supplied
@@ -346,9 +522,8 @@ mod tests {
 
     #[test]
     fn m3u_round_trips_and_resolves_relative_entries() {
-        let dir = std::env::temp_dir().join(format!("cerium-m3u-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let list = dir.join("list.m3u");
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("list.m3u");
         std::fs::write(
             &list,
             "\u{feff}#EXTM3U\r\n#EXTINF:12,First\r\nfirst.mp4\r\n\r\n/tmp/second.mp4\r\n",
@@ -357,16 +532,85 @@ mod tests {
         let entries = read_m3u(&list).unwrap();
         assert_eq!(
             entries,
-            &[dir.join("first.mp4"), PathBuf::from("/tmp/second.mp4")]
+            &[
+                dir.path().join("first.mp4"),
+                PathBuf::from("/tmp/second.mp4")
+            ]
         );
 
-        let saved = dir.join("saved.m3u8");
+        let saved = dir.path().join("saved.m3u8");
         write_m3u(&saved, &entries).unwrap();
         assert_eq!(read_m3u(&saved).unwrap(), entries);
 
         let expanded = expand_playlists(vec![list]).unwrap();
         assert_eq!(expanded, entries);
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn m3u_decodes_file_urls_and_caps_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("urls.m3u");
+        std::fs::write(
+            &list,
+            "#EXTM3U\nfile:///media/clip%20one.mkv\nfile://localhost/media/two.mkv\nrelative%20name.mkv\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_m3u(&list).unwrap(),
+            &[
+                PathBuf::from("/media/clip one.mkv"),
+                PathBuf::from("/media/two.mkv"),
+                dir.path().join("relative%20name.mkv"),
+            ]
+        );
+
+        let huge = dir.path().join("huge.m3u");
+        std::fs::write(&huge, vec![b'a'; (MAX_PLAYLIST_BYTES + 1) as usize]).unwrap();
+        assert!(read_m3u(&huge).is_err());
+    }
+
+    #[test]
+    fn write_m3u_skips_newline_names_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("saved.m3u8");
+        write_m3u(
+            &saved,
+            &[
+                PathBuf::from("/media/a.mkv"),
+                PathBuf::from("/media/bad\nname.mkv"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(read_m3u(&saved).unwrap(), &[PathBuf::from("/media/a.mkv")]);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn natural_order_is_transitive_across_leading_zeros() {
+        assert_eq!(natural_cmp("001", "1aa"), Ordering::Less);
+        assert_eq!(natural_cmp("001", "1ab"), Ordering::Less);
+        assert_eq!(natural_cmp("1aa", "1ab"), Ordering::Less);
+        assert_eq!(natural_cmp("1", "001"), Ordering::Less);
+        assert_eq!(natural_cmp("ep2", "ep10"), Ordering::Less);
+        let mut names = vec!["1ab", "001", "1aa", "1", "01a"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, ["1", "001", "01a", "1aa", "1ab"]);
+    }
+
+    #[test]
+    fn wrapping_neighbours_wrap_at_both_ends() {
+        let mut p = Playlist::new();
+        assert_eq!(p.next_index_wrapping(), None);
+        assert_eq!(p.advance_wrapping(), None);
+        for name in ["a.mkv", "b.mkv", "c.mkv"] {
+            p.push(PathBuf::from(name));
+        }
+        assert_eq!(p.previous_index_wrapping(), Some(2));
+        p.select(2);
+        assert_eq!(p.next_index_wrapping(), Some(0));
+        assert_eq!(p.advance_wrapping(), Some(PathBuf::from("a.mkv")));
+        assert_eq!(p.index(), 0);
     }
 
     #[test]

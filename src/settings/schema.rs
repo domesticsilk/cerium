@@ -220,7 +220,9 @@ impl VolumeLimit {
         if volume.is_finite() {
             volume.clamp(0.0, self.max())
         } else {
-            100.0
+            // A non-finite level (e.g. NaN over D-Bus) must never become
+            // full volume.
+            0.0
         }
     }
 }
@@ -560,7 +562,7 @@ impl FrameRate {
 impl<'de> Deserialize<'de> for FrameRate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Ok(match raw.trim() {
+        Ok(match raw.trim().to_ascii_lowercase().as_str() {
             "30" => Self::Fps30,
             "60" => Self::Fps60,
             "90" => Self::Fps90,
@@ -603,7 +605,7 @@ impl AudioBackdrop {
 impl<'de> Deserialize<'de> for AudioBackdrop {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Ok(match raw.trim() {
+        Ok(match raw.trim().to_ascii_lowercase().as_str() {
             "color" => Self::Color,
             "plain" => Self::Plain,
             _ => Self::Blur,
@@ -653,7 +655,7 @@ impl Theme {
 impl<'de> Deserialize<'de> for Theme {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Ok(match raw.trim() {
+        Ok(match raw.trim().to_ascii_lowercase().as_str() {
             "gruvbox" => Self::Gruvbox,
             "nord" => Self::Nord,
             "catppuccin-mocha" => Self::CatppuccinMocha,
@@ -1003,16 +1005,31 @@ fn clamp_color(value: &mut String, fallback: &str, warnings: &mut Vec<String>, p
     }
 }
 
-/// Extra folders are a colon-separated mpv list; accept semicolons too.
+/// Extra folders are an mpv path list: colon-separated on Unix,
+/// semicolon-separated on Windows (where `:` is the drive letter).
 fn normalize_path_list(value: &str) -> String {
-    value
-        .split([':', ';'])
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .take(8)
-        .map(|part| part.chars().take(256).collect::<String>())
-        .collect::<Vec<_>>()
-        .join(":")
+    normalize_path_list_for(value, cfg!(windows))
+}
+
+fn normalize_path_list_for(value: &str, windows: bool) -> String {
+    let parts: Vec<String> = if windows {
+        value
+            .split(';')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .take(8)
+            .map(|part| part.chars().take(256).collect())
+            .collect()
+    } else {
+        value
+            .split([':', ';'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .take(8)
+            .map(|part| part.chars().take(256).collect())
+            .collect()
+    };
+    parts.join(if windows { ";" } else { ":" })
 }
 
 fn clamp_text(value: &str, max: usize, fallback: &str) -> String {
@@ -1128,6 +1145,56 @@ fn normalize_language_list(value: &str) -> String {
     joined.chars().take(64).collect()
 }
 
+const PROFILE_KEYS: &[&str] = &[
+    "name",
+    "speed",
+    "loop_mode",
+    "shuffle",
+    "subtitle_scale",
+    "subtitle_position",
+    "subtitle_background_opacity",
+    "subtitle_font",
+    "subtitle_border_size",
+    "subtitle_shadow_offset",
+    "subtitle_margin_x",
+    "subtitle_margin_y",
+    "subtitle_ass_override",
+    "picture",
+];
+
+const PICTURE_KEYS: &[&str] = &[
+    "zoom",
+    "brightness",
+    "contrast",
+    "saturation",
+    "gamma",
+    "hue",
+];
+
+const SUBTITLE_PROFILE_KEYS: &[&str] = &[
+    "name",
+    "scale",
+    "position",
+    "background_opacity",
+    "font",
+    "font_size",
+    "bold",
+    "italic",
+    "line_spacing",
+    "letter_spacing",
+    "text_color",
+    "text_opacity",
+    "border_size",
+    "outline_color",
+    "background_color",
+    "border_style",
+    "shadow_offset",
+    "margin_x",
+    "margin_y",
+    "align_x",
+    "ass_override",
+];
+
 /// Keys that are not part of the schema, as `section.name`, sorted.
 pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
     let Some(table) = value.as_table() else {
@@ -1208,9 +1275,38 @@ pub fn unknown_keys(value: &toml::Value) -> Vec<String> {
             "updates" => &["auto_check"],
             // Action names inside `[shortcuts]` are validated by the keymap.
             "shortcuts" => continue,
-            // Profile fields are validated by `clamp_profiles` and
-            // `clamp_subtitle_profiles`.
-            "profiles" | "subtitle_profiles" => continue,
+            // Profile entries are checked key by key below.
+            "profiles" | "subtitle_profiles" => {
+                let known: &[&str] = if key == "profiles" {
+                    PROFILE_KEYS
+                } else {
+                    SUBTITLE_PROFILE_KEYS
+                };
+                if let Some(entries) = child.as_array() {
+                    for entry in entries {
+                        if let Some(table) = entry.as_table() {
+                            for entry_key in table.keys() {
+                                if entry_key == "picture" && key == "profiles" {
+                                    if let Some(picture) =
+                                        table.get("picture").and_then(toml::Value::as_table)
+                                    {
+                                        for picture_key in picture.keys() {
+                                            if !PICTURE_KEYS.contains(&picture_key.as_str()) {
+                                                unknown.push(format!(
+                                                    "profiles.picture.{picture_key}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                } else if !known.contains(&entry_key.as_str()) {
+                                    unknown.push(format!("{key}.{entry_key}"));
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             _ => {
                 unknown.push(key.clone());
                 continue;
@@ -1249,11 +1345,13 @@ mod tests {
 
     #[test]
     fn subtitle_advanced_fields_clamp_and_fall_back() {
+        // A bogus ass_override is a parse error, not a silent fallback;
+        // the settings store recovers by dropping only this section.
+        assert!(toml::from_str::<Settings>("[subtitles]\nass_override = \"bogus\"\n").is_err());
         let mut settings: Settings = toml::from_str(
-            "[subtitles]\nfont = \"  \"\nborder_size = 99.0\nshadow_offset = -2.0\nmargin_x = 900\nmargin_y = -1\nass_override = \"bogus\"\n",
+            "[subtitles]\nfont = \"  \"\nborder_size = 99.0\nshadow_offset = -2.0\nmargin_x = 900\nmargin_y = -1\n",
         )
         .unwrap();
-        assert_eq!(settings.subtitles.ass_override, AssOverride::Scale);
         let warnings = settings.clamp();
         assert_eq!(settings.subtitles.font, "  ");
         assert_eq!(settings.subtitles.border_size, 10.0);
@@ -1545,6 +1643,8 @@ mod tests {
         assert_eq!(standard.clamp(-4.0), 0.0);
         assert_eq!(VolumeLimit::Extended.clamp(120.0), 120.0);
         assert_eq!(VolumeLimit::Extended.clamp(140.0), 130.0);
+        assert_eq!(standard.clamp(f64::NAN), 0.0);
+        assert_eq!(standard.clamp(f64::INFINITY), 0.0);
     }
 
     #[test]
@@ -1691,6 +1791,43 @@ mod tests {
         assert!(!parsed.updates.auto_check);
         let value: toml::Value = toml::from_str("[updates]\nauto_check = false\n").unwrap();
         assert!(unknown_keys(&value).is_empty());
+    }
+
+    #[test]
+    fn path_list_keeps_windows_drive_letters() {
+        assert_eq!(
+            normalize_path_list_for(r"C:\Subs;D:\More Subs", true),
+            r"C:\Subs;D:\More Subs"
+        );
+        assert_eq!(
+            normalize_path_list_for("/media/subs;/tv/subs", false),
+            "/media/subs:/tv/subs"
+        );
+    }
+
+    #[test]
+    fn enum_values_are_case_insensitive() {
+        let settings: Settings =
+            toml::from_str("[interface]\ntheme = \"Dracula\"\naudio_backdrop = \"PLAIN\"\n")
+                .unwrap();
+        assert_eq!(settings.interface.theme, Theme::Dracula);
+        assert_eq!(settings.interface.audio_backdrop, AudioBackdrop::Plain);
+    }
+
+    #[test]
+    fn unknown_keys_inside_profiles_are_reported() {
+        let value: toml::Value = toml::from_str(
+            "[[profiles]]\nname = \"a\"\nspeed = 1.0\nmystery = 1\n[profiles.picture]\nzoom = 0.0\nwat = 2\n[[subtitle_profiles]]\nname = \"b\"\nscale = 1.0\nnope = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            unknown_keys(&value),
+            vec![
+                "profiles.mystery".to_string(),
+                "profiles.picture.wat".to_string(),
+                "subtitle_profiles.nope".to_string(),
+            ]
+        );
     }
 
     #[test]

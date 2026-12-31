@@ -1,6 +1,6 @@
 [package]
 name = "cerium"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 build = "build.rs"
 license = "GPL-3.0-or-later"
@@ -26,8 +26,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
 ] }
 egui = "0.37.0"
 egui_glow = "0.37.0"
-guth-wayland-dnd = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 libmpv2 = "7.0.1"
 log = "0.4"
 env_logger = "0.11"
@@ -39,7 +38,12 @@ sha2 = "0.10"
 toml = "1"
 unicode-bidi = "0.3"
 ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(unix)'.dependencies]
+# D-Bus (MPRIS, single instance, screensaver inhibit) and Wayland drag-and-drop
+# do not exist on Windows; mpris/instance/inhibit stub themselves out there.
 zbus = "5"
+guth-wayland-dnd = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 flate2 = "1"
@@ -47,8 +51,10 @@ tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Power",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

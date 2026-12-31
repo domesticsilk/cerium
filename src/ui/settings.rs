@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -102,8 +103,25 @@ impl Filter {
         if !self.searching() {
             return true;
         }
-        label.to_lowercase().contains(&self.query) || help.to_lowercase().contains(&self.query)
+        contains_case_insensitive(label, &self.query)
+            || contains_case_insensitive(help, &self.query)
     }
+}
+
+/// `query` is already lowercased. The common all-ASCII case searches in
+/// place instead of lowercasing every label and help text on every frame.
+fn contains_case_insensitive(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if text.is_ascii() && query.is_ascii() {
+        let (text, query) = (text.as_bytes(), query.as_bytes());
+        return text.len() >= query.len()
+            && text
+                .windows(query.len())
+                .any(|window| window.eq_ignore_ascii_case(query));
+    }
+    text.to_lowercase().contains(query)
 }
 
 #[derive(Default)]
@@ -125,6 +143,9 @@ pub struct SettingsEditor {
     section_changed_at: Option<Instant>,
     changed_at: Option<Instant>,
     restart_pending: bool,
+    /// `playlist.restore` as it was when Cerium started; restart is only
+    /// needed while the current value differs from this.
+    startup_restore: Option<bool>,
     confirm_reset: bool,
     shortcuts_requested: bool,
     subtitle_profiles_open: bool,
@@ -133,6 +154,8 @@ pub struct SettingsEditor {
     pending_subtitle_delay: Option<f64>,
     check_update_requested: bool,
     install_update_requested: bool,
+    /// Screenshot-folder picker running on a background thread.
+    folder_picker: Option<mpsc::Receiver<Option<PathBuf>>>,
 }
 
 impl Default for SettingsEditor {
@@ -146,6 +169,7 @@ impl Default for SettingsEditor {
             section_changed_at: None,
             changed_at: None,
             restart_pending: false,
+            startup_restore: None,
             confirm_reset: false,
             shortcuts_requested: false,
             subtitle_profiles_open: false,
@@ -154,6 +178,7 @@ impl Default for SettingsEditor {
             pending_subtitle_delay: None,
             check_update_requested: false,
             install_update_requested: false,
+            folder_picker: None,
         }
     }
 }
@@ -207,39 +232,84 @@ impl SettingsEditor {
             return response;
         }
         let defaults = Settings::default();
+        if self.startup_restore.is_none() {
+            self.startup_restore = Some(settings.playlist.restore);
+        }
         let filter = Filter {
             query: self.search.trim().to_lowercase(),
             level: self.level,
         };
         let mut changed = false;
+        if let Some(receiver) = &self.folder_picker {
+            match receiver.try_recv() {
+                Ok(picked) => {
+                    if let Some(path) = picked {
+                        settings.screenshots.directory = path;
+                        changed = true;
+                    }
+                    self.folder_picker = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.folder_picker = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         ui.set_width(ui.available_width());
 
         let header_width = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Settings")
-                    .font(theme::semibold(20.0))
-                    .color(theme::foreground()),
-            );
-            ui.add_space(14.0);
-            let search_width = (header_width - 260.0).clamp(160.0, 300.0);
+        if header_width < 460.0 {
+            // Narrow window: title and Back on one row, search full-width
+            // below, instead of overflowing past the right edge.
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Settings")
+                        .font(theme::semibold(20.0))
+                        .color(theme::foreground()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Back to player").clicked() {
+                        self.open = false;
+                    }
+                    saved_indicator(ui, self.changed_at);
+                });
+            });
+            ui.add_space(6.0);
             let search = search_field(
                 ui,
                 &mut self.search,
-                search_width,
+                (header_width - 16.0).max(120.0),
                 self.focus_search_requested,
             );
             self.focus_search_requested = false;
             if search.changed() {
                 self.confirm_reset = false;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Back to player").clicked() {
-                    self.open = false;
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Settings")
+                        .font(theme::semibold(20.0))
+                        .color(theme::foreground()),
+                );
+                ui.add_space(14.0);
+                let search_width = (header_width - 260.0).clamp(160.0, 300.0);
+                let search = search_field(
+                    ui,
+                    &mut self.search,
+                    search_width,
+                    self.focus_search_requested,
+                );
+                self.focus_search_requested = false;
+                if search.changed() {
+                    self.confirm_reset = false;
                 }
-                saved_indicator(ui, self.changed_at);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Back to player").clicked() {
+                        self.open = false;
+                    }
+                    saved_indicator(ui, self.changed_at);
+                });
             });
-        });
+        }
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
@@ -326,11 +396,12 @@ impl SettingsEditor {
                                 .clicked()
                             {
                                 if self.confirm_reset {
-                                    let restart =
-                                        settings.playlist.restore != defaults.playlist.restore;
                                     *settings = defaults.clone();
                                     changed = true;
-                                    self.restart_pending |= restart;
+                                    self.restart_pending =
+                                        self.startup_restore.is_some_and(|startup| {
+                                            settings.playlist.restore != startup
+                                        });
                                     self.confirm_reset = false;
                                 } else {
                                     self.confirm_reset = true;
@@ -552,25 +623,30 @@ impl SettingsEditor {
                             changed
                         },
                     );
-                    section_changed |= row(
-                        ui,
-                        filter,
-                        "Subtitle language",
-                        "Comma-separated ISO codes, preferred first.",
-                        Level::Expert,
-                        Some("Next file"),
-                        |ui| {
-                            let was = settings.playback.subtitle_language
-                                != defaults.playback.subtitle_language;
-                            let mut changed = text(ui, &mut settings.playback.subtitle_language);
-                            if reset(ui, was) {
-                                settings.playback.subtitle_language =
-                                    defaults.playback.subtitle_language.clone();
-                                changed = true;
-                            }
-                            changed
-                        },
-                    );
+                    // Search shows this once, as "Preferred languages"
+                    // in the Subtitles section.
+                    if !filter.searching() {
+                        section_changed |= row(
+                            ui,
+                            filter,
+                            "Subtitle language",
+                            "Comma-separated ISO codes, preferred first.",
+                            Level::Expert,
+                            Some("Next file"),
+                            |ui| {
+                                let was = settings.playback.subtitle_language
+                                    != defaults.playback.subtitle_language;
+                                let mut changed =
+                                    text(ui, &mut settings.playback.subtitle_language);
+                                if reset(ui, was) {
+                                    settings.playback.subtitle_language =
+                                        defaults.playback.subtitle_language.clone();
+                                    changed = true;
+                                }
+                                changed
+                            },
+                        );
+                    }
                     section_changed |= row(
                         ui,
                         filter,
@@ -794,6 +870,15 @@ impl SettingsEditor {
                                 settings.audio.volume_limit = defaults.audio.volume_limit;
                                 changed = true;
                             }
+                            if changed {
+                                // Lowering the limit clamps the stored level
+                                // now, not whenever it is next edited.
+                                let max = settings.audio.volume_limit.max();
+                                if !settings.audio.volume.is_finite() || settings.audio.volume > max
+                                {
+                                    settings.audio.volume = max;
+                                }
+                            }
                             changed
                         },
                     );
@@ -930,10 +1015,6 @@ impl SettingsEditor {
                                     srgb[0], srgb[1], srgb[2]
                                 ));
                             }
-                            if was && ui.button("Theme default").clicked() {
-                                settings.interface.custom_accent = None;
-                                changed = true;
-                            }
                             if reset(ui, was) {
                                 settings.interface.custom_accent =
                                     defaults.interface.custom_accent.clone();
@@ -1061,8 +1142,12 @@ impl SettingsEditor {
                             changed
                         },
                     );
-                    if section_changed && settings.playlist.restore != defaults.playlist.restore {
-                        self.restart_pending = true;
+                    if section_changed {
+                        // Compare with the value active at startup, so
+                        // toggling back re-arms/clears the banner correctly.
+                        self.restart_pending = self
+                            .startup_restore
+                            .is_some_and(|startup| settings.playlist.restore != startup);
                     }
                 }
                 Section::History => {
@@ -1073,7 +1158,7 @@ impl SettingsEditor {
                         ui,
                         filter,
                         "Recent files",
-                        "How many entries the empty screen keeps.",
+                        "How many entries are kept; the empty screen shows the first five.",
                         Level::Expert,
                         None,
                         |ui| {
@@ -1103,14 +1188,18 @@ impl SettingsEditor {
                         |ui| {
                             let was =
                                 settings.screenshots.directory != defaults.screenshots.directory;
+                            // Display lossily, but only write back when the
+                            // text actually changes, so a non-UTF-8 path is
+                            // not corrupted with U+FFFD replacements.
                             let mut folder = settings
                                 .screenshots
                                 .directory
                                 .to_string_lossy()
                                 .into_owned();
+                            let mut text_changed = false;
                             let mut changed = false;
                             ui.horizontal(|ui| {
-                                changed |= ui
+                                text_changed = ui
                                     .add(
                                         egui::TextEdit::singleline(&mut folder)
                                             .desired_width(140.0)
@@ -1118,15 +1207,26 @@ impl SettingsEditor {
                                     )
                                     .on_hover_text(&folder)
                                     .changed();
-                                if ui.button("Choose…").clicked() {
-                                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                                        folder = path.to_string_lossy().into_owned();
-                                        changed = true;
-                                    }
+                                let picking = self.folder_picker.is_some();
+                                if ui
+                                    .add_enabled(!picking, egui::Button::new("Choose…"))
+                                    .clicked()
+                                {
+                                    // The native dialog runs off the UI
+                                    // thread; page() applies the result.
+                                    let (sender, receiver) = mpsc::channel();
+                                    let ctx = ui.ctx().clone();
+                                    std::thread::spawn(move || {
+                                        let picked = rfd::FileDialog::new().pick_folder();
+                                        let _ = sender.send(picked);
+                                        ctx.request_repaint();
+                                    });
+                                    self.folder_picker = Some(receiver);
                                 }
                             });
-                            if changed {
+                            if text_changed {
                                 settings.screenshots.directory = PathBuf::from(folder);
+                                changed = true;
                             }
                             if reset(ui, was) {
                                 settings.screenshots.directory =
@@ -1297,39 +1397,45 @@ impl SettingsEditor {
             Level::Standard,
             Some("Live"),
             |ui| {
-                let mut value = state.sub_delay;
+                let mut value = if state.sub_delay.is_finite() {
+                    state.sub_delay.clamp(-10.0, 10.0)
+                } else {
+                    0.0
+                };
                 let mut changed = false;
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if ui.small_button("-1").clicked() {
-                        *delay_request = Some(value - 1.0);
-                    }
-                    if ui.small_button("-0.1").clicked() {
-                        *delay_request = Some(value - 0.1);
-                    }
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut value)
-                                .range(-10.0..=10.0)
-                                .speed(0.05)
-                                .fixed_decimals(2)
-                                .suffix(" s"),
-                        )
-                        .changed()
-                    {
-                        *delay_request = Some(value);
-                        changed = true;
-                    }
-                    if ui.small_button("+0.1").clicked() {
-                        *delay_request = Some(value + 0.1);
-                    }
-                    if ui.small_button("+1").clicked() {
-                        *delay_request = Some(value + 1.0);
-                    }
-                    if ui.small_button("Reset").clicked() {
-                        *delay_request = Some(0.0);
-                        changed = true;
-                    }
+                ui.add_enabled_ui(state.path.is_some(), |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (label, delta) in [("-1", -1.0), ("-0.1", -0.1)] {
+                            if ui.small_button(label).clicked() {
+                                *delay_request = Some((value + delta).clamp(-10.0, 10.0));
+                                changed = true;
+                            }
+                        }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut value)
+                                    .range(-10.0..=10.0)
+                                    .speed(0.05)
+                                    .fixed_decimals(2)
+                                    .suffix(" s"),
+                            )
+                            .changed()
+                        {
+                            *delay_request = Some(value.clamp(-10.0, 10.0));
+                            changed = true;
+                        }
+                        for (label, delta) in [("+0.1", 0.1), ("+1", 1.0)] {
+                            if ui.small_button(label).clicked() {
+                                *delay_request = Some((value + delta).clamp(-10.0, 10.0));
+                                changed = true;
+                            }
+                        }
+                        if ui.small_button("Reset").clicked() {
+                            *delay_request = Some(0.0);
+                            changed = true;
+                        }
+                    });
                 });
                 changed
             },
@@ -1455,15 +1561,26 @@ impl SettingsEditor {
             );
             ui.add_space(4.0);
         }
+        let (folders_help, folders_hint) = if cfg!(windows) {
+            (
+                "Semicolon-separated folders searched for sidecar subtitles.",
+                r"C:\Movies\Subs;D:\TV\Subs",
+            )
+        } else {
+            (
+                "Colon-separated folders searched for sidecar subtitles.",
+                "/movies/subs:/tv/subs",
+            )
+        };
         changed |= style_text(
             ui,
             filter,
             "Extra subtitle folders",
-            "Colon-separated folders searched for sidecar subtitles.",
+            folders_help,
             Level::Advanced,
             &mut settings.subtitles.file_paths,
             &defaults.subtitles.file_paths,
-            "/movies/subs:/tv/subs",
+            folders_hint,
             512,
         );
         changed |= style_text(
@@ -1483,7 +1600,7 @@ impl SettingsEditor {
             ui,
             filter,
             "ASS override",
-            "ASS files carry their own fonts and alignment. Only “Force my style” applies the Appearance fields above; the other modes keep the file's look.",
+            "ASS files carry their own fonts and alignment. “Force my style” applies your Appearance settings, “Strip ASS styling” drops the file's styling, and the other modes keep the file's look.",
             Level::Expert,
             &mut settings.subtitles.ass_override,
             defaults.subtitles.ass_override,
@@ -1632,11 +1749,14 @@ fn subtitles_appearance(
 ) -> bool {
     let mut changed = false;
     if subtitle_group(ui, filter, "Appearance", Level::Standard)
-        && settings.subtitles.ass_override != AssOverride::Force
+        && !matches!(
+            settings.subtitles.ass_override,
+            AssOverride::Force | AssOverride::Strip
+        )
     {
         ui.label(
             RichText::new(
-                "ASS subtitles keep their own styling until ASS override is “Force my style”.",
+                "ASS subtitles keep their own styling until ASS override is “Force my style” or “Strip ASS styling”.",
             )
             .font(theme::sans(10.5))
             .color(theme::tertiary()),
@@ -1747,7 +1867,7 @@ fn subtitles_appearance(
         if outline_style {
             "Text outline in scaled pixels; 0 disables it."
         } else {
-            "Only applies with Border style “Outline and shadow”."
+            "Padding of the background box, in scaled pixels."
         },
         Level::Expert,
         &mut settings.subtitles.border_size,
@@ -1981,7 +2101,13 @@ fn subtitle_profiles_panel(
                                     if ui.button("Delete").clicked() {
                                         action = Some(SubtitleProfileAction::Delete(index));
                                     }
-                                    if ui.button("Duplicate").clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            settings.subtitle_profiles.len() < PROFILE_LIMIT,
+                                            egui::Button::new("Duplicate"),
+                                        )
+                                        .clicked()
+                                    {
                                         action = Some(SubtitleProfileAction::Duplicate(index));
                                     }
                                     if ui.button("Rename").clicked() {
@@ -2005,8 +2131,25 @@ fn subtitle_profiles_panel(
                         .desired_width(200.0)
                         .char_limit(PROFILE_NAME_MAX),
                 );
+                let trimmed = name.trim();
+                let collides = settings.subtitle_profiles.iter().enumerate().any(
+                    |(index, profile)| {
+                        Some(index) != *selected
+                            && profile.name.eq_ignore_ascii_case(trimmed)
+                    },
+                );
+                let updates_existing = selected
+                    .is_some_and(|index| index < settings.subtitle_profiles.len())
+                    || settings
+                        .subtitle_profiles
+                        .iter()
+                        .any(|profile| profile.name.eq_ignore_ascii_case(trimmed));
+                let at_limit = settings.subtitle_profiles.len() >= PROFILE_LIMIT;
                 if ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new("Save current"))
+                    .add_enabled(
+                        !trimmed.is_empty() && !collides && (updates_existing || !at_limit),
+                        egui::Button::new("Save current"),
+                    )
                     .clicked()
                 {
                     save = true;
@@ -2016,16 +2159,23 @@ fn subtitle_profiles_panel(
                 }
             });
             ui.add_space(4.0);
+            let hint = if settings.subtitle_profiles.len() >= PROFILE_LIMIT {
+                "Profile limit reached; delete one or save over an existing name. Rename fills the field with that profile."
+            } else {
+                "Saving over an existing name updates it; Rename fills the field with that profile."
+            };
             ui.label(
-                RichText::new(
-                    "Saving over an existing name updates it; Rename fills the field with that profile.",
-                )
-                .font(theme::sans(11.0))
-                .color(theme::tertiary()),
+                RichText::new(hint)
+                    .font(theme::sans(11.0))
+                    .color(theme::tertiary()),
             );
         });
     if modal.should_close() {
         *open = false;
+        // A half-finished rename must not leak into the next open, where
+        // Save would overwrite that profile.
+        *selected = None;
+        name.clear();
     }
 
     let mut changed = false;
@@ -2045,17 +2195,7 @@ fn subtitle_profiles_panel(
         Some(SubtitleProfileAction::Duplicate(index)) => {
             if settings.subtitle_profiles.len() < PROFILE_LIMIT {
                 if let Some(profile) = settings.subtitle_profiles.get(index).cloned() {
-                    let base = format!("{} copy", profile.name);
-                    let mut candidate = base.clone();
-                    let mut suffix = 2;
-                    while settings
-                        .subtitle_profiles
-                        .iter()
-                        .any(|other| other.name.eq_ignore_ascii_case(&candidate))
-                    {
-                        candidate = format!("{base} {suffix}");
-                        suffix += 1;
-                    }
+                    let candidate = duplicate_profile_name(settings, &profile.name);
                     settings.subtitle_profiles.push(SubtitleProfile {
                         name: candidate,
                         style: profile.style,
@@ -2066,8 +2206,10 @@ fn subtitle_profiles_panel(
         }
         Some(SubtitleProfileAction::Delete(index)) if index < settings.subtitle_profiles.len() => {
             settings.subtitle_profiles.remove(index);
-            if *selected == Some(index) {
-                *selected = None;
+            match *selected {
+                Some(current) if current == index => *selected = None,
+                Some(current) if current > index => *selected = Some(current - 1),
+                _ => {}
             }
             changed = true;
         }
@@ -2079,40 +2221,82 @@ fn subtitle_profiles_panel(
         settings.subtitles.set_style(&SubtitleStyle::default());
         changed = true;
     }
-    if save {
-        let trimmed = name.trim();
-        if !trimmed.is_empty() {
-            let style = settings.subtitles.style();
-            let existing = (*selected)
-                .filter(|index| *index < settings.subtitle_profiles.len())
-                .or_else(|| {
-                    settings
-                        .subtitle_profiles
-                        .iter()
-                        .position(|profile| profile.name.eq_ignore_ascii_case(trimmed))
-                });
-            match existing {
-                Some(index) => {
-                    if let Some(profile) = settings.subtitle_profiles.get_mut(index) {
-                        profile.name = trimmed.to_string();
-                        profile.style = style;
-                        changed = true;
-                    }
-                }
-                None if settings.subtitle_profiles.len() < PROFILE_LIMIT => {
-                    settings.subtitle_profiles.push(SubtitleProfile {
-                        name: trimmed.to_string(),
-                        style,
-                    });
-                    changed = true;
-                }
-                None => {}
-            }
-            selected.take();
-            name.clear();
-        }
+    if save && save_subtitle_profile(settings, name.trim(), *selected) {
+        changed = true;
+        *selected = None;
+        name.clear();
     }
     changed
+}
+
+/// A unique "<name> copy" variant that fits `PROFILE_NAME_MAX`.
+fn duplicate_profile_name(settings: &Settings, name: &str) -> String {
+    let taken = |candidate: &str| {
+        settings
+            .subtitle_profiles
+            .iter()
+            .any(|profile| profile.name.eq_ignore_ascii_case(candidate))
+    };
+    for suffix in 1.. {
+        let tail = if suffix == 1 {
+            " copy".to_string()
+        } else {
+            format!(" copy {suffix}")
+        };
+        let keep = PROFILE_NAME_MAX.saturating_sub(tail.chars().count());
+        let base: String = name.chars().take(keep).collect();
+        let candidate = format!("{}{tail}", base.trim_end());
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("suffix search always finds a free name")
+}
+
+/// Save the current style under `name`. Renaming `selected` onto another
+/// profile's name, and adding past `PROFILE_LIMIT`, fail without touching
+/// anything (the caller keeps the typed name).
+fn save_subtitle_profile(settings: &mut Settings, name: &str, selected: Option<usize>) -> bool {
+    if name.is_empty() || name.chars().count() > PROFILE_NAME_MAX {
+        return false;
+    }
+    // Renaming the selected profile onto another profile's name is a
+    // collision; saving over an existing name with no selection updates it.
+    let collides = selected.is_some_and(|selected| {
+        settings
+            .subtitle_profiles
+            .iter()
+            .enumerate()
+            .any(|(index, profile)| index != selected && profile.name.eq_ignore_ascii_case(name))
+    });
+    if collides {
+        return false;
+    }
+    let style = settings.subtitles.style();
+    let existing = selected
+        .filter(|index| *index < settings.subtitle_profiles.len())
+        .or_else(|| {
+            settings
+                .subtitle_profiles
+                .iter()
+                .position(|profile| profile.name.eq_ignore_ascii_case(name))
+        });
+    match existing {
+        Some(index) => {
+            let profile = &mut settings.subtitle_profiles[index];
+            profile.name = name.to_string();
+            profile.style = style;
+            true
+        }
+        None if settings.subtitle_profiles.len() < PROFILE_LIMIT => {
+            settings.subtitle_profiles.push(SubtitleProfile {
+                name: name.to_string(),
+                style,
+            });
+            true
+        }
+        None => false,
+    }
 }
 
 fn subtitle_preview(ui: &mut Ui, subtitles: &mut SubtitleSettings) -> bool {
@@ -2266,14 +2450,35 @@ fn preview_galley(
     painter.layout_job(job)
 }
 
-#[derive(Clone)]
-struct PreviewFont {
+/// The one font slot the subtitle preview owns in egui's definitions.
+/// Installing a new face replaces this slot instead of registering a new
+/// family per keystroke, so font bytes never accumulate.
+const PREVIEW_FONT_SLOT: &str = "subtitle-preview";
+/// Typing settles this long before fontconfig is consulted.
+const PREVIEW_FONT_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Largest font file the preview will read (big CJK collections included).
+const PREVIEW_FONT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+struct LoadedPreviewFont {
     key: String,
-    family: egui::FontFamily,
     fallback: Option<(String, String)>,
+    font: Option<(Vec<u8>, u32)>,
 }
 
-/// Loads the font fontconfig would give mpv, so the preview shows the real face.
+#[derive(Default)]
+struct PreviewFontState {
+    loaded_key: Option<String>,
+    family: Option<egui::FontFamily>,
+    fallback: Option<(String, String)>,
+    installed_at: Option<Instant>,
+    pending_key: Option<String>,
+    pending_since: Option<Instant>,
+    receiver: Option<mpsc::Receiver<LoadedPreviewFont>>,
+}
+
+/// Loads the font fontconfig would give mpv, so the preview shows the real
+/// face. Resolution and file IO run on a background thread after a short
+/// debounce; while a new face loads, the previous one stays on screen.
 fn preview_font(
     ui: &Ui,
     subtitles: &SubtitleSettings,
@@ -2287,81 +2492,209 @@ fn preview_font(
     };
     let key = format!("{requested}|{}|{}", subtitles.bold, subtitles.italic);
     let cache_id = egui::Id::unique("cerium.subtitle_preview.font");
-    if let Some(cached) = ui.data(|data| data.get_temp::<PreviewFont>(cache_id)) {
-        if cached.key == key {
-            let bound = ui
-                .ctx()
-                .fonts(|fonts| fonts.definitions().families.contains_key(&cached.family));
-            let family = if bound {
-                cached.family
-            } else {
-                // Added last frame; egui binds it at the next pass.
-                egui::FontFamily::Proportional
-            };
-            return (egui::FontId::new(size, family), cached.fallback);
+    let shared = ui
+        .data(|data| data.get_temp::<Arc<Mutex<PreviewFontState>>>(cache_id))
+        .unwrap_or_else(|| {
+            let shared = Arc::new(Mutex::new(PreviewFontState::default()));
+            ui.data_mut(|data| data.insert_temp(cache_id, shared.clone()));
+            shared
+        });
+    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+
+    // Install a finished load, if it is still the one being waited for.
+    if let Some(receiver) = &state.receiver {
+        match receiver.try_recv() {
+            Ok(loaded) => {
+                state.receiver = None;
+                if state.pending_key.as_deref() == Some(loaded.key.as_str()) {
+                    state.pending_key = None;
+                    state.pending_since = None;
+                    state.loaded_key = Some(loaded.key);
+                    state.fallback = loaded.fallback;
+                    state.family = Some(match loaded.font {
+                        Some((bytes, index)) => install_preview_font(ui.ctx(), bytes, index),
+                        None => egui::FontFamily::Proportional,
+                    });
+                    state.installed_at = Some(Instant::now());
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                state.receiver = None;
+                if let Some(pending) = state.pending_key.take() {
+                    state.pending_since = None;
+                    state.loaded_key = Some(pending);
+                    state.family = Some(egui::FontFamily::Proportional);
+                    state.fallback = None;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
         }
     }
 
-    let mut family = egui::FontFamily::Proportional;
+    if state.loaded_key.as_deref() == Some(key.as_str()) {
+        let family = state
+            .family
+            .clone()
+            .unwrap_or(egui::FontFamily::Proportional);
+        let bound = ui
+            .ctx()
+            .fonts(|fonts| fonts.definitions().families.contains_key(&family));
+        if bound {
+            return (egui::FontId::new(size, family), state.fallback.clone());
+        }
+        // Installed last pass; egui binds it at the next one. If it is still
+        // unbound long after installing, the definitions were replaced
+        // under us: forget the load so it runs again.
+        if state
+            .installed_at
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+        {
+            state.loaded_key = None;
+            state.family = None;
+            state.installed_at = None;
+        } else {
+            ui.ctx().request_repaint();
+            return (
+                egui::FontId::new(size, egui::FontFamily::Proportional),
+                state.fallback.clone(),
+            );
+        }
+    }
+
+    if state.pending_key.as_deref() != Some(key.as_str()) {
+        state.pending_key = Some(key.clone());
+        state.pending_since = Some(Instant::now());
+        // Any in-flight load is for a stale key; its result is dropped by
+        // the key check above, and the receiver is replaced below.
+        state.receiver = None;
+    }
+    let waited = state
+        .pending_since
+        .map(|since| since.elapsed())
+        .unwrap_or_default();
+    if state.receiver.is_none() {
+        if waited >= PREVIEW_FONT_DEBOUNCE {
+            let (sender, receiver) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            let requested = requested.to_string();
+            let (bold, italic) = (subtitles.bold, subtitles.italic);
+            std::thread::spawn(move || {
+                let loaded = load_preview_font(&requested, bold, italic, key);
+                let _ = sender.send(loaded);
+                ctx.request_repaint();
+            });
+            state.receiver = Some(receiver);
+        } else {
+            ui.ctx()
+                .request_repaint_after(PREVIEW_FONT_DEBOUNCE - waited);
+        }
+    }
+
+    // Previous face (or the default) until the new one is bound.
+    let family = state
+        .family
+        .clone()
+        .filter(|family| {
+            ui.ctx()
+                .fonts(|fonts| fonts.definitions().families.contains_key(family))
+        })
+        .unwrap_or(egui::FontFamily::Proportional);
+    (egui::FontId::new(size, family), state.fallback.clone())
+}
+
+/// Replace the preview slot in the current font definitions, dropping any
+/// faces earlier versions of this code registered per keystroke.
+fn install_preview_font(ctx: &egui::Context, bytes: Vec<u8>, index: u32) -> egui::FontFamily {
+    let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+    definitions
+        .font_data
+        .retain(|name, _| !name.starts_with(PREVIEW_FONT_SLOT));
+    definitions.families.retain(|family, _| match family {
+        egui::FontFamily::Name(name) => !name.starts_with(PREVIEW_FONT_SLOT),
+        _ => true,
+    });
+    let mut data = egui::FontData::from_owned(bytes);
+    data.index = index;
+    definitions
+        .font_data
+        .insert(PREVIEW_FONT_SLOT.to_string(), Arc::new(data));
+    let mut faces = vec![PREVIEW_FONT_SLOT.to_string()];
+    if let Some(proportional) = definitions.families.get(&egui::FontFamily::Proportional) {
+        faces.extend(
+            proportional
+                .iter()
+                .filter(|name| !name.starts_with(PREVIEW_FONT_SLOT))
+                .cloned(),
+        );
+    }
+    let family = egui::FontFamily::Name(PREVIEW_FONT_SLOT.into());
+    definitions.families.insert(family.clone(), faces);
+    ctx.set_fonts(definitions);
+    ctx.request_repaint();
+    family
+}
+
+fn load_preview_font(requested: &str, bold: bool, italic: bool, key: String) -> LoadedPreviewFont {
+    use std::io::Read as _;
+
     let mut fallback = None;
-    if let Some((resolved, path, missing)) =
-        resolve_preview_font(requested, subtitles.bold, subtitles.italic)
-    {
+    let mut font = None;
+    if let Some((resolved, path, index, missing)) = resolve_preview_font(requested, bold, italic) {
         if missing {
             fallback = Some((requested.to_string(), resolved));
         }
-        if let Ok(bytes) = std::fs::read(&path) {
-            let name = format!("subtitle-preview-{key}");
-            let named = egui::FontFamily::Name(name.clone().into());
-            ui.ctx().add_font(egui::FontInsert::new(
-                &name,
-                egui::FontData::from_owned(bytes),
-                vec![egui::InsertFontFamily {
-                    family: named.clone(),
-                    priority: egui::FontPriority::Highest,
-                }],
-            ));
-            family = named;
-        }
+        font = std::fs::File::open(&path).ok().and_then(|file| {
+            if file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX) > PREVIEW_FONT_MAX_BYTES {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take(PREVIEW_FONT_MAX_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() as u64 <= PREVIEW_FONT_MAX_BYTES).then_some((bytes, index))
+        });
     }
-    ui.data_mut(|data| {
-        data.insert_temp(
-            cache_id,
-            PreviewFont {
-                key,
-                family: family.clone(),
-                fallback: fallback.clone(),
-            },
-        );
-    });
-    // The named family is bound on the next pass; draw this frame with the
-    // default so epaint never sees an unbound family.
-    (
-        egui::FontId::new(size, egui::FontFamily::Proportional),
+    LoadedPreviewFont {
+        key,
         fallback,
-    )
+        font,
+    }
 }
 
-/// Mirrors mpv's fontconfig lookup: family, bold/italic face, and the file.
+/// Mirrors mpv's fontconfig lookup: family, bold/italic face, file and the
+/// face index inside a collection. Windows has no fontconfig, so the
+/// preview keeps the default face there instead of spawning a missing
+/// `fc-match` on every keystroke.
 fn resolve_preview_font(
     requested: &str,
     bold: bool,
     italic: bool,
-) -> Option<(String, String, bool)> {
+) -> Option<(String, String, u32, bool)> {
+    if cfg!(windows) {
+        return resolve_preview_font_windows(requested, bold, italic);
+    }
     let weight = if bold { "bold" } else { "regular" };
     let slant = if italic { "italic" } else { "roman" };
-    let pattern = format!("{requested}:weight={weight}:slant={slant}");
+    let pattern = format!(
+        "{}:weight={weight}:slant={slant}",
+        escape_fontconfig_pattern(requested)
+    );
     let output = std::process::Command::new("fc-match")
-        .args(["-f", "%{family}\t%{file}", "--", &pattern])
+        .args(["-f", "%{family}\t%{file}\t%{index}", "--", &pattern])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let (families, path) = text.split_once('\t')?;
+    let mut fields = text.split('\t');
+    let families = fields.next()?;
+    let path = fields.next()?.trim().to_string();
+    let index = fields
+        .next()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0);
     let resolved = families.split(',').next()?.trim().to_string();
-    let path = path.trim().to_string();
     let supported = ["ttf", "otf", "ttc", "otc"].iter().any(|extension| {
         path.to_ascii_lowercase()
             .ends_with(&format!(".{extension}"))
@@ -2374,7 +2707,131 @@ fn resolve_preview_font(
         "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui"
     );
     let missing = !generic && normalize_family(requested) != normalize_family(&resolved);
-    Some((resolved, path, missing))
+    Some((resolved, path, index, missing))
+}
+
+/// Windows has no fontconfig; scan the system and per-user font folders
+/// and match the family against file names (`DejaVuSans-Bold.ttf`,
+/// `segoeui.ttf`). A heuristic, but it previews the real face for the
+/// common families instead of always showing the default.
+fn resolve_preview_font_windows(
+    requested: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<(String, String, u32, bool)> {
+    let mut dirs = Vec::new();
+    if let Some(windir) = std::env::var_os("WINDIR") {
+        dirs.push(std::path::PathBuf::from(windir).join("Fonts"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(
+            std::path::PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    let mut names: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let supported = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["ttf", "otf", "ttc", "otc"]
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
+                });
+            if supported {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    names.push((name.to_string(), path));
+                }
+            }
+        }
+    }
+    let file_names: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+    let chosen = match_font_file(&file_names, requested, bold, italic)?;
+    let path = names
+        .iter()
+        .find(|(name, _)| name == chosen)
+        .map(|(_, path)| path.to_string_lossy().into_owned())?;
+    Some((requested.trim().to_string(), path, 0, false))
+}
+
+/// Pick the file whose stem matches the family, preferring the asked
+/// weight/slant suffixes. Pure so it is testable off Windows.
+fn match_font_file<'a>(
+    file_names: &[&'a str],
+    requested: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<&'a str> {
+    let compact = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let family = compact(requested);
+    if family.is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, &str)> = None;
+    for name in file_names {
+        let stem = name.rsplit_once('.').map_or(*name, |(stem, _)| stem);
+        let normalized = compact(stem);
+        let Some(rest) = normalized.strip_prefix(&family) else {
+            continue;
+        };
+        // The family must end at a word boundary, not mid-name
+        // ("Arial" must not match "ArialNova").
+        if !rest.is_empty()
+            && ![
+                "bold", "italic", "oblique", "regular", "bd", "it", "bi", "z",
+            ]
+            .iter()
+            .any(|suffix| rest.starts_with(suffix))
+        {
+            continue;
+        }
+        let mut score = 0;
+        let has_bold = rest.contains("bold") || rest == "bd" || rest == "z";
+        let has_italic = rest.contains("italic") || rest.contains("oblique") || rest == "it";
+        if has_bold == bold {
+            score += 2;
+        }
+        if has_italic == italic {
+            score += 2;
+        }
+        if rest.is_empty() {
+            score += 1;
+        }
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, name));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+/// Escape fontconfig pattern metacharacters in a user-typed family name.
+fn escape_fontconfig_pattern(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '\\' | ':' | '=' | ',' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            ch if ch.is_control() => {}
+            ch => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 fn normalize_family(name: &str) -> String {
@@ -2406,16 +2863,20 @@ fn preview_layout(
     let travel = (bottom - top - block.y).max(0.0);
     let position = subtitles.position.clamp(0, 100) as f32 / 100.0;
     let y = top + travel * position;
-    let x = match subtitles.align_x {
+    let raw_x = match subtitles.align_x {
         SubtitleAlignX::Left => rect.left() + inset + margin_x,
-        SubtitleAlignX::Center => (rect.center().x - block.x / 2.0)
-            .max(rect.left() + inset + margin_x)
-            .min(rect.right() - inset - margin_x - block.x),
+        SubtitleAlignX::Center => rect.center().x - block.x / 2.0,
         SubtitleAlignX::Right => rect.right() - inset - margin_x - block.x,
     };
+    // Whatever the alignment and margin, the block stays inside the frame.
+    let lo = rect.left() + inset;
+    let hi = (rect.right() - inset - block.x).max(lo);
+    let x = raw_x.clamp(lo, hi);
+    // Box padding follows the outline size, as in libass; shadow offset
+    // only displaces the shadow in Outline-and-shadow style.
     let pad = match subtitles.border_style {
         SubtitleBorderStyle::BackgroundBox => {
-            (subtitles.shadow_offset as f32 * rect.width() / 1280.0).clamp(0.0, 12.0)
+            (subtitles.border_size as f32 * rect.width() / 1280.0).clamp(0.0, 12.0)
         }
         _ => 0.0,
     };
@@ -2593,11 +3054,14 @@ fn style_combo<T: Copy + PartialEq>(
 }
 
 fn color_edit(ui: &mut Ui, value: &mut String, fallback: &str) -> bool {
-    let mut color = theme::parse_hex(value)
+    let color = theme::parse_hex(value)
         .or_else(|| theme::parse_hex(fallback))
         .unwrap_or(Color32::WHITE);
-    if ui.color_edit_button_srgba(&mut color).changed() {
-        *value = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+    // No alpha channel: the stored colour is plain #RRGGBB, and opacity has
+    // its own rows.
+    let mut srgb = [color.r(), color.g(), color.b()];
+    if ui.color_edit_button_srgb(&mut srgb).changed() {
+        *value = format!("#{:02X}{:02X}{:02X}", srgb[0], srgb[1], srgb[2]);
         true
     } else {
         false
@@ -2799,6 +3263,7 @@ fn nav_item(ui: &mut Ui, label: &str, selected: bool) -> bool {
         theme::sans(13.0),
         color,
     );
+    controls::focus_ring(ui, &response, 6.0, 1.0);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2814,63 +3279,85 @@ fn level_selector(ui: &mut Ui, level: &mut Level, enabled: bool) -> bool {
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(|ui| {
-                for option in Level::ALL {
-                    let selected = *level == option;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            // Stack vertically in a narrow nav column instead of running
+            // past the divider.
+            let stacked = ui.available_width() < 175.0;
+            let mut draw_option = |ui: &mut Ui, option: Level| {
+                let selected = *level == option;
+                let width = if stacked {
+                    ui.available_width()
+                } else {
                     let galley = ui.painter().layout_no_wrap(
                         option.label().to_string(),
                         theme::sans(10.5),
                         theme::foreground(),
                     );
-                    let width = galley.size().x + 14.0;
-                    let sense = if enabled {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    };
-                    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::RadioButton,
-                            enabled,
-                            selected,
-                            option.label(),
-                        )
-                    });
-                    let selected_t =
-                        super::motion(ui.ctx(), response.id.with("selected"), selected, 0.12);
-                    let hover_t = super::motion(
-                        ui.ctx(),
-                        response.id.with("hover"),
-                        enabled && response.hovered(),
-                        0.10,
-                    );
-                    let fill = if enabled {
-                        theme::sunken()
-                            .lerp_to_gamma(theme::raised(), hover_t * (1.0 - selected_t))
-                            .lerp_to_gamma(theme::accent_soft(), selected_t)
-                    } else {
-                        theme::sunken()
-                    };
-                    ui.painter().rect_filled(rect, 5.0, fill);
-                    let color = if enabled {
-                        theme::secondary().lerp_to_gamma(theme::accent(), selected_t)
-                    } else {
-                        theme::tertiary()
-                    };
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
+                    galley.size().x + 14.0
+                };
+                let sense = if enabled {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        enabled,
+                        selected,
                         option.label(),
-                        theme::sans(10.5),
-                        color,
-                    );
-                    if enabled && response.clicked() {
+                    )
+                });
+                let selected_t =
+                    super::motion(ui.ctx(), response.id.with("selected"), selected, 0.12);
+                let hover_t = super::motion(
+                    ui.ctx(),
+                    response.id.with("hover"),
+                    enabled && response.hovered(),
+                    0.10,
+                );
+                let fill = if enabled {
+                    theme::sunken()
+                        .lerp_to_gamma(theme::raised(), hover_t * (1.0 - selected_t))
+                        .lerp_to_gamma(theme::accent_soft(), selected_t)
+                } else {
+                    theme::sunken()
+                };
+                ui.painter().rect_filled(rect, 5.0, fill);
+                let color = if enabled {
+                    theme::secondary().lerp_to_gamma(theme::accent(), selected_t)
+                } else {
+                    theme::tertiary()
+                };
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    option.label(),
+                    theme::sans(10.5),
+                    color,
+                );
+                if enabled {
+                    controls::focus_ring(ui, &response, 5.0, 1.0);
+                    if response.clicked() {
                         *level = option;
                         changed = true;
                     }
                 }
-            });
+            };
+            if stacked {
+                ui.vertical(|ui| {
+                    for level_option in Level::ALL {
+                        draw_option(ui, level_option);
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    for level_option in Level::ALL {
+                        draw_option(ui, level_option);
+                    }
+                });
+            }
         });
     changed
 }
@@ -3079,6 +3566,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_font_files_match_by_family_and_style() {
+        let files = [
+            "DejaVuSans.ttf",
+            "DejaVuSans-Bold.ttf",
+            "DejaVuSans-Oblique.ttf",
+            "DejaVuSans-BoldOblique.ttf",
+            "arial.ttf",
+            "arialbd.ttf",
+            "ArialNova.ttf",
+        ];
+        assert_eq!(
+            match_font_file(&files, "DejaVu Sans", false, false),
+            Some("DejaVuSans.ttf")
+        );
+        assert_eq!(
+            match_font_file(&files, "DejaVu Sans", true, true),
+            Some("DejaVuSans-BoldOblique.ttf")
+        );
+        assert_eq!(
+            match_font_file(&files, "Arial", true, false),
+            Some("arialbd.ttf")
+        );
+        assert_eq!(match_font_file(&files, "Missing", false, false), None);
+    }
+
+    #[test]
     fn escape_clears_the_query_before_closing() {
         let mut editor = SettingsEditor::default();
         editor.toggle();
@@ -3148,7 +3661,7 @@ mod tests {
         let (_, opaque) = preview_layout(rect, &subtitles, block);
         assert!((opaque.size() - block).length() < 0.01);
         subtitles.border_style = SubtitleBorderStyle::BackgroundBox;
-        subtitles.shadow_offset = 8.0;
+        subtitles.border_size = 8.0;
         let (_, padded) = preview_layout(rect, &subtitles, block);
         assert!(padded.width() > block.x);
     }
@@ -3177,6 +3690,86 @@ mod tests {
         assert!(update_status_text(&update).contains("2.0 MB"));
         update.status = UpdateStatus::Failed("network".to_string());
         assert!(update_status_text(&update).contains("network"));
+    }
+
+    #[test]
+    fn search_matching_is_case_insensitive_without_lowercasing() {
+        assert!(contains_case_insensitive("Volume Limit", "limit"));
+        assert!(contains_case_insensitive("Volume", ""));
+        assert!(!contains_case_insensitive("Volume", "mute"));
+        assert!(!contains_case_insensitive("Vol", "volume"));
+    }
+
+    #[test]
+    fn fontconfig_pattern_escapes_metacharacters() {
+        assert_eq!(escape_fontconfig_pattern("Noto Sans"), "Noto Sans");
+        assert_eq!(
+            escape_fontconfig_pattern("Foo:weight=bold,Bar\\Baz"),
+            "Foo\\:weight\\=bold\\,Bar\\\\Baz"
+        );
+        assert_eq!(escape_fontconfig_pattern("A\nB"), "AB");
+    }
+
+    fn profile(name: &str) -> SubtitleProfile {
+        SubtitleProfile {
+            name: name.to_string(),
+            style: SubtitleStyle::default(),
+        }
+    }
+
+    #[test]
+    fn duplicate_profile_names_fit_and_stay_unique() {
+        let mut settings = Settings::default();
+        let long = "x".repeat(PROFILE_NAME_MAX);
+        settings.subtitle_profiles = vec![profile(&long)];
+        let first = duplicate_profile_name(&settings, &long);
+        assert!(first.chars().count() <= PROFILE_NAME_MAX);
+        assert!(first.ends_with(" copy"));
+        settings.subtitle_profiles.push(profile(&first));
+        let second = duplicate_profile_name(&settings, &long);
+        assert!(second.chars().count() <= PROFILE_NAME_MAX);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn saving_a_profile_rejects_collisions_and_the_limit() {
+        let mut settings = Settings {
+            subtitle_profiles: vec![profile("A"), profile("B")],
+            ..Settings::default()
+        };
+        // Renaming A onto B must not overwrite B.
+        assert!(!save_subtitle_profile(&mut settings, "b", Some(0)));
+        assert_eq!(settings.subtitle_profiles[1].name, "B");
+        // Renaming A to a free name works.
+        assert!(save_subtitle_profile(&mut settings, "C", Some(0)));
+        assert_eq!(settings.subtitle_profiles[0].name, "C");
+        // At the limit a new name is refused, an existing one updates.
+        while settings.subtitle_profiles.len() < PROFILE_LIMIT {
+            let name = format!("P{}", settings.subtitle_profiles.len());
+            settings.subtitle_profiles.push(profile(&name));
+        }
+        assert!(!save_subtitle_profile(&mut settings, "New", None));
+        assert!(save_subtitle_profile(&mut settings, "C", None));
+    }
+
+    #[test]
+    fn preview_block_stays_inside_with_extreme_margins() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(360.0, 112.0));
+        let block = Vec2::new(200.0, 40.0);
+        for align_x in [
+            SubtitleAlignX::Left,
+            SubtitleAlignX::Center,
+            SubtitleAlignX::Right,
+        ] {
+            let subtitles = SubtitleSettings {
+                align_x,
+                margin_x: 500,
+                ..Default::default()
+            };
+            let (origin, _) = preview_layout(rect, &subtitles, block);
+            assert!(origin.x >= rect.left(), "{align_x:?} left");
+            assert!(origin.x + block.x <= rect.right(), "{align_x:?} right");
+        }
     }
 
     #[test]
